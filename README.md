@@ -7,11 +7,9 @@
 > [!NOTE]
 **DOCKER INSTALL**
 >
-> **DOCKER REPO** [WireGate Docker Repo](https://hub.docker.com/r/noxcis/wiregate)
+> **DEV (ONGING DEBUGING)** 	(Has Bugs): 	[noxcis/wiregate:acid-rain-beta-v0.4.2](https://hub.docker.com/layers/noxcis/wiregate/nyx-beta-v0.1/images/sha256:be4724234af6ed225f3de20904b87467c3e635eadb6f58848f033598b96388ec?uuid=bf83a523-8985-4e64-98aa-21523fa92fed%0A) docker image.	
 >
-> **DEV (ONGING DEBUGING)** 	(Has Bugs): 	[noxcis/wiregate:acid-rain-beta-v0.4.2](https://hub.docker.com/layers/noxcis/wiregate/acid-rain-beta-v0.4.2/images/sha256-6edf22bd0f95c22adeb49c4ef3bb95dd4f45afec32068cb7be10469f41db0397) docker image.	
->
-> **EDGE (ONGOING PROD TESTING)**	(Pre Release Images):[noxcis/wiregate:jasper-beta](https://hub.docker.com/layers/noxcis/wiregate/jasper-beta/images/sha256-7b652e1acc616162d95982b2ecdf220e5b162740e87df660493f69063e268112) docker image.
+> **EDGE (ONGOING PROD TESTING)**	(Pre Release Images):[noxcis/wiregate:jasper-beta](https://hub.docker.com/layers/noxcis/wiregate/jiaotu-beta-v0.3/images/sha256-93941fc4f2e317b477ed731b15186224017bbd85eec727feb76dc9e3c37e1da9) docker image.
 > 
 > **STABLE (PROD TESTED)**	(Stable Tested Images) :	[noxcis/wiregate:vidar](https://hub.docker.com/layers/noxcis/wiregate/vidar/images/sha256-427d75bfa850dfd7ebd185b6f1de7f8ffe667ef6a8fe247db8fe59be72a39055?context=explore) docker image. 
 >
@@ -28,9 +26,7 @@
 >wireguard-tools
 >amneziawg linux kernel module (amneziawg-go already installed)
 >iptables
->tor
->curl
->ip6tables (Optional Per Disto)
+>ip6tables
 >tzdata
 >sudo
 >
@@ -85,6 +81,7 @@ Give a ⭐ if this project helped you!
 	- [Quick Install](#via-quick-installer) 
 	- [Docker Compose](#install-full-stack-via-docker-compose) 
 	- [Docker Compose Standalone](#install-standalone-via-docker-compose) 
+	- [Kubernetes](#install-via-kubernetes)
 - [Additional Resourses](#additional-resourses)
 - [Acknowledgements](#acknowledgements)
 - [Contributing](#contributing)
@@ -472,6 +469,61 @@ While connected to WireGate Admins Zone:
 *The **password** & **username** are randomly generated and **provided in the final output** if not set manually.*
 
 *Clients under the **members** zone **cannot** access the **WireGuard, Pihole, or Adguard** dashboards.*
+
+### Install via Kubernetes
+
+Wiregate can be deployed on Kubernetes clusters for scalable, production-ready VPN solutions.
+
+#### Quick Start
+
+```bash
+# Navigate to the k8s directory
+cd k8s
+
+# Run the automated deployment script
+./deploy.sh
+
+# Choose your deployment type:
+# 1) Single instance (default) - Good for testing
+# 2) Clustered deployment - Shared PostgreSQL + distributed Redis
+# 3) Environment-based deployment - Uses k8.env file
+# 4) Environment-based clustered deployment - Uses k8.env + clustering
+```
+
+#### Access the Dashboard
+
+```bash
+# Port-forward to access dashboard (Docker Desktop users)
+kubectl port-forward -n wiregate service/wiregate 8000:80
+
+# Open http://localhost:8000 in your browser
+# Default credentials: admin/admin
+```
+
+#### Documentation
+
+- **[Kubernetes README](k8s/README.md)** - Complete Kubernetes deployment guide
+- **[Docker Desktop Guide](k8s/DOCKER_DESKTOP_GUIDE.md)** - Docker Desktop specific instructions
+- **[Troubleshooting Guide](k8s/TROUBLESHOOTING.md)** - Common issues and solutions
+- **[Cluster Deployment](k8s/CLUSTER_DEPLOYMENT.md)** - High availability setup
+- **[Environment Configuration](k8s/ENV_DEPLOYMENT.md)** - Using k8.env for configuration
+
+#### Features
+
+- **Single Instance**: Simple deployment for testing and small deployments
+- **Clustered**: High availability with shared PostgreSQL and distributed Redis
+- **Environment-based**: Configuration management via k8.env file
+- **Load Balancing**: Nginx load balancer for traffic distribution
+- **Auto-scaling**: Horizontal pod autoscaling support
+- **Monitoring**: Built-in health checks and metrics
+- **Robust Deployment**: Automatic handling of common issues (PostgreSQL ownership, Nginx config, Redis initialization)
+
+#### Requirements
+
+- Kubernetes cluster (v1.19+)
+- `kubectl` configured
+- `kustomize` (installed automatically by script)
+- Cluster with support for privileged containers and host networking
 
   
   
