@@ -687,18 +687,46 @@ class SQLiteDatabaseManager:
                 'use_websocket': 'INTEGER DEFAULT 0',
                 'max_connections': 'INTEGER',
                 'max_queue_size': 'INTEGER',
+                'use_tls': 'INTEGER DEFAULT 0',
+                'tls_cert_path': 'VARCHAR',
+                'tls_key_path': 'VARCHAR',
+                'tls_ca_path': 'VARCHAR',
                 'enabled': 'INTEGER DEFAULT 1',
                 'created_at': 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP',
                 'updated_at': 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP'
             }
-            return await self.create_table('wgtcptunnel_routes', schema)
+            result = await self.create_table('wgtcptunnel_routes', schema)
+            
+            # Add TLS columns if they don't exist (migration for existing tables)
+            if self.conn:
+                try:
+                    await self.conn.execute("ALTER TABLE wgtcptunnel_routes ADD COLUMN use_tls INTEGER DEFAULT 0")
+                except:
+                    pass  # Column already exists
+                try:
+                    await self.conn.execute("ALTER TABLE wgtcptunnel_routes ADD COLUMN tls_cert_path VARCHAR")
+                except:
+                    pass
+                try:
+                    await self.conn.execute("ALTER TABLE wgtcptunnel_routes ADD COLUMN tls_key_path VARCHAR")
+                except:
+                    pass
+                try:
+                    await self.conn.execute("ALTER TABLE wgtcptunnel_routes ADD COLUMN tls_ca_path VARCHAR")
+                except:
+                    pass
+                await self.conn.commit()
+            
+            return result
         except Exception as e:
             logger.error(f"Failed to create wgtcptunnel_routes table: {e}")
             return False
     
     async def save_wgtcptunnel_route(self, config_name: str, tcp_port: int, 
                                       wireguard_port: int, use_websocket: bool = False,
-                                      max_connections: int = None, max_queue_size: int = None) -> bool:
+                                      max_connections: int = None, max_queue_size: int = None,
+                                      use_tls: bool = False, tls_cert_path: str = None,
+                                      tls_key_path: str = None, tls_ca_path: str = None) -> bool:
         """Save or update a wg-tcp-tunnel route"""
         try:
             if self.conn is None:
@@ -709,9 +737,11 @@ class SQLiteDatabaseManager:
             # Upsert: insert or replace
             await self.conn.execute("""
                 INSERT OR REPLACE INTO wgtcptunnel_routes 
-                (config_name, tcp_port, wireguard_port, use_websocket, max_connections, max_queue_size, enabled, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP)
-            """, (config_name, tcp_port, wireguard_port, 1 if use_websocket else 0, max_connections, max_queue_size))
+                (config_name, tcp_port, wireguard_port, use_websocket, max_connections, max_queue_size, 
+                 use_tls, tls_cert_path, tls_key_path, tls_ca_path, enabled, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP)
+            """, (config_name, tcp_port, wireguard_port, 1 if use_websocket else 0, max_connections, max_queue_size,
+                  1 if use_tls else 0, tls_cert_path, tls_key_path, tls_ca_path))
             await self.conn.commit()
             logger.debug(f"Saved wg-tcp-tunnel route for {config_name}")
             return True
@@ -727,7 +757,8 @@ class SQLiteDatabaseManager:
             
             await self._ensure_wgtcptunnel_routes_table()
             cursor = await self.conn.execute("""
-                SELECT config_name, tcp_port, wireguard_port, use_websocket, max_connections, max_queue_size, enabled
+                SELECT config_name, tcp_port, wireguard_port, use_websocket, max_connections, max_queue_size,
+                       use_tls, tls_cert_path, tls_key_path, tls_ca_path, enabled
                 FROM wgtcptunnel_routes WHERE config_name = ?
             """, (config_name,))
             result = await cursor.fetchone()
@@ -747,7 +778,8 @@ class SQLiteDatabaseManager:
             
             await self._ensure_wgtcptunnel_routes_table()
             cursor = await self.conn.execute("""
-                SELECT config_name, tcp_port, wireguard_port, use_websocket, max_connections, max_queue_size, enabled
+                SELECT config_name, tcp_port, wireguard_port, use_websocket, max_connections, max_queue_size,
+                       use_tls, tls_cert_path, tls_key_path, tls_ca_path, enabled
                 FROM wgtcptunnel_routes WHERE enabled = 1
             """)
             rows = await cursor.fetchall()
@@ -1702,7 +1734,7 @@ class DatabaseManager:
                 table_exists = cursor.fetchone()[0]
                 
                 if not table_exists:
-                    # Create table with proper schema
+                    # Create table with proper schema including TLS columns
                     cursor.execute("""
                         CREATE TABLE wgtcptunnel_routes (
                             config_name VARCHAR PRIMARY KEY,
@@ -1711,6 +1743,10 @@ class DatabaseManager:
                             use_websocket INTEGER DEFAULT 0,
                             max_connections INTEGER,
                             max_queue_size INTEGER,
+                            use_tls INTEGER DEFAULT 0,
+                            tls_cert_path VARCHAR,
+                            tls_key_path VARCHAR,
+                            tls_ca_path VARCHAR,
                             enabled INTEGER DEFAULT 1,
                             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -1718,6 +1754,21 @@ class DatabaseManager:
                     """)
                     self.postgres_conn.commit()
                     logger.info("Created wgtcptunnel_routes table")
+                else:
+                    # Add TLS columns if they don't exist (migration for existing tables)
+                    for column, col_type in [
+                        ('use_tls', 'INTEGER DEFAULT 0'),
+                        ('tls_cert_path', 'VARCHAR'),
+                        ('tls_key_path', 'VARCHAR'),
+                        ('tls_ca_path', 'VARCHAR')
+                    ]:
+                        try:
+                            cursor.execute(f"""
+                                ALTER TABLE wgtcptunnel_routes ADD COLUMN IF NOT EXISTS {column} {col_type}
+                            """)
+                        except:
+                            pass
+                    self.postgres_conn.commit()
                 
                 return True
         except Exception as e:
@@ -1730,7 +1781,9 @@ class DatabaseManager:
     
     def save_wgtcptunnel_route(self, config_name: str, tcp_port: int, 
                                 wireguard_port: int, use_websocket: bool = False,
-                                max_connections: int = None, max_queue_size: int = None) -> bool:
+                                max_connections: int = None, max_queue_size: int = None,
+                                use_tls: bool = False, tls_cert_path: str = None,
+                                tls_key_path: str = None, tls_ca_path: str = None) -> bool:
         """Save or update a wg-tcp-tunnel route"""
         try:
             self._ensure_wgtcptunnel_routes_table()
@@ -1739,17 +1792,23 @@ class DatabaseManager:
             with self.postgres_conn.cursor() as cursor:
                 cursor.execute("""
                     INSERT INTO wgtcptunnel_routes 
-                    (config_name, tcp_port, wireguard_port, use_websocket, max_connections, max_queue_size, enabled, updated_at)
-                    VALUES (%s, %s, %s, %s, %s, %s, 1, CURRENT_TIMESTAMP)
+                    (config_name, tcp_port, wireguard_port, use_websocket, max_connections, max_queue_size,
+                     use_tls, tls_cert_path, tls_key_path, tls_ca_path, enabled, updated_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 1, CURRENT_TIMESTAMP)
                     ON CONFLICT (config_name) DO UPDATE SET
                         tcp_port = EXCLUDED.tcp_port,
                         wireguard_port = EXCLUDED.wireguard_port,
                         use_websocket = EXCLUDED.use_websocket,
                         max_connections = EXCLUDED.max_connections,
                         max_queue_size = EXCLUDED.max_queue_size,
+                        use_tls = EXCLUDED.use_tls,
+                        tls_cert_path = EXCLUDED.tls_cert_path,
+                        tls_key_path = EXCLUDED.tls_key_path,
+                        tls_ca_path = EXCLUDED.tls_ca_path,
                         enabled = 1,
                         updated_at = CURRENT_TIMESTAMP
-                """, (config_name, tcp_port, wireguard_port, 1 if use_websocket else 0, max_connections, max_queue_size))
+                """, (config_name, tcp_port, wireguard_port, 1 if use_websocket else 0, max_connections, max_queue_size,
+                      1 if use_tls else 0, tls_cert_path, tls_key_path, tls_ca_path))
                 self.postgres_conn.commit()
             logger.debug(f"Saved wg-tcp-tunnel route for {config_name}")
             return True
@@ -1764,7 +1823,8 @@ class DatabaseManager:
             self._ensure_wgtcptunnel_routes_table()
             with self.postgres_conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cursor:
                 cursor.execute("""
-                    SELECT config_name, tcp_port, wireguard_port, use_websocket, max_connections, max_queue_size, enabled
+                    SELECT config_name, tcp_port, wireguard_port, use_websocket, max_connections, max_queue_size,
+                           use_tls, tls_cert_path, tls_key_path, tls_ca_path, enabled
                     FROM wgtcptunnel_routes WHERE config_name = %s
                 """, (config_name,))
                 result = cursor.fetchone()
@@ -1779,7 +1839,8 @@ class DatabaseManager:
             self._ensure_wgtcptunnel_routes_table()
             with self.postgres_conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cursor:
                 cursor.execute("""
-                    SELECT config_name, tcp_port, wireguard_port, use_websocket, max_connections, max_queue_size, enabled
+                    SELECT config_name, tcp_port, wireguard_port, use_websocket, max_connections, max_queue_size,
+                           use_tls, tls_cert_path, tls_key_path, tls_ca_path, enabled
                     FROM wgtcptunnel_routes WHERE enabled = 1
                 """)
                 rows = cursor.fetchall()

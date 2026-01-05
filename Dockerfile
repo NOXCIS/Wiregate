@@ -99,20 +99,34 @@ WORKDIR /build
 # Copy wg-tcp-tunnel source (should be placed in Src/wg-tcp-tunnel/)
 COPY ./Src/wg-tcp-tunnel/ /build/wg-tcp-tunnel/
 
-# Build wg-tcp-tunnel with static Boost linking and WebSocket support
+# Build wg-tcp-tunnel with static Boost linking, WebSocket and TLS support
 # This ensures the binary works without Boost shared libraries in the final image
 # WebSocket support uses boost-beast (header-only) for transport mode
-RUN cd /build/wg-tcp-tunnel && \
+# TLS support uses OpenSSL for encrypted connections
+RUN set -eo pipefail && cd /build/wg-tcp-tunnel && \
+    echo "=== Source files ===" && \
+    ls -la src/ && \
+    echo "=== Configuring cmake ===" && \
     cmake -S . -B build \
         -DCMAKE_BUILD_TYPE=Release \
         -DENABLE_WEBSOCKET=ON \
+        -DENABLE_TLS=ON \
         -DBoost_USE_STATIC_LIBS=ON \
         -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc" \
         -DCMAKE_CXX_FLAGS="-static-libstdc++ -static-libgcc" && \
-    cmake --build build --parallel && \
+    echo "=== Building ===" && \
+    cmake --build build --parallel 2>&1 || { echo "=== BUILD FAILED ==="; ls -la build/ || true; exit 1; } && \
+    echo "=== Build complete, listing files ===" && \
+    ls -la build/ && \
+    if [ -f build/wg-tcp-tunnel ]; then \
     cp build/wg-tcp-tunnel /build/wg-tcp-tunnel-bin && \
     echo "Checking binary dependencies:" && \
-    ldd /build/wg-tcp-tunnel-bin || echo "Binary appears to be statically linked or minimal deps"
+        ldd /build/wg-tcp-tunnel-bin || echo "Binary appears to be statically linked or minimal deps"; \
+    else \
+        echo "ERROR: wg-tcp-tunnel binary not found!"; \
+        find build -name "wg-tcp-tunnel*" -o -name "*.o" | head -20; \
+        exit 1; \
+    fi
 
 # builder: WGDashboard & Vanguards Python Binary Build stage
 ##########################################################

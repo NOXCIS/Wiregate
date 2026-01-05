@@ -32,7 +32,11 @@ const configSettings = ref({
 	wireguard_port: 51820,
 	max_connections: 100,
 	max_queue_size: 1000,
-	use_websocket: false
+	use_websocket: false,
+	use_tls: false,
+	tls_cert_path: '',
+	tls_key_path: '',
+	tls_ca_path: ''
 })
 
 // Fetch server status
@@ -69,13 +73,19 @@ const enableTcpTunnel = async () => {
 		return
 	}
 	
+	// Note: TLS certificates are optional - server will auto-generate self-signed if not provided
+	
 	saving.value = true
 	await fetchPost(`/api/wgtcptunnel/enable/${props.configurationInfo.Name}`, {
 		tcp_port: configSettings.value.tcp_port,
 		wireguard_port: configSettings.value.wireguard_port || props.configurationInfo.ListenPort,
 		max_connections: configSettings.value.max_connections,
 		max_queue_size: configSettings.value.max_queue_size,
-		use_websocket: configSettings.value.use_websocket
+		use_websocket: configSettings.value.use_websocket,
+		use_tls: configSettings.value.use_tls,
+		tls_cert_path: configSettings.value.tls_cert_path || null,
+		tls_key_path: configSettings.value.tls_key_path || null,
+		tls_ca_path: configSettings.value.tls_ca_path || null
 	}, (res) => {
 		if (res.status) {
 			dashboardStore.newMessage('TCP Tunnel', `Enabled for ${props.configurationInfo.Name}`, 'success')
@@ -120,6 +130,10 @@ onMounted(async () => {
 		configSettings.value.max_connections = currentRoute.max_connections || 100
 		configSettings.value.max_queue_size = currentRoute.max_queue_size || 1000
 		configSettings.value.use_websocket = currentRoute.use_websocket || false
+		configSettings.value.use_tls = currentRoute.use_tls || false
+		configSettings.value.tls_cert_path = currentRoute.tls_cert_path || ''
+		configSettings.value.tls_key_path = currentRoute.tls_key_path || ''
+		configSettings.value.tls_ca_path = currentRoute.tls_ca_path || ''
 	} else {
 		// Use config's listen port for WireGuard port
 		configSettings.value.wireguard_port = props.configurationInfo?.ListenPort || 51820
@@ -237,8 +251,14 @@ const currentRoute = computed(() => {
 								<div class="small">
 									<strong>Listening on TCP port {{ currentRoute.tcp_port }}</strong>
 									→ forwarding to WireGuard UDP port {{ currentRoute.wireguard_port }}
+									<span v-if="currentRoute.use_tls" class="badge bg-warning-subtle text-warning-emphasis ms-2">
+										<i class="bi bi-shield-lock me-1"></i>TLS
+									</span>
 									<span v-if="currentRoute.use_websocket" class="badge bg-info-subtle text-info-emphasis ms-2">
 										<i class="bi bi-globe me-1"></i>WebSocket
+									</span>
+									<span v-if="currentRoute.use_tls && currentRoute.use_websocket" class="badge bg-success-subtle text-success-emphasis ms-2">
+										<i class="bi bi-shield-check me-1"></i>WSS
 									</span>
 								</div>
 								<div class="small text-muted mt-1" v-if="currentRoute.running">
@@ -328,6 +348,75 @@ const currentRoute = computed(() => {
 										</div>
 									</div>
 								</div>
+								
+								<!-- TLS Settings -->
+								<div class="card bg-body-secondary border-0 rounded-3 p-3 mb-3">
+									<div class="row g-3">
+										<div class="col-12">
+											<div class="form-check form-switch">
+												<input class="form-check-input" 
+												       type="checkbox" 
+												       role="switch" 
+												       id="useTls"
+												       v-model="configSettings.use_tls">
+												<label class="form-check-label" for="useTls">
+													<i class="bi bi-shield-lock me-1"></i>
+													Enable TLS Encryption
+												</label>
+											</div>
+											<div class="form-text">
+												Encrypt traffic using TLS/SSL. Auto-generates self-signed certificate if none provided. When combined with WebSocket, creates WSS.
+											</div>
+										</div>
+									</div>
+									
+									<!-- TLS Certificate Settings (shown when TLS is enabled) -->
+									<div v-if="configSettings.use_tls" class="mt-3">
+										<div class="row g-3">
+											<div class="col-md-6">
+												<label class="form-label small text-muted">
+													<i class="bi bi-file-earmark-lock me-1"></i>
+													Certificate Path <span class="text-muted">(optional)</span>
+												</label>
+												<input type="text" 
+												       class="form-control font-monospace" 
+												       v-model="configSettings.tls_cert_path"
+												       placeholder="Auto-generated if empty">
+												<div class="form-text">
+													Path to TLS certificate (PEM). Leave empty to auto-generate self-signed.
+												</div>
+											</div>
+											<div class="col-md-6">
+												<label class="form-label small text-muted">
+													<i class="bi bi-key me-1"></i>
+													Private Key Path <span class="text-muted">(optional)</span>
+												</label>
+												<input type="text" 
+												       class="form-control font-monospace" 
+												       v-model="configSettings.tls_key_path"
+												       placeholder="Auto-generated if empty">
+												<div class="form-text">
+													Path to TLS private key (PEM). Leave empty to auto-generate self-signed.
+												</div>
+											</div>
+										</div>
+										<div class="row g-3 mt-1">
+											<div class="col-12">
+												<label class="form-label small text-muted">
+													<i class="bi bi-file-earmark-check me-1"></i>
+													CA Certificate Path (Optional)
+												</label>
+												<input type="text" 
+												       class="form-control font-monospace" 
+												       v-model="configSettings.tls_ca_path"
+												       placeholder="/etc/ssl/certs/ca.crt">
+												<div class="form-text">
+													Path to CA certificate for client verification (optional, for mutual TLS)
+												</div>
+											</div>
+										</div>
+									</div>
+								</div>
 							</div>
 							
 							<!-- Action Buttons -->
@@ -370,6 +459,7 @@ const currentRoute = computed(() => {
 											<th class="border-0">Configuration</th>
 											<th class="border-0">TCP Port</th>
 											<th class="border-0">WG Port</th>
+											<th class="border-0">Transport</th>
 											<th class="border-0">Status</th>
 										</tr>
 									</thead>
@@ -394,6 +484,26 @@ const currentRoute = computed(() => {
 												{{ route.wireguard_port }}
 											</td>
 											<td class="align-middle">
+												<div class="d-flex flex-wrap gap-1">
+													<span v-if="route.use_tls && route.use_websocket" 
+													      class="badge bg-success-subtle text-success-emphasis">
+														WSS
+													</span>
+													<span v-else-if="route.use_tls" 
+													      class="badge bg-warning-subtle text-warning-emphasis">
+														TLS
+													</span>
+													<span v-else-if="route.use_websocket" 
+													      class="badge bg-info-subtle text-info-emphasis">
+														WS
+													</span>
+													<span v-else 
+													      class="badge bg-secondary-subtle text-secondary-emphasis">
+														TCP
+													</span>
+												</div>
+											</td>
+											<td class="align-middle">
 												<span v-if="route.running" class="badge bg-success-subtle text-success-emphasis">
 													<i class="bi bi-check-circle me-1"></i> Running
 												</span>
@@ -415,7 +525,12 @@ const currentRoute = computed(() => {
 							<strong>How it works:</strong> The TCP tunnel server wraps WireGuard's UDP traffic 
 							in TCP, allowing it to work on networks that block UDP. Each configuration has its 
 							own TCP port. Clients connect to the TCP port, and the server forwards traffic to 
-							the corresponding WireGuard UDP port.
+							the corresponding WireGuard UDP port.<br><br>
+							<strong>Transport Options:</strong><br>
+							• <strong>TCP</strong> — Raw TCP transport<br>
+							• <strong>TLS</strong> — Encrypted TCP with TLS/SSL<br>
+							• <strong>WS</strong> — WebSocket for firewall/proxy compatibility<br>
+							• <strong>WSS</strong> — WebSocket over TLS (most compatible and secure)
 						</div>
 					</div>
 				</template>

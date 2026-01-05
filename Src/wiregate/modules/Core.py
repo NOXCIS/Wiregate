@@ -2879,12 +2879,18 @@ PersistentKeepalive = {str(self.keepalive)}
                 peerConfiguration += f"WgTcpTunnel = true\n"
                 peerConfiguration += f"WgTcpTunnelTcpPort = {route.tcp_port}\n"
                 
-                # Get server status to check for WebSocket and other settings
+                # Get server status to check for WebSocket, TLS, and other settings
                 server = manager.get_server(self.configuration.Name)
                 if server:
                     status = server.get_status()
                     if status.get('use_websocket', False):
                         peerConfiguration += f"WgTcpTunnelWebSocket = true\n"
+                    
+                    # Add TLS settings if enabled on server
+                    if status.get('use_tls', False):
+                        peerConfiguration += f"WgTcpTunnelTls = true\n"
+                        # Allow self-signed by default for easier setup
+                        peerConfiguration += f"WgTcpTunnelTlsAllowSelfSigned = true\n"
                     
                     # Add TCP/App keep-alive settings if configured
                     tcp_keepalive = status.get('tcp_keepalive')

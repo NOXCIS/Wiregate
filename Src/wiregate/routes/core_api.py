@@ -2401,7 +2401,7 @@ async def enable_wgtcptunnel(
     Enable wg-tcp-tunnel for a WireGuard configuration.
     
     This creates a TCP-to-UDP tunnel that forwards TCP traffic to WireGuard.
-    Simpler than TLS piping - no certificates required.
+    Supports optional TLS encryption when certificate paths are provided.
     """
     try:
         from ..modules.WgTcpTunnelManager import enable_wgtcptunnel as enable_tunnel
@@ -2431,13 +2431,23 @@ async def enable_wgtcptunnel(
         # Get WebSocket transport mode setting
         use_websocket = config.get('use_websocket', False)
         
+        # Get TLS settings
+        use_tls = config.get('use_tls', False)
+        tls_cert_path = config.get('tls_cert_path')
+        tls_key_path = config.get('tls_key_path')
+        tls_ca_path = config.get('tls_ca_path')
+        
         result = enable_tunnel(
             configName, 
             int(tcp_port), 
             int(wireguard_port),
             max_connections=int(max_connections) if max_connections is not None else None,
             max_queue_size=int(max_queue_size) if max_queue_size is not None else None,
-            use_websocket=bool(use_websocket)
+            use_websocket=bool(use_websocket),
+            use_tls=bool(use_tls),
+            tls_cert_path=tls_cert_path,
+            tls_key_path=tls_key_path,
+            tls_ca_path=tls_ca_path
         )
         
         if result.get('success'):
