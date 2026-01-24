@@ -170,6 +170,36 @@ validate_bash_command() {
     return 0
 }
 
+# List of commands that require root privileges (need sudo when running as non-root)
+PRIVILEGED_COMMANDS=(
+    "wg"
+    "awg"
+    "wg-quick"
+    "awg-quick"
+    "ip"
+    "iptables"
+    "ip6tables"
+    "iptables-restore"
+    "ip6tables-restore"
+    "modprobe"
+    "mknod"
+    "chown"
+    "chmod"
+    "traffic-weir"
+    "torflux"
+)
+
+# Check if a command requires privileges
+requires_privileges() {
+    local cmd_name=$(basename "$1")
+    for priv_cmd in "${PRIVILEGED_COMMANDS[@]}"; do
+        if [[ "$cmd_name" == "$priv_cmd" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 # Main execution
 if [[ $# -eq 0 ]]; then
     echo "Restricted Shell for WireGate"
@@ -194,5 +224,13 @@ else
     fi
 fi
 
-# Execute the command
-exec "$COMMAND" "$@"
+# If running as non-root and command requires privileges, use sudo
+# Check if we're not root by testing if we can write to /root (root-only directory)
+# This works in minimal environments without id command
+if ! test -w /root 2>/dev/null && requires_privileges "$COMMAND"; then
+    # Use sudo to execute the command (we're not root and command needs privileges)
+    exec sudo "$COMMAND" "$@"
+else
+    # Execute the command directly (either root or non-privileged command)
+    exec "$COMMAND" "$@"
+fi

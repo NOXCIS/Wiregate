@@ -212,21 +212,9 @@ onMounted(() => {
   <div class="mt-md-5 mt-3 text-body">
     <div class="container-fluid px-lg-4">
       <!-- Header -->
-      <div class="mb-4 d-flex align-items-center gap-4">
-        <RouterLink to="/" class="btn btn-dark btn-brand p-2 shadow" style="border-radius: 100%">
-          <h2 class="mb-0" style="line-height: 0">
-            <i class="bi bi-arrow-left-circle"></i>
-          </h2>
-        </RouterLink>
-        <div>
-          <h2 class="mb-0">
-            <LocaleText t="Mesh Network Builder"></LocaleText>
-          </h2>
-          <small class="text-muted">
-            <LocaleText t="Combine configurations into mesh networks"></LocaleText>
-          </small>
-        </div>
-      </div>
+      <h3 class="mb-3 text-body">
+        <LocaleText t="Mesh Network Builder"></LocaleText>
+      </h3>
 
       <!-- Progress Steps -->
       <div class="card rounded-3 shadow mb-4">

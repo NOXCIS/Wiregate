@@ -14,6 +14,7 @@
 
 
 from wiregate.modules.DashboardConfig import DashboardConfig
+from wiregate.modules.SSLCertManager import get_ssl_certificates
 from wiregate.dashboard import stopThreads
 import logging
 import uvicorn
@@ -81,10 +82,9 @@ if __name__ == "__main__":
                        choices=['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'],
                        help='Logging level')
     parser.add_argument('--daemon', type=bool, help='Run in daemon mode (True/False)')
-    # Add SSL certificate and key arguments
-    parser.add_argument('--ssl', action='store_true', help='Enable SSL/HTTPS')
-    parser.add_argument('--certfile', type=str, help='Path to SSL certificate file')
-    parser.add_argument('--keyfile', type=str, help='Path to SSL private key file')
+    # SSL certificate arguments (optional - self-signed certs are auto-generated if not provided)
+    parser.add_argument('--certfile', type=str, help='Path to SSL certificate file (optional)')
+    parser.add_argument('--keyfile', type=str, help='Path to SSL private key file (optional)')
     args = parser.parse_args()
     
     # Get app configuration
@@ -122,20 +122,7 @@ if __name__ == "__main__":
         options['log_level'] = log_level_env.lower()
         logger.debug(f"Log level set from environment: {log_level_env}")
     
-    # Load SSL configuration from environment
-    ssl_enabled = os.getenv('UVICORN_SSL', 'false').lower() in ('true', '1', 'yes')
-    if ssl_enabled:
-        certfile_env = os.getenv('UVICORN_CERTFILE')
-        keyfile_env = os.getenv('UVICORN_KEYFILE')
-        if certfile_env and keyfile_env:
-            options['ssl_certfile'] = certfile_env
-            options['ssl_keyfile'] = keyfile_env
-            logger.debug(f"SSL certificates loaded from environment: {certfile_env}, {keyfile_env}")
-        else:
-            logger.warning("UVICORN_SSL is enabled but UVICORN_CERTFILE or UVICORN_KEYFILE is missing")
-            ssl_enabled = False
-    
-    # Override with command-line arguments (highest precedence)
+    # Override with command-line arguments (highest precedence for workers/loglevel)
     if args.workers is not None:
         options['workers'] = args.workers
     if args.loglevel is not None:
@@ -149,19 +136,25 @@ if __name__ == "__main__":
         datefmt='[%Y-%m-%d %H:%M:%S]'
     )
     
-    # Handle SSL configuration (command line takes precedence)
-    logger.debug(f"SSL configuration check: args.ssl={args.ssl}, ssl_enabled={ssl_enabled}, ssl_certfile in options={'ssl_certfile' in options}, ssl_keyfile in options={'ssl_keyfile' in options}")
+    # ==========================================================================
+    # SSL Certificate Configuration (Always Enabled)
+    # ==========================================================================
+    # SSL is always enabled. Certificates are obtained in this priority order:
+    # 1. CLI arguments (--certfile, --keyfile) - highest precedence
+    # 2. Environment variables (SSL_CERTFILE/SSL_KEYFILE)
+    # 3. Standard locations (/WireGate/SSL_CERT, ./SSL_CERT, ./configs/ssl, /etc/ssl/wiregate)
+    # 4. Auto-generated self-signed certificates (fallback)
     
-    if args.ssl:
-        if not args.certfile or not args.keyfile:
-            parser.error("--ssl requires --certfile and --keyfile")
-        options['ssl_certfile'] = args.certfile
-        options['ssl_keyfile'] = args.keyfile
-        logger.info(f"Starting Wiregate Dashboard with SSL on https://{app_ip}:{app_port}")
-    elif 'ssl_certfile' in options and 'ssl_keyfile' in options:
-        logger.info(f"Starting Wiregate Dashboard with SSL on https://{app_ip}:{app_port}")
-    else:
-        logger.info(f"Starting Wiregate Dashboard on http://{app_ip}:{app_port}")
+    cert_path, key_path = get_ssl_certificates(
+        cert_path=args.certfile,
+        key_path=args.keyfile
+    )
+    
+    options['ssl_certfile'] = cert_path
+    options['ssl_keyfile'] = key_path
+    logger.info(f"[SSL] Starting Wiregate Dashboard with SSL on https://{app_ip}:{app_port}")
+    logger.debug(f"[SSL] Certificate: {cert_path}")
+    logger.debug(f"[SSL] Key: {key_path}")
     
     # Import FastAPI app (lifespan events handle all initialization)
     from wiregate.modules.App import fastapi_app as final_app

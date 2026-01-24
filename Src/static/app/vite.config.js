@@ -57,7 +57,21 @@ export default defineConfig(({mode}) => {
 		},
 		server:{
 			proxy: {
-				'/api': proxy
+				'/api': {
+					target: proxy.replace(/\/$/, ''), // Remove trailing slash
+					changeOrigin: true,
+					ws: true, // Enable WebSocket proxying
+					secure: false,
+					rewrite: (path) => path, // Don't rewrite the path
+					configure: (proxy, _options) => {
+						proxy.on('error', (err, _req, _res) => {
+							console.log('Vite proxy error:', err);
+						});
+						proxy.on('proxyReqWs', (proxyReq, _req, _socket) => {
+							console.log('Vite WebSocket proxy request:', proxyReq.path);
+						});
+					}
+				}
 			},
 			host: '0.0.0.0'
 		},

@@ -1,12 +1,11 @@
 """
 Peer Job Logger
 """
-import os, uuid, json
+import uuid
 import logging
 from typing import List
 from datetime import datetime
 from ..Logger import Log
-from ..Config import CONFIGURATION_PATH, DASHBOARD_TYPE
 from ..DataBase import get_redis_manager, SQLiteDatabaseManager
 
 # Set up logger

@@ -4,6 +4,10 @@ metadata:
   name: wiregate-env
   namespace: wiregate
 data:
+  # Uvicorn Server Settings
+  UVICORN_WORKERS: "1"
+  UVICORN_LOG_LEVEL: "INFO"
+  # Dashboard Settings
   DASHBOARD_MODE: "production"
   DASHBOARD_TYPE: "scale"
   ALLOWED_ORIGINS: "*"

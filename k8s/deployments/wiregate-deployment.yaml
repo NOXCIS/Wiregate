@@ -19,6 +19,18 @@ spec:
     spec:
       dnsPolicy: ClusterFirst
       initContainers:
+      - name: sysctl-setup
+        image: busybox:1.35
+        command:
+        - sh
+        - -c
+        - |
+          sysctl -w net.ipv4.ip_forward=1
+          sysctl -w net.ipv4.conf.all.src_valid_mark=1
+          sysctl -w net.ipv6.conf.all.forwarding=1
+          sysctl -w net.ipv6.conf.default.forwarding=1
+        securityContext:
+          privileged: true
       - name: wait-for-postgres
         image: busybox:1.35
         command: ['sh', '-c', 'until nc -z postgres 5432; do echo waiting for postgres; sleep 2; done']
@@ -43,8 +55,6 @@ spec:
       - name: wiregate
         image: noxcis/wiregate:sol-beta-v2.4.1
         ports:
-        - containerPort: 44333
-          protocol: UDP
         - containerPort: 4430
           protocol: UDP
         - containerPort: 4431
@@ -69,9 +79,29 @@ spec:
             add:
             - NET_ADMIN
             - SYS_MODULE
-            - SYS_ADMIN
           privileged: true
           allowPrivilegeEscalation: true
+        resources:
+          requests:
+            cpu: "500m"
+            memory: "512Mi"
+          limits:
+            cpu: "2000m"
+            memory: "2Gi"
+        livenessProbe:
+          exec:
+            command: ["/WireGate/healthcheck", "--dashboard"]
+          initialDelaySeconds: 30
+          periodSeconds: 30
+          timeoutSeconds: 10
+          failureThreshold: 3
+        readinessProbe:
+          tcpSocket:
+            port: 443
+          initialDelaySeconds: 15
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
         volumeMounts:
         - name: dev-tun
           mountPath: /dev/net/tun
@@ -97,6 +127,8 @@ spec:
         - name: wsgi-config
           mountPath: /WireGate/config/wsgi.ini
           subPath: wsgi.ini
+        - name: cps-patterns
+          mountPath: /WireGate/configs/cps_patterns
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
       volumes:
@@ -132,9 +164,13 @@ spec:
         configMap:
           name: wiregate-ssl-certs
       - name: dnscrypt
-        emptyDir: {}
+        configMap:
+          name: dnscrypt-config
+          optional: true
       - name: tor
-        emptyDir: {}
+        configMap:
+          name: tor-config
+          optional: true
       - name: logs
         emptyDir: {}
       - name: master-key
@@ -142,3 +178,7 @@ spec:
       - name: wsgi-config
         configMap:
           name: wsgi-config
+      - name: cps-patterns
+        configMap:
+          name: cps-patterns-config
+          optional: true

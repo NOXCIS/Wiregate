@@ -7,25 +7,38 @@ The server wraps WireGuard UDP traffic in TCP for use in networks where UDP is b
 This is a simpler alternative to UdpTlsPipe that doesn't require TLS certificates.
 It uses the wg-tcp-tunnel binary which implements the same protocol as the client.
 
+Supports two modes:
+1. Single destination mode: One TCP port to one UDP port (legacy)
+2. Shared/routing mode: One TCP port to multiple UDP ports (multiple configs share a TCP port)
+   - Clients send 2-byte big-endian UDP port identifier at connection start
+   - Server routes connections to the appropriate UDP port
+
 Binary usage:
+  # Single destination:
   wg-tcp-tunnel --src-tcp=0.0.0.0:PORT --dst-udp=127.0.0.1:51820
+  
+  # Multiple destinations (routing mode):
+  wg-tcp-tunnel -T 0.0.0.0:443 -u 127.0.0.1:51820 -u 127.0.0.1:51821
 """
 
 import subprocess
 import os
 import logging
 import threading
-import tempfile
+#import tempfile
 import ipaddress
-from pathlib import Path
+#from pathlib import Path
 from typing import Dict, Optional, Any, List, Tuple
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from .SSLConfig import WGTCPTUNNEL_CERTS_DIR
+from .SSLCertManager import get_ssl_certificates
+
 logger = logging.getLogger('wiregate')
 
-# Directory to store auto-generated certificates
-CERTS_DIR = Path('/var/lib/wiregate/certs/wgtcptunnel')
+# Directory to store auto-generated certificates (from SSLConfig for consistency)
+CERTS_DIR = WGTCPTUNNEL_CERTS_DIR
 
 
 def generate_self_signed_cert(config_name: str) -> Tuple[str, str]:
@@ -131,11 +144,19 @@ class WgTcpTunnelRoute:
 
 class WgTcpTunnelServer:
     """
-    Manages a wg-tcp-tunnel server process that forwards TCP traffic to a WireGuard UDP port.
+    Manages a wg-tcp-tunnel server process that forwards TCP traffic to WireGuard UDP port(s).
+    
+    Supports two modes:
+    1. Single destination mode: One TCP port to one UDP port (legacy)
+    2. Shared/routing mode: One TCP port to multiple UDP ports
+       - Clients send 2-byte big-endian UDP port identifier at connection start
+       - Server routes connections to the appropriate UDP port
     
     Environment variables supported:
         MAX_CONNECTIONS: Maximum concurrent TCP connections per UDP source (default: 100)
         MAX_QUEUE_SIZE: Maximum queue size per connection (default: 1000)
+        WG_TCP_TUNNEL_THREADS: Number of worker threads (default: auto-detect CPU count)
+        WG_TCP_TUNNEL_CPU_AFFINITY: Comma-separated CPU list for thread affinity (Linux only, optional)
     """
     
     # Default configuration values
@@ -147,7 +168,28 @@ class WgTcpTunnelServer:
                  use_websocket: bool = False,
                  use_tls: bool = False, tls_cert_path: Optional[str] = None,
                  tls_key_path: Optional[str] = None, tls_ca_path: Optional[str] = None,
-                 config_name: Optional[str] = None):
+                 config_name: Optional[str] = None,
+                 udp_ports: Optional[List[int]] = None,
+                 thread_count: Optional[int] = None,
+                 cpu_affinity: Optional[str] = None):
+        """
+        Initialize a wg-tcp-tunnel server.
+        
+        Args:
+            tcp_port: TCP port to listen on
+            wireguard_port: Single UDP port destination (legacy mode, ignored if udp_ports set)
+            udp_ports: List of UDP ports for routing mode (multiple destinations)
+            max_connections: Maximum concurrent TCP connections per UDP source
+            max_queue_size: Maximum queue size per connection
+            use_websocket: Enable WebSocket transport mode
+            use_tls: Enable TLS encryption
+            tls_cert_path: Path to TLS certificate file
+            tls_key_path: Path to TLS private key file
+            tls_ca_path: Path to CA certificate file for client verification
+            config_name: Configuration name for logging
+            thread_count: Number of worker threads (default: auto-detect CPU count)
+            cpu_affinity: Comma-separated CPU list for thread affinity (Linux only, optional)
+        """
         self.tcp_port = tcp_port
         self.wireguard_port = wireguard_port
         self.max_connections = max_connections
@@ -160,8 +202,16 @@ class WgTcpTunnelServer:
         self.tls_key_path = tls_key_path
         self.tls_ca_path = tls_ca_path
         self._auto_generated_cert = False  # Track if we auto-generated certs
+        # Multithreading configuration
+        self.thread_count = thread_count
+        self.cpu_affinity = cpu_affinity
         self.process: Optional[subprocess.Popen] = None
         self._lock = threading.Lock()
+        
+        # Routing mode: multiple UDP destinations
+        # If udp_ports is set and has more than 1 port, use routing mode
+        self.udp_ports: List[int] = udp_ports or [wireguard_port]
+        self.routing_enabled = len(self.udp_ports) > 1
     
     @property
     def is_running(self) -> bool:
@@ -189,6 +239,8 @@ class WgTcpTunnelServer:
                 'running': running,
                 'tcp_port': self.tcp_port,
                 'wireguard_port': self.wireguard_port,
+                'udp_ports': self.udp_ports,
+                'routing_enabled': self.routing_enabled,
                 'max_connections': self.max_connections or self.DEFAULT_MAX_CONNECTIONS,
                 'max_queue_size': self.max_queue_size or self.DEFAULT_MAX_QUEUE_SIZE,
                 'use_websocket': self.use_websocket,
@@ -198,6 +250,30 @@ class WgTcpTunnelServer:
                 'tls_ca_path': self.tls_ca_path,
                 'pid': self.process.pid if running else None
             }
+    
+    def update_udp_ports(self, udp_ports: List[int]) -> Dict[str, Any]:
+        """
+        Update the UDP ports and restart the server if running.
+        Used when adding/removing configs that share this TCP port.
+        """
+        with self._lock:
+            was_running = self.process is not None and self.process.poll() is None
+            
+            # Stop if running
+            if was_running:
+                self._stop_internal()
+            
+            # Update ports
+            self.udp_ports = udp_ports
+            self.routing_enabled = len(self.udp_ports) > 1
+            if len(self.udp_ports) == 1:
+                self.wireguard_port = self.udp_ports[0]
+            
+            # Restart if was running
+            if was_running:
+                return self._start_internal()
+            
+            return {'success': True, 'message': 'UDP ports updated, server not running'}
     
     def _start_internal(self) -> Dict[str, Any]:
         """Internal start method (must be called with lock held)"""
@@ -212,9 +288,13 @@ class WgTcpTunnelServer:
             # wg-tcp-tunnel uses -T for src-tcp and -u for dst-udp
             cmd = [
                 binary_path,
-                '-T', f'0.0.0.0:{self.tcp_port}',
-                '-u', f'127.0.0.1:{self.wireguard_port}'
+                '-T', f'0.0.0.0:{self.tcp_port}'
             ]
+            
+            # Add UDP destinations
+            # Multiple -u flags enable routing mode (clients send 2-byte port identifier)
+            for udp_port in self.udp_ports:
+                cmd.extend(['-u', f'127.0.0.1:{udp_port}'])
             
             # Add WebSocket transport mode flag if enabled
             if self.use_websocket:
@@ -224,25 +304,43 @@ class WgTcpTunnelServer:
             if self.use_tls:
                 cmd.append('--tls')
                 
-                # Auto-generate self-signed certificate if none provided
+                # SSL Certificate Resolution (following standard priority order):
+                # 1. Explicit user-provided paths (tls_cert_path, tls_key_path)
+                # 2. Standard SSL locations via SSLCertManager
+                # 3. Auto-generate self-signed certificate as fallback
                 if not self.tls_cert_path or not self.tls_key_path:
-                    logger.info(f"No TLS certificate provided for {self.config_name}, generating self-signed certificate...")
-                    try:
-                        self.tls_cert_path, self.tls_key_path = generate_self_signed_cert(self.config_name)
-                        self._auto_generated_cert = True
-                        logger.info(f"Using auto-generated self-signed certificate: {self.tls_cert_path}")
-                    except Exception as e:
-                        error_msg = f"Failed to generate self-signed certificate: {e}"
-                        logger.error(error_msg)
-                        return {'success': False, 'error': error_msg}
+                    logger.info(f"No explicit TLS certificate provided for {self.config_name}, checking standard locations...")
+                    
+                    # Try to find certificates in standard locations
+                    standard_certs = get_ssl_certificates()
+                    
+                    if standard_certs:
+                        self.tls_cert_path, self.tls_key_path = standard_certs
+                        self._auto_generated_cert = False
+                        logger.info(f"Using SSL certificates from standard location: {self.tls_cert_path}")
+                    else:
+                        # No standard certs found, auto-generate self-signed
+                        logger.info(f"No standard SSL certificates found, generating self-signed certificate for {self.config_name}...")
+                        try:
+                            self.tls_cert_path, self.tls_key_path = generate_self_signed_cert(self.config_name)
+                            self._auto_generated_cert = True
+                            logger.info(f"Using auto-generated self-signed certificate: {self.tls_cert_path}")
+                        except Exception as e:
+                            error_msg = f"Failed to generate self-signed certificate: {e}"
+                            logger.error(error_msg)
+                            return {'success': False, 'error': error_msg}
                 
                 cmd.extend(['--tls-cert', self.tls_cert_path])
                 cmd.extend(['--tls-key', self.tls_key_path])
                 if self.tls_ca_path:
                     cmd.extend(['--tls-ca', self.tls_ca_path])
             
-            # Build environment with connection management settings
-            # wg-tcp-tunnel reads MAX_CONNECTIONS and MAX_QUEUE_SIZE from environment
+            # Build environment with connection management and multithreading settings
+            # wg-tcp-tunnel reads these environment variables:
+            # - MAX_CONNECTIONS: Maximum concurrent TCP connections per UDP source
+            # - MAX_QUEUE_SIZE: Maximum queue size per connection
+            # - WG_TCP_TUNNEL_THREADS: Number of worker threads (default: auto-detect CPU count)
+            # - WG_TCP_TUNNEL_CPU_AFFINITY: Comma-separated CPU list for thread affinity (Linux only)
             env = os.environ.copy()
             
             max_conn = self.max_connections or self.DEFAULT_MAX_CONNECTIONS
@@ -251,7 +349,17 @@ class WgTcpTunnelServer:
             env['MAX_CONNECTIONS'] = str(max_conn)
             env['MAX_QUEUE_SIZE'] = str(max_queue)
             
-            logger.info(f"Starting wg-tcp-tunnel server: TCP port {self.tcp_port} -> UDP port {self.wireguard_port} (websocket: {self.use_websocket}, tls: {self.use_tls})")
+            # Set multithreading configuration if provided
+            if self.thread_count is not None:
+                env['WG_TCP_TUNNEL_THREADS'] = str(self.thread_count)
+            
+            if self.cpu_affinity is not None:
+                env['WG_TCP_TUNNEL_CPU_AFFINITY'] = self.cpu_affinity
+            
+            if self.routing_enabled:
+                logger.info(f"Starting wg-tcp-tunnel server: TCP port {self.tcp_port} -> UDP ports {self.udp_ports} (routing mode, websocket: {self.use_websocket}, tls: {self.use_tls})")
+            else:
+                logger.info(f"Starting wg-tcp-tunnel server: TCP port {self.tcp_port} -> UDP port {self.wireguard_port} (websocket: {self.use_websocket}, tls: {self.use_tls})")
             logger.info(f"Connection limits: max_connections={max_conn}, max_queue_size={max_queue}")
             logger.debug(f"Command: {' '.join(cmd)}")
             
@@ -335,7 +443,15 @@ class WgTcpTunnelServer:
 class WgTcpTunnelManager:
     """
     Singleton manager for wg-tcp-tunnel servers.
-    Manages one server per WireGuard configuration.
+    
+    Supports two modes:
+    1. Single server per config (legacy): Each config has its own TCP port
+    2. Shared server mode: Multiple configs share a TCP port (routing mode)
+       - The server uses 2-byte port identifier routing
+       - Clients send UDP destination port at connection start
+    
+    Servers are tracked by TCP port to enable port sharing.
+    Routes are tracked by config_name for easy lookup.
     """
     
     _instance = None
@@ -351,8 +467,12 @@ class WgTcpTunnelManager:
     def __init__(self):
         if self._initialized:
             return
-        self._servers: Dict[str, WgTcpTunnelServer] = {}  # config_name -> server
+        # Track servers by TCP port (enables shared servers)
+        self._servers_by_port: Dict[int, WgTcpTunnelServer] = {}  # tcp_port -> server
+        # Track routes by config_name for easy lookup
         self._routes: Dict[str, WgTcpTunnelRoute] = {}  # config_name -> route
+        # Also keep legacy config_name -> server mapping for backwards compatibility
+        self._servers: Dict[str, WgTcpTunnelServer] = {}  # config_name -> server (legacy)
         self._db = None
         self._initialized = True
         logger.info("WgTcpTunnelManager initialized")
@@ -386,7 +506,10 @@ class WgTcpTunnelManager:
             return asyncio.run(coro)
     
     def _load_routes_from_db(self):
-        """Load persisted routes from database on startup"""
+        """Load persisted routes from database on startup.
+        
+        Groups routes by TCP port to enable shared server mode.
+        """
         try:
             db = self._get_db()
             if db is None:
@@ -405,21 +528,14 @@ class WgTcpTunnelManager:
             if routes:
                 logger.info(f"Loading {len(routes)} wg-tcp-tunnel routes from database")
                 
+                # First pass: load all routes into memory
+                routes_by_port: Dict[int, List[Dict]] = {}
                 for route_data in routes:
                     config_name = route_data['config_name']
                     tcp_port = route_data['tcp_port']
                     wireguard_port = route_data['wireguard_port']
-                    # Load additional settings from database
-                    use_websocket = bool(route_data.get('use_websocket', 0))
-                    max_connections = route_data.get('max_connections')
-                    max_queue_size = route_data.get('max_queue_size')
-                    # Load TLS settings from database
-                    use_tls = bool(route_data.get('use_tls', 0))
-                    tls_cert_path = route_data.get('tls_cert_path')
-                    tls_key_path = route_data.get('tls_key_path')
-                    tls_ca_path = route_data.get('tls_ca_path')
                     
-                    # Create route and server with all settings
+                    # Create route object
                     route = WgTcpTunnelRoute(
                         config_name=config_name,
                         tcp_port=tcp_port,
@@ -427,8 +543,33 @@ class WgTcpTunnelManager:
                     )
                     self._routes[config_name] = route
                     
+                    # Group by TCP port
+                    if tcp_port not in routes_by_port:
+                        routes_by_port[tcp_port] = []
+                    routes_by_port[tcp_port].append(route_data)
+                    
+                    logger.debug(f"Loaded route {config_name}: TCP {tcp_port} -> WG {wireguard_port}")
+                
+                # Second pass: create servers (one per TCP port)
+                for tcp_port, port_routes in routes_by_port.items():
+                    # Use settings from first route for server config
+                    first_route = port_routes[0]
+                    use_websocket = bool(first_route.get('use_websocket', 0))
+                    max_connections = first_route.get('max_connections')
+                    max_queue_size = first_route.get('max_queue_size')
+                    use_tls = bool(first_route.get('use_tls', 0))
+                    tls_cert_path = first_route.get('tls_cert_path')
+                    tls_key_path = first_route.get('tls_key_path')
+                    tls_ca_path = first_route.get('tls_ca_path')
+                    thread_count = first_route.get('thread_count')
+                    cpu_affinity = first_route.get('cpu_affinity')
+                    
+                    # Get all UDP ports for this TCP port
+                    udp_ports = sorted(set(r['wireguard_port'] for r in port_routes))
+                    
+                    # Create server with all UDP ports
                     server = WgTcpTunnelServer(
-                        tcp_port, wireguard_port,
+                        tcp_port, udp_ports[0],  # wireguard_port is first UDP port (for legacy compat)
                         max_connections=max_connections,
                         max_queue_size=max_queue_size,
                         use_websocket=use_websocket,
@@ -436,26 +577,41 @@ class WgTcpTunnelManager:
                         tls_cert_path=tls_cert_path,
                         tls_key_path=tls_key_path,
                         tls_ca_path=tls_ca_path,
-                        config_name=config_name
+                        config_name=f"shared_{tcp_port}" if len(udp_ports) > 1 else first_route['config_name'],
+                        udp_ports=udp_ports,
+                        thread_count=thread_count,
+                        cpu_affinity=cpu_affinity
                     )
-                    self._servers[config_name] = server
+                    
+                    # Track server by port
+                    self._servers_by_port[tcp_port] = server
+                    
+                    # Also track by config name for legacy compatibility
+                    for route_data in port_routes:
+                        self._servers[route_data['config_name']] = server
+                    
                     start_result = server.start()
                     
-                    # If server started successfully and TLS is enabled, save any auto-generated certificate paths
-                    if start_result.get('success') and use_tls:
-                        # Check if certificates were auto-generated (paths changed from None to actual paths)
-                        if server.tls_cert_path and server.tls_key_path and (not tls_cert_path or not tls_key_path):
-                            # Auto-generated certificates were created, save them to database
-                            self._save_route_to_db(
-                                config_name, tcp_port, wireguard_port,
-                                use_websocket, max_connections, max_queue_size,
-                                use_tls, server.tls_cert_path, server.tls_key_path, server.tls_ca_path
-                            )
-                            logger.info(f"Saved auto-generated certificate paths to database for {config_name}")
+                    if start_result.get('success'):
+                        if server.routing_enabled:
+                            logger.info(f"Started shared server on TCP {tcp_port} -> UDP ports {udp_ports} ({len(port_routes)} configs)")
+                        else:
+                            logger.info(f"Started server on TCP {tcp_port} -> UDP {udp_ports[0]} (websocket={use_websocket}, tls={use_tls})")
+                        
+                        # If TLS is enabled and certs were auto-generated, save them
+                        if use_tls and server.tls_cert_path and server.tls_key_path:
+                            if not tls_cert_path or not tls_key_path:
+                                for route_data in port_routes:
+                                    self._save_route_to_db(
+                                        route_data['config_name'], tcp_port, route_data['wireguard_port'],
+                                        use_websocket, max_connections, max_queue_size,
+                                        use_tls, server.tls_cert_path, server.tls_key_path, server.tls_ca_path
+                                    )
+                                logger.info(f"Saved auto-generated certificate paths to database for TCP port {tcp_port}")
+                    else:
+                        logger.error(f"Failed to start server on TCP {tcp_port}: {start_result.get('error')}")
                     
-                    logger.info(f"Loaded route {config_name}: TCP {tcp_port} -> WG {wireguard_port} (websocket={use_websocket}, tls={use_tls})")
-                    
-                logger.info(f"Started {len(self._servers)} wg-tcp-tunnel servers")
+                logger.info(f"Started {len(self._servers_by_port)} wg-tcp-tunnel servers for {len(self._routes)} routes")
         except Exception as e:
             logger.error(f"Failed to load wg-tcp-tunnel routes from database: {e}")
     
@@ -463,7 +619,8 @@ class WgTcpTunnelManager:
                           use_websocket: bool = False, max_connections: int = None, 
                           max_queue_size: int = None,
                           use_tls: bool = False, tls_cert_path: str = None,
-                          tls_key_path: str = None, tls_ca_path: str = None) -> bool:
+                          tls_key_path: str = None, tls_ca_path: str = None,
+                          thread_count: int = None, cpu_affinity: str = None) -> bool:
         """Save a route to the database with all settings"""
         try:
             db = self._get_db()
@@ -474,18 +631,41 @@ class WgTcpTunnelManager:
             if hasattr(db, 'save_wgtcptunnel_route'):
                 method = db.save_wgtcptunnel_route
                 import inspect
-                if inspect.iscoroutinefunction(method):
-                    return self._run_async(method(
-                        config_name, tcp_port, wireguard_port, 
-                        use_websocket, max_connections, max_queue_size,
-                        use_tls, tls_cert_path, tls_key_path, tls_ca_path
-                    ))
+                # Check if the method signature supports thread_count and cpu_affinity
+                # If not, call without them (backward compatibility)
+                sig = inspect.signature(method)
+                params = list(sig.parameters.keys())
+                
+                if 'thread_count' in params and 'cpu_affinity' in params:
+                    # New signature with multithreading support
+                    if inspect.iscoroutinefunction(method):
+                        return self._run_async(method(
+                            config_name, tcp_port, wireguard_port, 
+                            use_websocket, max_connections, max_queue_size,
+                            use_tls, tls_cert_path, tls_key_path, tls_ca_path,
+                            thread_count, cpu_affinity
+                        ))
+                    else:
+                        return method(
+                            config_name, tcp_port, wireguard_port,
+                            use_websocket, max_connections, max_queue_size,
+                            use_tls, tls_cert_path, tls_key_path, tls_ca_path,
+                            thread_count, cpu_affinity
+                        )
                 else:
-                    return method(
-                        config_name, tcp_port, wireguard_port,
-                        use_websocket, max_connections, max_queue_size,
-                        use_tls, tls_cert_path, tls_key_path, tls_ca_path
-                    )
+                    # Old signature without multithreading support (backward compatibility)
+                    if inspect.iscoroutinefunction(method):
+                        return self._run_async(method(
+                            config_name, tcp_port, wireguard_port, 
+                            use_websocket, max_connections, max_queue_size,
+                            use_tls, tls_cert_path, tls_key_path, tls_ca_path
+                        ))
+                    else:
+                        return method(
+                            config_name, tcp_port, wireguard_port,
+                            use_websocket, max_connections, max_queue_size,
+                            use_tls, tls_cert_path, tls_key_path, tls_ca_path
+                        )
             return False
         except Exception as e:
             logger.error(f"Failed to save wg-tcp-tunnel route to database: {e}")
@@ -510,13 +690,46 @@ class WgTcpTunnelManager:
             logger.error(f"Failed to delete wg-tcp-tunnel route from database: {e}")
             return False
     
+    def _get_routes_for_port(self, tcp_port: int) -> List[WgTcpTunnelRoute]:
+        """Get all routes that use a specific TCP port"""
+        return [route for route in self._routes.values() if route.tcp_port == tcp_port]
+    
+    def _get_udp_ports_for_tcp_port(self, tcp_port: int) -> List[int]:
+        """Get all UDP ports used by routes on a specific TCP port"""
+        routes = self._get_routes_for_port(tcp_port)
+        return sorted(set(route.wireguard_port for route in routes))
+    
+    def _update_shared_server(self, tcp_port: int) -> Dict[str, Any]:
+        """Update a shared server with the current routes for its TCP port"""
+        udp_ports = self._get_udp_ports_for_tcp_port(tcp_port)
+        
+        if not udp_ports:
+            # No routes left, stop and remove server
+            if tcp_port in self._servers_by_port:
+                result = self._servers_by_port[tcp_port].stop()
+                del self._servers_by_port[tcp_port]
+                return result
+            return {'success': True, 'message': 'No server to update'}
+        
+        if tcp_port in self._servers_by_port:
+            # Update existing server with new ports
+            server = self._servers_by_port[tcp_port]
+            return server.update_udp_ports(udp_ports)
+        
+        return {'success': True, 'message': 'No server exists yet'}
+    
     def enable(self, config_name: str, tcp_port: int, wireguard_port: int = 51820,
                 max_connections: Optional[int] = None, max_queue_size: Optional[int] = None,
                 use_websocket: bool = False,
                 use_tls: bool = False, tls_cert_path: Optional[str] = None,
-                tls_key_path: Optional[str] = None, tls_ca_path: Optional[str] = None) -> Dict[str, Any]:
+                tls_key_path: Optional[str] = None, tls_ca_path: Optional[str] = None,
+                thread_count: Optional[int] = None, cpu_affinity: Optional[str] = None) -> Dict[str, Any]:
         """
         Enable wg-tcp-tunnel for a WireGuard configuration.
+        
+        If another config already uses the same TCP port, the server will be updated
+        to use routing mode (multiple UDP destinations). Clients connecting to shared
+        servers must send a 2-byte big-endian UDP port identifier at connection start.
         
         Args:
             config_name: The WireGuard configuration name
@@ -526,30 +739,42 @@ class WgTcpTunnelManager:
             max_queue_size: Maximum queue size per connection (default: 1000)
             use_websocket: Enable WebSocket transport mode (default: False)
             use_tls: Enable TLS encryption (default: False)
-            tls_cert_path: Path to TLS certificate file (optional, auto-generated if not provided)
-            tls_key_path: Path to TLS private key file (optional, auto-generated if not provided)
+            tls_cert_path: Path to TLS certificate file (optional)
+            tls_key_path: Path to TLS private key file (optional)
             tls_ca_path: Path to CA certificate file for client verification (optional)
+            thread_count: Number of worker threads (default: auto-detect CPU count)
+            cpu_affinity: Comma-separated CPU list for thread affinity (Linux only, optional)
+        
+        TLS Certificate Resolution (when use_tls=True and no explicit paths provided):
+            1. Explicit paths (tls_cert_path, tls_key_path) - highest priority
+            2. Standard SSL locations via SSLCertManager:
+               - /WireGate/SSL_CERT/cert.pem & key.pem
+               - ./SSL_CERT/cert.pem & key.pem
+               - ./configs/ssl/cert.pem & key.pem
+               - /etc/ssl/wiregate/cert.pem & key.pem
+            3. Auto-generate self-signed certificate as fallback
         
         Returns:
             Result dict with success status and details
         """
-        # Validate TLS configuration - only check if paths are provided
+        # Validate TLS configuration - only check if explicit paths are provided
         if use_tls:
-            # If cert/key paths are provided, verify they exist
+            # If cert/key paths are explicitly provided, verify they exist
             if tls_cert_path and not os.path.isfile(tls_cert_path):
                 return {'success': False, 'error': f'TLS certificate file not found: {tls_cert_path}'}
             if tls_key_path and not os.path.isfile(tls_key_path):
                 return {'success': False, 'error': f'TLS key file not found: {tls_key_path}'}
             if tls_ca_path and not os.path.isfile(tls_ca_path):
                 return {'success': False, 'error': f'TLS CA file not found: {tls_ca_path}'}
-            # Note: If no cert/key paths provided, server will auto-generate self-signed certificate
+            # Note: If no cert/key paths provided, server will check standard locations or auto-generate
         
         with self._lock:
-            # Stop existing server if any
-            if config_name in self._servers:
-                self._servers[config_name].stop()
+            # Check if this config already has a route
+            old_tcp_port = None
+            if config_name in self._routes:
+                old_tcp_port = self._routes[config_name].tcp_port
             
-            # Create new route and server
+            # Create/update the route
             route = WgTcpTunnelRoute(
                 config_name=config_name,
                 tcp_port=tcp_port,
@@ -557,6 +782,42 @@ class WgTcpTunnelManager:
             )
             self._routes[config_name] = route
             
+            # If the TCP port changed, update the old port's server
+            if old_tcp_port is not None and old_tcp_port != tcp_port:
+                self._update_shared_server(old_tcp_port)
+            
+            # Get all UDP ports for this TCP port (including the new one)
+            udp_ports = self._get_udp_ports_for_tcp_port(tcp_port)
+            
+            # Check if a server already exists for this TCP port
+            if tcp_port in self._servers_by_port:
+                # Update existing server with new UDP ports
+                server = self._servers_by_port[tcp_port]
+                result = server.update_udp_ports(udp_ports)
+                
+                # Update legacy mapping
+                self._servers[config_name] = server
+                
+                if result.get('success'):
+                    actual_cert_path = server.tls_cert_path
+                    actual_key_path = server.tls_key_path
+                    actual_ca_path = server.tls_ca_path
+                    
+                    self._save_route_to_db(
+                        config_name, tcp_port, wireguard_port,
+                        use_websocket, max_connections, max_queue_size,
+                        use_tls, actual_cert_path, actual_key_path, actual_ca_path,
+                        thread_count, cpu_affinity
+                    )
+                    logger.info(f"Added route to shared TCP tunnel: {config_name} on port {tcp_port} -> UDP {wireguard_port} (total routes: {len(udp_ports)})")
+                    
+                    # Add routing mode info to result
+                    result['routing_enabled'] = server.routing_enabled
+                    result['udp_ports'] = udp_ports
+                
+                return result
+            
+            # Create new server for this TCP port
             server = WgTcpTunnelServer(
                 tcp_port, wireguard_port,
                 max_connections=max_connections,
@@ -566,8 +827,14 @@ class WgTcpTunnelManager:
                 tls_cert_path=tls_cert_path,
                 tls_key_path=tls_key_path,
                 tls_ca_path=tls_ca_path,
-                config_name=config_name
+                config_name=config_name,
+                udp_ports=udp_ports,
+                thread_count=thread_count,
+                cpu_affinity=cpu_affinity
             )
+            
+            # Track by both TCP port and config name
+            self._servers_by_port[tcp_port] = server
             self._servers[config_name] = server
             
             result = server.start()
@@ -582,15 +849,23 @@ class WgTcpTunnelManager:
                 self._save_route_to_db(
                     config_name, tcp_port, wireguard_port,
                     use_websocket, max_connections, max_queue_size,
-                    use_tls, actual_cert_path, actual_key_path, actual_ca_path
+                    use_tls, actual_cert_path, actual_key_path, actual_ca_path,
+                    thread_count, cpu_affinity
                 )
                 logger.info(f"Saved TCP tunnel route to database: {config_name} (TLS: {use_tls}, cert: {actual_cert_path})")
+                
+                # Add routing mode info to result
+                result['routing_enabled'] = server.routing_enabled
+                result['udp_ports'] = udp_ports
             
             return result
     
     def disable(self, config_name: str) -> Dict[str, Any]:
         """
         Disable wg-tcp-tunnel for a WireGuard configuration.
+        
+        If other configs share the same TCP port, the server will be updated
+        to remove this config's UDP port from the routing map.
         
         Args:
             config_name: The WireGuard configuration name
@@ -599,17 +874,41 @@ class WgTcpTunnelManager:
             Result dict with success status and details
         """
         with self._lock:
-            if config_name not in self._servers:
+            if config_name not in self._routes:
                 self._delete_route_from_db(config_name)
-                return {'success': True, 'message': 'No server configured'}
+                return {'success': True, 'message': 'No route configured'}
             
-            server = self._servers.pop(config_name)
-            self._routes.pop(config_name, None)
+            # Get the TCP port before removing the route
+            route = self._routes.pop(config_name)
+            tcp_port = route.tcp_port
             
-            result = server.stop()
+            # Remove from legacy mapping
+            self._servers.pop(config_name, None)
+            
+            # Delete from database
             self._delete_route_from_db(config_name)
             
-            return result
+            # Check if other routes still use this TCP port
+            remaining_routes = self._get_routes_for_port(tcp_port)
+            
+            if remaining_routes:
+                # Other configs still use this port - update the shared server
+                udp_ports = [r.wireguard_port for r in remaining_routes]
+                if tcp_port in self._servers_by_port:
+                    server = self._servers_by_port[tcp_port]
+                    result = server.update_udp_ports(udp_ports)
+                    logger.info(f"Updated shared server on port {tcp_port}: removed {config_name}, {len(remaining_routes)} routes remaining")
+                    return result
+                return {'success': True, 'message': f'Route removed, {len(remaining_routes)} routes remaining on port {tcp_port}'}
+            
+            # No routes left for this port - stop and remove the server
+            if tcp_port in self._servers_by_port:
+                server = self._servers_by_port.pop(tcp_port)
+                result = server.stop()
+                logger.info(f"Stopped TCP tunnel server on port {tcp_port}: no routes remaining")
+                return result
+            
+            return {'success': True, 'message': 'Route removed'}
     
     def get_status(self, config_name: Optional[str] = None) -> Dict[str, Any]:
         """
@@ -641,15 +940,64 @@ class WgTcpTunnelManager:
     def get_routes(self) -> List[Dict[str, Any]]:
         """Get all configured routes"""
         with self._lock:
-            return [
-                {
+            routes = []
+            
+            # Get route settings from database to ensure we have individual route settings
+            db_routes = {}
+            try:
+                db = self._get_db()
+                if db and hasattr(db, 'get_all_wgtcptunnel_routes'):
+                    method = db.get_all_wgtcptunnel_routes
+                    import inspect
+                    if inspect.iscoroutinefunction(method):
+                        db_route_list = self._run_async(method())
+                    else:
+                        db_route_list = method()
+                    
+                    # Create a dict keyed by config_name for quick lookup
+                    for db_route in db_route_list:
+                        db_routes[db_route['config_name']] = db_route
+            except Exception as e:
+                logger.warning(f"Failed to get route settings from database: {e}")
+            
+            for route in self._routes.values():
+                tcp_port = route.tcp_port
+                server = self._servers_by_port.get(tcp_port)
+                shared_configs = [r.config_name for r in self._get_routes_for_port(tcp_port)]
+                
+                # Get transport settings - prefer database settings for individual route,
+                # fall back to server settings
+                use_websocket = False
+                use_tls = False
+                running = False
+                routing_enabled = False
+                
+                # Try to get settings from database first (route-specific)
+                if route.config_name in db_routes:
+                    db_route = db_routes[route.config_name]
+                    use_websocket = bool(db_route.get('use_websocket', 0))
+                    use_tls = bool(db_route.get('use_tls', 0))
+                elif server:
+                    # Fall back to server settings
+                    use_websocket = bool(getattr(server, 'use_websocket', False))
+                    use_tls = bool(getattr(server, 'use_tls', False))
+                
+                # Get running status from server
+                if server:
+                    running = bool(getattr(server, 'is_running', False))
+                    routing_enabled = bool(getattr(server, 'routing_enabled', False))
+                
+                routes.append({
                     'config_name': route.config_name,
                     'tcp_port': route.tcp_port,
                     'wireguard_port': route.wireguard_port,
-                    'running': self._servers[route.config_name].is_running if route.config_name in self._servers else False
-                }
-                for route in self._routes.values()
-            ]
+                    'running': running,
+                    'routing_enabled': routing_enabled,
+                    'shared_with': [c for c in shared_configs if c != route.config_name],
+                    'use_websocket': use_websocket,
+                    'use_tls': use_tls
+                })
+            return routes
     
     def get_route(self, config_name: str) -> Optional[WgTcpTunnelRoute]:
         """Get the route for a specific configuration"""
@@ -696,7 +1044,9 @@ def enable_wgtcptunnel(
     use_tls: bool = False,
     tls_cert_path: Optional[str] = None,
     tls_key_path: Optional[str] = None,
-    tls_ca_path: Optional[str] = None
+    tls_ca_path: Optional[str] = None,
+    thread_count: Optional[int] = None,
+    cpu_affinity: Optional[str] = None
 ) -> Dict[str, Any]:
     """
     Enable wg-tcp-tunnel for a WireGuard configuration.
@@ -712,6 +1062,8 @@ def enable_wgtcptunnel(
         tls_cert_path: Path to TLS certificate file (required if use_tls is True)
         tls_key_path: Path to TLS private key file (required if use_tls is True)
         tls_ca_path: Path to CA certificate file for client verification (optional)
+        thread_count: Number of worker threads (default: auto-detect CPU count)
+        cpu_affinity: Comma-separated CPU list for thread affinity (Linux only, optional)
     
     Returns:
         Result dict with success status and details
@@ -720,7 +1072,8 @@ def enable_wgtcptunnel(
     return manager.enable(
         config_name, tcp_port, wireguard_port, 
         max_connections, max_queue_size, use_websocket,
-        use_tls, tls_cert_path, tls_key_path, tls_ca_path
+        use_tls, tls_cert_path, tls_key_path, tls_ca_path,
+        thread_count, cpu_affinity
     )
 
 

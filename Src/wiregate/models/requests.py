@@ -1,7 +1,7 @@
 """
 Pydantic request models for FastAPI
 """
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Any
 from pydantic import BaseModel, Field, field_validator
 import re
 

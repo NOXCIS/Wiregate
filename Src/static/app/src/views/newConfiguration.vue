@@ -1257,16 +1257,11 @@ export default {
     <div class="ms-sm-auto d-flex mb-4 gap-2 flex-column">
       
       <!-- Header Section -->
-      <div class="mb-4 d-flex align-items-center gap-4">
-        <RouterLink to="/" class="btn btn-dark btn-brand p-2 shadow" style="border-radius: 100%">
-          <h2 class="mb-0" style="line-height: 0">
-            <i class="bi bi-arrow-left-circle"></i>
-          </h2>
-        </RouterLink>
-        <h2 class="flex-column">
+      <div class="mb-4 d-flex align-items-center justify-content-between">
+        <h3 class="mb-0 text-body">
           <LocaleText t="New Configuration"></LocaleText>
-        </h2>
-        <div class="d-flex gap-2 ms-auto">
+        </h3>
+        <div class="d-flex gap-2">
           <button class="titleBtn py-2 text-decoration-none btn text-primary-emphasis bg-primary-subtle rounded-3 border-1 border-primary-subtle"
                   @click="openFileUpload()"
                   type="button" aria-expanded="false">

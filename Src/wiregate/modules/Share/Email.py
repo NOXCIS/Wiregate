@@ -1,4 +1,3 @@
-import os.path
 import smtplib
 import logging
 from email import encoders
@@ -19,8 +18,7 @@ class EmailSender:
     def __init__(self, DashboardConfig):
         self.smtp = None
         self.DashboardConfig = DashboardConfig
-        if not os.path.exists('../attachments'):
-            os.mkdir('../attachments')
+        # Note: Attachments are created in-memory, no directory needed
         
     def Server(self):
         return self.DashboardConfig.GetConfig("Email", "server")[1]

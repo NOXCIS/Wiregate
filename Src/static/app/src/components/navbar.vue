@@ -515,7 +515,7 @@ export default {
 							</li>
 							<li class="nav-item mb-2">
 								<RouterLink to="/tcp-tunnel" class="nav-link rounded-3" active-class="active">
-									<i class="bi bi-ethernet me-2 tls-pipe-icon"></i>
+									<i class="bi bi-ethernet me-2 tcp-tunnel-icon"></i>
 									<LocaleText t="TCP Tunnel"></LocaleText>
 								</RouterLink>
 							</li>
@@ -1233,11 +1233,11 @@ export default {
 }
 
 /* TCP Tunnel icon theme-aware styling */
-.tls-pipe-icon {
+.tcp-tunnel-icon {
 	color: white;
 }
 
-[data-bs-theme="light"] .tls-pipe-icon {
+[data-bs-theme="light"] .tcp-tunnel-icon {
 	color: #000000;
 }
 </style>

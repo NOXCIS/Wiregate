@@ -3,7 +3,7 @@ FastAPI Auth Router
 Migrated from auth_api.py Flask blueprint
 Handles authentication, sessions, CSRF, and security checks
 """
-import bcrypt
+
 import pyotp
 import re
 import logging
@@ -13,8 +13,7 @@ from ldap3.core.exceptions import LDAPException
 from fastapi import APIRouter, Depends, Request, Response, Query
 from typing import Dict, Any, Optional
 
-from ..models.responses import StandardResponse, AuthenticationResponse
-from ..models.requests import LoginRequest, WelcomeFinish
+from ..models.responses import StandardResponse
 from ..modules.DashboardConfig import DashboardConfig
 from ..modules.Config import SESSION_TIMEOUT
 from ..modules.Logger import AllDashboardLogger, log_with_context
@@ -23,7 +22,6 @@ from ..modules.Security.fastapi_dependencies import (
     check_brute_force,
     get_current_user,
     require_authentication,
-    get_async_db
 )
 
 logger = logging.getLogger('wiregate')

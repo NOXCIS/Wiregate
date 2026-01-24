@@ -5,6 +5,7 @@ import ConfigurationCard from "@/components/configurationListComponents/configur
 import LocaleText from "@/components/text/localeText.vue";
 import SystemStatus from "@/components/systemStatusComponents/systemStatusWidget.vue";
 import {GetLocale} from "@/utilities/locale.js";
+import {wsManager} from "@/utilities/websocket.js";
 
 export default {
 	name: "configurationList",
@@ -27,7 +28,9 @@ export default {
 				order: "asc"
 			},
 			searchKey: "",
-			protocolFilter: null
+			protocolFilter: null,
+			wsUnsubscribe: null,
+			useWebSocket: true
 		}
 	},
 	async mounted() {
@@ -42,6 +45,7 @@ export default {
 			this.showProtocolBadges = JSON.parse(window.localStorage.getItem('ConfigurationListShowProtocolBadges'))
 		}
 		
+		// Initial fetch via HTTP
 		await this.wireguardConfigurationsStore.getConfigurations();
 		this.configurationLoaded = true;
 		
@@ -52,20 +56,41 @@ export default {
 		this.triggerUpdateCheck();
 		
 		const dashboardStore = DashboardConfigurationStore();
-		this.wireguardConfigurationsStore.ConfigurationListInterval = setInterval(() => {
-			this.wireguardConfigurationsStore.getConfigurations()
-		}, 10000)
-		// Register interval with global tracker
-		if (this.wireguardConfigurationsStore.ConfigurationListInterval) {
-			dashboardStore.registerInterval(this.wireguardConfigurationsStore.ConfigurationListInterval);
-		}
+		
+		// Initialize WebSocket state listener
+		dashboardStore.initWebSocketStateListener();
+		
+		// Subscribe to WebSocket for real-time configuration updates
+		this.subscribeWebSocket();
+		
+		// Watch WebSocket state and fallback to polling if disconnected
+		this.$watch(
+			() => dashboardStore.webSocketState,
+			(newState) => {
+				if (newState === 'disconnected' && this.useWebSocket) {
+					// Give WebSocket time to reconnect before falling back
+					setTimeout(() => {
+						if (dashboardStore.webSocketState === 'disconnected') {
+							this.startPollingFallback();
+						}
+					}, 5000);
+				} else if (newState === 'connected') {
+					// WebSocket connected - stop polling if running
+					this.stopPolling();
+					this.useWebSocket = true;
+				}
+			},
+			{ immediate: true }
+		);
 	},
 	beforeUnmount() {
-		const dashboardStore = DashboardConfigurationStore();
-		if (this.wireguardConfigurationsStore.ConfigurationListInterval) {
-			dashboardStore.unregisterInterval(this.wireguardConfigurationsStore.ConfigurationListInterval);
-			clearInterval(this.wireguardConfigurationsStore.ConfigurationListInterval);
+		// Unsubscribe from WebSocket
+		if (this.wsUnsubscribe) {
+			this.wsUnsubscribe();
+			this.wsUnsubscribe = null;
 		}
+		// Stop polling
+		this.stopPolling();
 	},
 	computed: {
 		configurations(){
@@ -133,6 +158,56 @@ export default {
 				this.protocolFilter = null;
 			} else {
 				this.protocolFilter = protocol;
+			}
+		},
+		// Handle WebSocket configuration updates
+		handleWebSocketUpdate(data) {
+			// Update configuration status in store
+			if (data && typeof data === 'object') {
+				const configs = this.wireguardConfigurationsStore.Configurations;
+				for (const [name, status] of Object.entries(data)) {
+					const config = configs.find(c => c.Name === name);
+					if (config) {
+						config.Status = status.Status;
+						if (status.ConnectedPeers !== undefined) {
+							config.ConnectedPeers = status.ConnectedPeers;
+						}
+						if (status.TotalReceive !== undefined) {
+							config.TotalReceive = status.TotalReceive;
+						}
+						if (status.TotalSent !== undefined) {
+							config.TotalSent = status.TotalSent;
+						}
+					}
+				}
+			}
+		},
+		// Subscribe to WebSocket configurations channel
+		subscribeWebSocket() {
+			this.wsUnsubscribe = wsManager.subscribe('configurations', this.handleWebSocketUpdate);
+		},
+		// Start polling fallback
+		startPollingFallback() {
+			const dashboardStore = DashboardConfigurationStore();
+			if (this.wireguardConfigurationsStore.ConfigurationListInterval) return; // Already polling
+			
+			console.log('Configuration List: Using polling fallback');
+			this.useWebSocket = false;
+			this.wireguardConfigurationsStore.ConfigurationListInterval = setInterval(() => {
+				this.wireguardConfigurationsStore.getConfigurations();
+			}, 10000);
+			// Register interval with global tracker
+			if (this.wireguardConfigurationsStore.ConfigurationListInterval) {
+				dashboardStore.registerInterval(this.wireguardConfigurationsStore.ConfigurationListInterval);
+			}
+		},
+		// Stop polling
+		stopPolling() {
+			const dashboardStore = DashboardConfigurationStore();
+			if (this.wireguardConfigurationsStore.ConfigurationListInterval) {
+				dashboardStore.unregisterInterval(this.wireguardConfigurationsStore.ConfigurationListInterval);
+				clearInterval(this.wireguardConfigurationsStore.ConfigurationListInterval);
+				this.wireguardConfigurationsStore.ConfigurationListInterval = null;
 			}
 		}
 	}

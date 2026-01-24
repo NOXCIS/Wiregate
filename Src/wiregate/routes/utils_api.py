@@ -9,12 +9,12 @@ import requests
 from datetime import datetime
 from icmplib import ping, traceroute
 from fastapi import APIRouter, Query, Depends
-from typing import Dict, Any, Optional
+from typing import Dict, Any
 
 from ..models.responses import StandardResponse
 from ..modules.Core import Configurations
 from ..modules.Config import DASHBOARD_VERSION
-from ..modules.Security.fastapi_dependencies import require_authentication, get_async_db
+from ..modules.Security.fastapi_dependencies import require_authentication
 
 logger = logging.getLogger('wiregate')
 

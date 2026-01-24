@@ -14,6 +14,7 @@ __pycache__/
 /configs/logs
 /configs/tor
 /configs/master-key
+/configs/nginx/*
 
 
 /configs/adguard/*
@@ -73,3 +74,4 @@ Src/static/app/public/img/logoo.png
 /test-results
 amneziawg-apple/
 /Src/wg-tcp-tunnel/docker/results
+/configs/ssl/wgtcptunnel

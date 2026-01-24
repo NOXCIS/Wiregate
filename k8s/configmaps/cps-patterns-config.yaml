@@ -1,0 +1,79 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cps-patterns-config
+  namespace: wiregate
+  labels:
+    app: wiregate
+data:
+  # CPS (Connection Pattern Signatures) patterns library
+  # These patterns are used for traffic analysis and classification
+  patterns.json: |
+    {
+      "version": "1.0",
+      "created": "2025-11-04T01:47:39.858270",
+      "patterns": [
+        {
+          "protocol": "dns",
+          "cps_pattern": "<b 0x5a154fe041b9500238bcfb1086dd6000000000771140fe800000000000000000000000000001fe800000000000001c80172b46ef4cb70035fc270077eba8859d818000010002000000000a6261672d63646e2d6c620c6974756e65732d6170706c6503636f6d06616b61646e73036e65740000010001c00c00050001000000f8001b0268330461706973056170706c65036d617006666173746c79c02fc044000100010000000a0004c7e85f06>",
+          "metadata": {
+            "source": "raw_capture",
+            "capture_date": "2024-11-04T00:00:00",
+            "original_length": 173,
+            "hex_preview": "5a154fe041b9500238bcfb1086dd6000000000771140fe800000000000000000000000000001fe800000000000001c80172b46ef4cb70035fc270077eba8859d"
+          },
+          "id": "dns_7712afb4"
+        },
+        {
+          "protocol": "dns",
+          "cps_pattern": "<b 0x5a154fe041b9500238bcfb1008004500007dc18a40004011f727c0a80001c0a8006c0035eb6c0069003bfbf581800001000000010000036170690667697468756203636f6d00001c0001c0100006000100000176003504646e733103703038056e736f6e65036e6574000a686f73746d6173746572c03562bbb2370000a8c000001c200012750000000e10>",
+          "metadata": {
+            "source": "raw_capture",
+            "capture_date": "2024-11-04T00:00:00",
+            "original_length": 139,
+            "hex_preview": "5a154fe041b9500238bcfb1008004500007dc18a40004011f727c0a80001c0a8006c0035eb6c0069003bfbf58180000100000001000003617069066769746875"
+          },
+          "id": "dns_bac1b0c3"
+        },
+        {
+          "protocol": "dns",
+          "cps_pattern": "<b 0x5a154fe041b9500238bcfb1008004500004c2b5d400040118d86c0a80001c0a8006c0035edea0038d72ffbb581800001000100000000036170690667697468756203636f6d0000010001c00c000100010000003c00048c527006>",
+          "metadata": {
+            "source": "raw_capture",
+            "capture_date": "2024-11-04T00:00:00",
+            "original_length": 90,
+            "hex_preview": "5a154fe041b9500238bcfb1008004500004c2b5d400040118d86c0a80001c0a8006c0035edea0038d72ffbb58180000100010000000003617069066769746875"
+          },
+          "id": "dns_d83e1488"
+        },
+        {
+          "protocol": "quic",
+          "cps_pattern": "<b 0x5a154fe041b9500238bcfb1086dd600000000030113a26001901000106ac00000000000000002607fe681000f593adab2d1e95ed30cb01bbffd90030413ec9000000010008ec776881bae7e3a700401606c1f72254b377833894831a7cb58dc27c9764889f1a>",
+          "metadata": {
+            "source": "raw_capture",
+            "capture_date": "2024-11-04T00:00:00",
+            "original_length": 102,
+            "hex_preview": "5a154fe041b9500238bcfb1086dd600000000030113a26001901000106ac00000000000000002607fe681000f593adab2d1e95ed30cb01bbffd90030413ec900"
+          },
+          "id": "quic_80eae872"
+        },
+        {
+          "protocol": "quic",
+          "cps_pattern": "<b 0x5a154fe041b9500238bcfb1086dd602f7cf9002a113a262001490a18100000000000000004e12607fe681000f593adab2d1e95ed30cb01bbff95002a72d45f865e477e64f09aca141688a05841e02fd85f88335e37c7b582e77de1861c7ef45d>",
+          "metadata": {
+            "source": "raw_capture",
+            "capture_date": "2024-11-04T00:00:00",
+            "original_length": 96,
+            "hex_preview": "5a154fe041b9500238bcfb1086dd602f7cf9002a113a262001490a18100000000000000004e12607fe681000f593adab2d1e95ed30cb01bbff95002a72d45f86"
+          },
+          "id": "quic_e94c75a3"
+        }
+      ],
+      "statistics": {
+        "total_patterns": 5,
+        "by_protocol": {
+          "dns": 3,
+          "quic": 2
+        }
+      }
+    }

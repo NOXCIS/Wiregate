@@ -2,6 +2,7 @@ import {defineStore} from "pinia";
 import {fetchGet, fetchPost, clearCsrfToken} from "@/utilities/fetch.js";
 import {v4} from "uuid";
 import {GetLocale} from "@/utilities/locale.js";
+import {wsManager} from "@/utilities/websocket.js";
 
 export const DashboardConfigurationStore = defineStore('DashboardConfigurationStore', {
 	state: () => ({
@@ -29,7 +30,9 @@ export const DashboardConfigurationStore = defineStore('DashboardConfigurationSt
 		// Global interval tracker to stop all polling on session expiration
 		registeredIntervals: new Set(),
 		// Flag to prevent API calls after session expiration
-		sessionExpired: false
+		sessionExpired: false,
+		// WebSocket connection state
+		webSocketState: 'disconnected'
 	}),
 	actions: {
 		initCrossServerConfiguration(){
@@ -80,6 +83,8 @@ export const DashboardConfigurationStore = defineStore('DashboardConfigurationSt
 				clearCsrfToken();
 				// Stop all registered intervals
 				this.stopAllIntervals();
+				// Disconnect WebSocket
+				wsManager.disconnect();
 				this.removeActiveCrossServer();
 				document.cookie = '';
 				this.$router.go('/signin')
@@ -122,16 +127,30 @@ export const DashboardConfigurationStore = defineStore('DashboardConfigurationSt
 				// Ignore errors if store not available
 			});
 		},
-		// Handle session expiration - stop intervals and set flag
+		// Handle session expiration - stop intervals, disconnect WebSocket, and set flag
 		handleSessionExpiration() {
 			if (!this.sessionExpired) {
 				this.sessionExpired = true;
 				this.stopAllIntervals();
+				// Disconnect WebSocket on session expiration
+				wsManager.disconnect();
 			}
 		},
 		// Reset session expired flag (called on successful login)
 		resetSessionExpired() {
 			this.sessionExpired = false;
+			// Reset WebSocket manager and reconnect if there are pending subscriptions
+			wsManager.reset();
+		},
+		// Initialize WebSocket state listener
+		initWebSocketStateListener() {
+			wsManager.onStateChange((state) => {
+				this.webSocketState = state;
+			});
+		},
+		// Get WebSocket manager for direct access
+		getWebSocketManager() {
+			return wsManager;
 		},
 		newMessage(from, content, type){
 			this.Messages.push({

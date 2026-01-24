@@ -3,15 +3,14 @@ CPS Pattern Library API
 API endpoints for accessing and managing CPS pattern library
 """
 import logging
-import os
+
 import random
-from typing import Dict, Any, Optional, List
-from fastapi import APIRouter, Depends, HTTPException, status
+from typing import Dict, Any
+from fastapi import APIRouter, Depends
 from ..models.responses import StandardResponse
 from ..modules.Security.fastapi_dependencies import require_authentication
 from ..modules.AwgCPS.CPSPatternLibrary import CPSPatternLibrary
-from ..modules.AwgCPS.CPSPatternExtractor import CPSPatternExtractor
-from ..modules.Utilities import ValidateCPSFormat
+
 
 logger = logging.getLogger('wiregate')
 

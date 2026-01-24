@@ -3,7 +3,11 @@ kind: PersistentVolumeClaim
 metadata:
   name: wiregate-conf-pvc
   namespace: wiregate
+  labels:
+    app: wiregate
 spec:
+  # Uncomment and set to your cluster's storage class, or leave empty for default
+  # storageClassName: "standard"
   accessModes:
     - ReadWriteOnce
   resources:
@@ -15,7 +19,11 @@ kind: PersistentVolumeClaim
 metadata:
   name: wiregate-db-pvc
   namespace: wiregate
+  labels:
+    app: wiregate
 spec:
+  # Uncomment and set to your cluster's storage class, or leave empty for default
+  # storageClassName: "standard"
   accessModes:
     - ReadWriteOnce
   resources:
@@ -27,7 +35,11 @@ kind: PersistentVolumeClaim
 metadata:
   name: wiregate-pf-conf-pvc
   namespace: wiregate
+  labels:
+    app: wiregate
 spec:
+  # Uncomment and set to your cluster's storage class, or leave empty for default
+  # storageClassName: "standard"
   accessModes:
     - ReadWriteOnce
   resources:

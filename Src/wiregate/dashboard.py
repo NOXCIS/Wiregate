@@ -41,6 +41,13 @@ _task_metrics: Dict[str, Dict[str, Any]] = {
         'last_error': None,
         'error_count': 0,
         'start_time': None
+    },
+    'websocket_broadcast': {
+        'iterations': 0,
+        'last_success': None,
+        'last_error': None,
+        'error_count': 0,
+        'start_time': None
     }
 }
 
@@ -314,6 +321,159 @@ async def cpsAdaptationBackgroundThread() -> None:
         await asyncio.sleep(10)
 
 
+@track_task_execution("websocket_broadcast")
+async def websocketBroadcastThread() -> None:
+    """
+    Background task for WebSocket real-time updates.
+    Broadcasts configuration status and system status to subscribed clients.
+    """
+    import psutil
+    task_key = 'websocket_broadcast'
+    _task_metrics[task_key]['start_time'] = datetime.utcnow().isoformat()
+    
+    logger.info("WebSocket Broadcast Task Started (async)")
+    await asyncio.sleep(5)  # Wait for other services to initialize
+    
+    # Import WebSocket manager
+    from wiregate.routes.core_api import get_ws_manager
+    
+    # Track last broadcast data to only send on changes
+    last_config_status = {}
+    broadcast_counter = 0
+    
+    while True:
+        try:
+            ws_manager = get_ws_manager()
+            
+            # Only broadcast if there are active connections
+            total_connections = ws_manager.get_connection_count()
+            
+            if total_connections > 0:
+                # Broadcast configuration status every 2 seconds
+                if ws_manager.get_connection_count('configurations') > 0:
+                    current_status = {}
+                    for name, config in Configurations.items():
+                        try:
+                            current_status[name] = {
+                                'Status': config.getStatus(),
+                                'Name': name,
+                                'ConnectedPeers': config.ConnectedPeers if hasattr(config, 'ConnectedPeers') else 0,
+                                'TotalReceive': config.TotalReceive if hasattr(config, 'TotalReceive') else 0,
+                                'TotalSent': config.TotalSent if hasattr(config, 'TotalSent') else 0
+                            }
+                        except Exception as e:
+                            logger.debug(f"Error getting config status for {name}: {e}")
+                    
+                    # Only broadcast if status changed
+                    if current_status != last_config_status:
+                        await ws_manager.broadcast('configurations', {
+                            'type': 'configurations_update',
+                            'data': current_status,
+                            'timestamp': datetime.utcnow().isoformat()
+                        })
+                        last_config_status = current_status.copy()
+                
+                # Broadcast system status every 2 seconds (when subscribed)
+                if ws_manager.get_connection_count('system_status') > 0:
+                    try:
+                        cpu_percent = psutil.cpu_percent(interval=0)
+                        virtual_memory = psutil.virtual_memory()
+                        swap_memory = psutil.swap_memory()
+                        
+                        # Get network interfaces
+                        net_io = psutil.net_io_counters(pernic=True)
+                        network_data = {}
+                        for interface, stats in net_io.items():
+                            network_data[interface] = {
+                                'bytes_sent': stats.bytes_sent,
+                                'bytes_recv': stats.bytes_recv,
+                                'packets_sent': stats.packets_sent,
+                                'packets_recv': stats.packets_recv
+                            }
+                        
+                        system_status = {
+                            'CPU': {
+                                'cpu_percent': cpu_percent,
+                                'cpu_count': psutil.cpu_count()
+                            },
+                            'Memory': {
+                                'VirtualMemory': {
+                                    'total': virtual_memory.total,
+                                    'available': virtual_memory.available,
+                                    'percent': virtual_memory.percent,
+                                    'used': virtual_memory.used
+                                },
+                                'SwapMemory': {
+                                    'total': swap_memory.total,
+                                    'used': swap_memory.used,
+                                    'percent': swap_memory.percent
+                                } if swap_memory.total > 0 else None
+                            },
+                            'NetworkInterfaces': network_data
+                        }
+                        
+                        await ws_manager.broadcast('system_status', {
+                            'type': 'system_status',
+                            'data': system_status,
+                            'timestamp': datetime.utcnow().isoformat()
+                        })
+                    except Exception as e:
+                        logger.debug(f"Error broadcasting system status: {e}")
+                
+                # Broadcast traffic data every 2 seconds
+                if ws_manager.get_connection_count('traffic_data') > 0:
+                    # Traffic data for active configurations
+                    for name, config in Configurations.items():
+                        if config.getStatus():
+                            try:
+                                peers = await config.getPeersList()
+                                traffic_data = []
+                                for peer in peers:
+                                    traffic_data.append({
+                                        'id': peer.id,
+                                        'cumu_receive': peer.cumu_receive if hasattr(peer, 'cumu_receive') else 0,
+                                        'cumu_sent': peer.cumu_sent if hasattr(peer, 'cumu_sent') else 0,
+                                        'latest_handshake': peer.latest_handshake if hasattr(peer, 'latest_handshake') else None
+                                    })
+                                
+                                await ws_manager.broadcast('traffic_data', {
+                                    'type': 'traffic_data',
+                                    'configurationName': name,
+                                    'data': traffic_data,
+                                    'timestamp': datetime.utcnow().isoformat()
+                                })
+                            except Exception as e:
+                                logger.debug(f"Error broadcasting traffic data for {name}: {e}")
+            
+            # Update metrics
+            broadcast_counter += 1
+            _task_metrics[task_key]['iterations'] = broadcast_counter
+            _task_metrics[task_key]['last_success'] = datetime.utcnow().isoformat()
+            _task_metrics[task_key]['last_error'] = None
+            
+            # Wait 2 seconds between broadcasts
+            await asyncio.sleep(2)
+            
+        except asyncio.CancelledError:
+            logger.info("WebSocket Broadcast Task cancelled")
+            log_with_context(
+                logger, logging.INFO,
+                "Background task cancelled",
+                event_type="task_cancelled",
+                task_name="websocket_broadcast"
+            )
+            break
+        except Exception as e:
+            _task_metrics[task_key]['error_count'] += 1
+            _task_metrics[task_key]['last_error'] = {
+                'message': str(e),
+                'type': type(e).__name__,
+                'timestamp': datetime.utcnow().isoformat()
+            }
+            logger.error(f"WebSocket Broadcast Task error: {str(e)}")
+            await asyncio.sleep(5)  # Wait longer on error
+
+
 async def startThreads() -> None:
     """Start thread pools and create async background tasks"""
     # Start thread pool for I/O operations
@@ -339,7 +499,9 @@ async def startThreads() -> None:
     _background_tasks.append(task2)
     task3 = loop.create_task(cpsAdaptationBackgroundThread())
     _background_tasks.append(task3)
-    logger.info("Async background tasks created (3 tasks)")
+    task4 = loop.create_task(websocketBroadcastThread())
+    _background_tasks.append(task4)
+    logger.info("Async background tasks created (4 tasks including WebSocket broadcast)")
 
 
 async def stopThreads() -> None:

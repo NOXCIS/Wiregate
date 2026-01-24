@@ -1,7 +1,7 @@
 """
 Dashboard Logger Class
 """
-import os, uuid, threading, logging, json
+import  uuid, logging, json
 from ...modules.Config import CONFIGURATION_PATH
 # Note: get_redis_manager is imported inside _ensure_redis_connection to avoid
 # "coroutine was never awaited" warning when Redis is not used

@@ -8,7 +8,6 @@ import asyncio
 from datetime import datetime
 from typing import Dict, Any
 from fastapi import APIRouter, Response, status
-from fastapi.responses import JSONResponse
 
 from ..models.responses import HealthCheckResponse
 from ..modules.Config import DASHBOARD_TYPE

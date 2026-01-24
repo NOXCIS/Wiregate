@@ -11,6 +11,14 @@
 #include <string>
 #include <vector>
 
+// Platform-specific TCP socket options
+#ifdef __linux__
+#include <netinet/tcp.h>
+#elif defined(__APPLE__) || defined(__FreeBSD__)
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#endif
+
 #include <boost/asio.hpp>
 #include <boost/crc.hpp>
 
@@ -109,6 +117,44 @@ static inline auto socket_set_keep_alive_idle(asio::ip::tcp::socket & socket, in
 	boost::system::error_code ec;
 	socket.set_option(asio::detail::socket_option::integer<IPPROTO_TCP, TCP_KEEPIDLE>(time), ec);
 	return ec.value();
+}
+
+// Optimize TCP socket for UDP-over-TCP tunneling
+// This is critical for bandwidth performance:
+// - TCP_NODELAY: Disables Nagle's algorithm to avoid batching delays
+// - Large buffers: Increase send/receive buffers for high bandwidth
+static inline auto socket_optimize_for_tunnel(asio::ip::tcp::socket & socket) -> void {
+	boost::system::error_code ec;
+	
+	// Disable Nagle's algorithm (TCP_NODELAY) - critical for UDP-over-TCP
+	// Without this, small packets are delayed, causing significant bandwidth loss
+	// This is the most important optimization for UDP-over-TCP tunnels
+	socket.set_option(asio::ip::tcp::no_delay(true), ec);
+	if (ec) {
+		// This should never fail on modern systems, but continue if it does
+		// The socket will still work, just with reduced performance
+	}
+	
+	// Set large send buffer (2MB) for high bandwidth
+	// Default is often ~200KB, which severely limits throughput
+	// Try 2MB first, fallback to 1MB if system limits prevent it
+	asio::socket_base::send_buffer_size send_buf_option(2 * 1024 * 1024); // 2MB
+	socket.set_option(send_buf_option, ec);
+	if (ec) {
+		// Try smaller size if 2MB fails (some systems have limits)
+		asio::socket_base::send_buffer_size send_buf_fallback(1024 * 1024); // 1MB
+		socket.set_option(send_buf_fallback, ec);
+	}
+	
+	// Set large receive buffer (2MB) for high bandwidth
+	// This is especially important for download performance
+	asio::socket_base::receive_buffer_size recv_buf_option(2 * 1024 * 1024); // 2MB
+	socket.set_option(recv_buf_option, ec);
+	if (ec) {
+		// Try smaller size if 2MB fails (some systems have limits)
+		asio::socket_base::receive_buffer_size recv_buf_fallback(1024 * 1024); // 1MB
+		socket.set_option(recv_buf_fallback, ec);
+	}
 }
 
 } // namespace wg::utils

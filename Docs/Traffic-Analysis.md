@@ -8,7 +8,7 @@ Wiregate implements a **multi-layered obfuscation and anonymization stack** that
 
 1. **AmneziaWG 1.5 with I1-I5 CPS Decoy Packets** - Protocol mimicry with per-peer scrambling
 2. **Machine Learning Auto-Adaptation** - Dynamic pattern evolution
-3. **TLS Piping (udptlspipe)** - UDP-to-TLS wrapping with HTTPS/WebSocket mimicry
+3. **TCP Tunneling (wg-tcp-tunnel)** - UDP-to-TCP wrapping with optional TLS/WebSocket support
 4. **Tor Integration with Vanguards** - Multi-hop anonymity with circuit rotation
 5. **Multi-Layer Encrypted DNS** - DNSCrypt → Tor → ODoH
 6. **Container Isolation** - Network segmentation
@@ -202,90 +202,82 @@ Computationally infeasible to correlate all peers.
 
 ---
 
-### 1.4 TLS Piping (udptlspipe)
+### 1.4 TCP Tunneling (wg-tcp-tunnel)
 
-**Goal**: Wrap WireGuard UDP traffic in TLS (HTTPS/WebSocket) to bypass networks where UDP is blocked or unreliable, while making traffic indistinguishable from legitimate HTTPS browsing.
+**Goal**: Wrap WireGuard UDP traffic in TCP (with optional TLS/WebSocket) to bypass networks where UDP is blocked or unreliable, while making traffic indistinguishable from legitimate HTTPS browsing.
 
 **Implementation Details**:
-- **UDP-to-TLS Wrapping**: All WireGuard UDP datagrams are encapsulated in TLS connections
-- **WebSocket Transport**: Uses WebSocket protocol for data transfer, enabling CDN compatibility
-- **uTLS Fingerprinting**: Uses [uTLS](https://github.com/refraction-networking/utls) library with Android 11 OkHttp fingerprint (`HelloAndroid_11_OkHttp`) to mimic legitimate mobile app HTTPS traffic
-- **Active Probing Protection**: Unauthorized requests receive 403 Forbidden or are reverse-proxied to a real website, defeating active censorship probing
-- **Password-Based Authentication**: Per-configuration passwords for client authentication
-- **Multi-Destination Routing**: Single TLS server on port 443 routes to multiple WireGuard interfaces based on password
-- **TLS Certificate Support**: Self-signed (auto-generated) or custom certificates for domain verification
-- **Password Encryption at Rest**: Argon2id + ChaCha20-Poly1305 (same cryptographic primitives as WireGuard and Signal)
+- **UDP-to-TCP Wrapping**: All WireGuard UDP datagrams are encapsulated in TCP connections
+- **Transport Modes**: Supports raw TCP, TLS, WebSocket, and WSS (TLS + WebSocket)
+- **TLS Support**: Optional TLS/SSL encryption using OpenSSL with configurable certificate verification
+- **WebSocket Transport**: Optional WebSocket protocol for data transfer, enabling CDN compatibility
+- **Boost.Asio Architecture**: High-performance C++ implementation with asynchronous I/O
+- **Connection Management**: Handles multiple concurrent TCP connections per UDP source
+- **Keep-Alive Support**: TCP and application-level keep-alive mechanisms
+- **TLS Certificate Support**: Custom certificates for domain verification (server and client)
 
 **Traffic Flow**:
 
 ```
-WireGuard Client → UDP → local udptlspipe → TLS/WebSocket → udptlspipe server → UDP → WireGuard Server
+WireGuard Client → UDP → local wg-tcp-tunnel → TCP/TLS/WebSocket → wg-tcp-tunnel server → UDP → WireGuard Server
 ```
 
 **Effectiveness**:
-- **UDP Blocking Bypass**: Works in networks that only allow HTTPS (TCP/443)
-- **DPI Evasion**: TLS handshake mimics Android OkHttp library, indistinguishable from legitimate app traffic
-- **Fingerprint Resistance**: uTLS generates authentic TLS ClientHello matching real Android devices
+- **UDP Blocking Bypass**: Works in networks that only allow TCP/HTTPS (TCP/443)
+- **DPI Evasion**: When using TLS/WSS, traffic appears as standard HTTPS connections
 - **CDN Compatibility**: WebSocket transport allows routing through CDNs (Cloudflare, AWS CloudFront, etc.)
-- **Probing Resistance**: Active probes receive legitimate-looking responses, defeating censorship detection
-- **Port Concealment**: All traffic on port 443 (standard HTTPS), no unusual ports to block
+- **Port Concealment**: All traffic on port 443 (standard HTTPS) when using TLS/WSS, no unusual ports to block
+- **High Performance**: Boost.Asio async architecture handles high packet rates efficiently
+- **Connection Resilience**: Automatic reconnection and keep-alive mechanisms maintain tunnel stability
 
 **Mathematical Complexity**:
 
 **Variable Definitions**:
 
 Let:
-- *F* = Number of TLS fingerprint profiles available (Android, Chrome, Firefox, iOS, etc.)
 - *K_tls* = TLS key space (2²⁵⁶ for TLS 1.3 with AES-256-GCM or ChaCha20-Poly1305)
 - *W* = WebSocket frame variations (binary framing, message splitting)
 - *H* = TLS ClientHello entropy (extensions, cipher suites, curves)
-- *Pwd* = Password entropy per configuration (user-defined, typically 128+ bits)
+- *C* = Number of concurrent connections per UDP source
 
-**TLS Fingerprint Space**:
+**TLS Connection Space**:
 
 Each TLS connection has:
-- ClientHello fingerprint variations: *H* ≈ 10⁶ (extension ordering, cipher suite ordering, etc.)
+- ClientHello entropy: *H* ≈ 10⁶ (extension ordering, cipher suite ordering, etc.)
 - Session-specific entropy: Random session IDs, ephemeral keys
 - WebSocket framing: Variable message sizes and fragmentation
+- Connection multiplexing: Multiple TCP connections per UDP source
 
 **Detection Complexity**:
 
-O(F × K_tls × W × H × Pwd)
+O(K_tls × W × H × C)
 
 **Realistic Value Analysis**:
 
-- *F* ≈ 10-50 (fingerprint profiles, currently using Android 11 OkHttp)
 - *K_tls* = 2²⁵⁶ ≈ 10⁷⁷ (TLS 1.3 key space)
 - *W* ≈ 10⁴ (WebSocket frame variations per session)
 - *H* ≈ 10⁶ (ClientHello entropy)
-- *Pwd* ≈ 2¹²⁸ ≈ 10³⁸ (128-bit password entropy minimum)
+- *C* ≈ 10² (concurrent connections, default max 100)
 
 **TLS Detection Space**:
 
-O(50 × 10^77 × 10^4 × 10^6 × 10^38) = O(10^127)
+O(10^77 × 10^4 × 10^6 × 10^2) = O(10^89)
 
-This makes TLS traffic identification computationally infeasible without the password.
+This makes TLS traffic identification computationally infeasible when using TLS/WSS.
 
-**Active Probing Protection**:
+**Connection Obfuscation**:
 
-The server's probe protection adds another layer:
-- Probes without valid password → 403 Forbidden or reverse proxy to real website
-- Probes cannot distinguish udptlspipe from real HTTPS server
-- Even with knowledge of server IP, cannot confirm it's a VPN endpoint
+The wg-tcp-tunnel architecture provides:
+- Standard TLS handshakes indistinguishable from legitimate HTTPS traffic
+- WebSocket framing adds additional obfuscation layer
+- Multiple concurrent connections per source complicate traffic analysis
+- Port 443 usage matches standard HTTPS traffic patterns
 
-**Probe Detection Complexity**:
+**Combined TCP Tunneling Complexity**:
 
-Without password:
-O(∞) - Cannot authenticate, cannot confirm VPN presence
+O(10^89)
 
-With password brute-force attempt:
-O(Pwd) = O(10^38) attempts minimum
-
-**Combined TLS Piping Complexity**:
-
-O(10^127) × O(10^38) = O(10^165)
-
-This represents an impenetrable layer for adversaries attempting to detect or block TLS-wrapped WireGuard traffic.
+This represents a highly effective layer for adversaries attempting to detect or block TCP/TLS-wrapped WireGuard traffic.
 
 ---
 
@@ -688,20 +680,19 @@ Where:
 
 **For 100 peers**: O(10^612) - computationally infeasible
 
-### 4.4 TLS Piping Layer
+### 4.4 TCP Tunneling Layer
 
-**TLS Detection and Authentication Complexity**:
+**TCP/TLS Detection Complexity**:
 
-O(F × K_tls × W × H × Pwd)
+O(K_tls × W × H × C)
 
 Where:
-- *F* ≈ 50 (fingerprint profiles)
 - *K_tls* = 10⁷⁷ (TLS 1.3 key space)
 - *W* ≈ 10⁴ (WebSocket frame variations)
 - *H* ≈ 10⁶ (ClientHello entropy)
-- *Pwd* ≈ 10³⁸ (password entropy)
+- *C* ≈ 10² (concurrent connections)
 
-**Total**: O(10^127) TLS detection space × O(10^38) password space = O(10^165)
+**Total**: O(10^89) when using TLS/WSS
 
 ### 4.5 Tor Routing (Matrix-Based Model)
 
@@ -777,14 +768,14 @@ Difficulty ≈ O(P × S × C × T × R)                    [WireGuard Patterns]
 Difficulty ≈ O(10^30)      [Pattern Detection]
            × O(10^17)      [Pattern Evolution]
            × O(10^612)     [Peer Correlation]
-           × O(10^165)     [TLS Piping Detection + Authentication]
+           × O(10^89)      [TCP Tunneling Detection (TLS/WSS)]
            × O(10^254)     [Tor Correlation - Matrix-Based with Destination Isolation (10 destinations)]
            × O(10^231)     [DNS Tracking]
            × O(10^10)      [Container Isolation]
 
 **Total Combined Complexity**:
 
-O(10^1319)
+O(10^1243)
 
 *Note: Updated to include TLS piping layer (O(10^165)) and matrix-based Tor routing model. The TLS piping layer adds UDP-to-TLS wrapping with uTLS fingerprinting and password-based authentication, making traffic indistinguishable from legitimate HTTPS browsing. The matrix determinant approach for Tor routing (O(10^254)) provides a more rigorous complexity estimate. The Kronecker product of path probability matrices for *D* destinations creates exponential correlation resistance.*
 
@@ -868,7 +859,7 @@ Wiregate's multi-layered obfuscation and anonymization stack creates a **computa
 1. **Exponential Pattern Space**: O(10^30) pattern variations make signature detection impossible
 2. **Adaptive Evolution**: ML system adapts faster than static detection rules can be created
 3. **Per-Peer Diversity**: O(10^612) correlation space for 100 peers makes peer correlation infeasible
-4. **TLS Piping with HTTPS Mimicry**: O(10^165) detection space wraps UDP traffic in TLS, making it indistinguishable from legitimate HTTPS browsing. Uses uTLS with Android OkHttp fingerprint, WebSocket transport, and active probing protection
+4. **TCP Tunneling with HTTPS Mimicry**: O(10^89) detection space wraps UDP traffic in TCP/TLS/WSS, making it indistinguishable from legitimate HTTPS browsing. Uses standard TLS with WebSocket transport support
 5. **Tor Anonymity (Matrix-Based)**: O(10^28) circuit combinations over 24 hours (single destination) break timing/size correlation using probability distribution modeling
 6. **Destination Isolation (Matrix-Based)**: Each website visited uses a different Tor circuit with a unique exit IP address, making cross-site correlation impossible. Matrix-based analysis shows O(10^254) complexity for 10 simultaneous destinations using Kronecker product of path probability matrices
 7. **DNS Privacy**: O(10^231) tracking space makes DNS correlation computationally infeasible
@@ -891,9 +882,9 @@ For **advanced adversaries** (nation-states, global surveillance):
 
 ### Mathematical Summary
 
-**Combined Complexity**: O(10^1319)
+**Combined Complexity**: O(10^1243)
 
-*Note: Updated to include TLS piping layer and matrix-based Tor routing model. The TLS piping layer (O(10^165)) adds UDP-to-TLS wrapping with uTLS fingerprinting (Android OkHttp profile), WebSocket transport for CDN compatibility, and active probing protection. The matrix determinant approach for Tor routing provides a more rigorous and accurate complexity estimate. Each website visited uses a different Tor exit node IP, making cross-site correlation computationally infeasible. The Kronecker product of path probability matrices for *D* destinations creates exponential correlation resistance (O(10^254) for 10 destinations), properly captured by the determinant-based calculation.*
+*Note: Updated to include TCP tunneling layer and matrix-based Tor routing model. The TCP tunneling layer (O(10^89)) adds UDP-to-TCP wrapping with optional TLS/WSS support, WebSocket transport for CDN compatibility, and high-performance Boost.Asio architecture. The matrix determinant approach for Tor routing provides a more rigorous and accurate complexity estimate. Each website visited uses a different Tor exit node IP, making cross-site correlation computationally infeasible. The Kronecker product of path probability matrices for *D* destinations creates exponential correlation resistance (O(10^254) for 10 destinations), properly captured by the determinant-based calculation.*
 
 This represents a problem space that would require:
 - **Exascale computing** (10¹⁸ operations/second) or **quantum computers** with millions of qubits
@@ -903,7 +894,7 @@ This represents a problem space that would require:
 - **Quantum algorithms** (Grover's provides √N speedup, but exponential growth remains)
 - **TLS fingerprint detection** (must distinguish from legitimate Android HTTPS traffic)
 
-**Verdict**: For practical purposes, Wiregate's traffic is **virtually untraceable** for all but the most resource-intensive adversaries with global surveillance capabilities. The addition of TLS piping means traffic is **indistinguishable from legitimate HTTPS browsing**, making detection nearly impossible without breaking TLS encryption or compromising endpoints. Even for advanced adversaries, the adaptive nature of the system, the exponential complexity, and the legitimate-looking TLS fingerprints make successful correlation extremely difficult and computationally prohibitive. **Quantum computing does not fundamentally change this conclusion** - while Grover's algorithm provides polynomial speedup (√N), it cannot overcome exponential growth (2^H), and the search space remains computationally infeasible even with quantum computers.
+**Verdict**: For practical purposes, Wiregate's traffic is **virtually untraceable** for all but the most resource-intensive adversaries with global surveillance capabilities. The addition of TCP tunneling with TLS/WSS means traffic is **indistinguishable from legitimate HTTPS browsing**, making detection nearly impossible without breaking TLS encryption or compromising endpoints. Even for advanced adversaries, the adaptive nature of the system, the exponential complexity, and the standard TLS/WebSocket implementation make successful correlation extremely difficult and computationally prohibitive. **Quantum computing does not fundamentally change this conclusion** - while Grover's algorithm provides polynomial speedup (√N), it cannot overcome exponential growth (2^H), and the search space remains computationally infeasible even with quantum computers.
 
 ---
 

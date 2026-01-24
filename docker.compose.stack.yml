@@ -44,7 +44,7 @@ services:
           ipv6_address: 2001:db8:abc::42
 
   adguard:
-    depends_on: [unbound]
+    depends_on: [unbound-dnscrypt]
     container_name: adguard
     image: adguard/adguardhome
     restart: unless-stopped

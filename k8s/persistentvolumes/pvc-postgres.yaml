@@ -3,7 +3,11 @@ kind: PersistentVolumeClaim
 metadata:
   name: postgres-data-pvc
   namespace: wiregate
+  labels:
+    app: postgres
 spec:
+  # Uncomment and set to your cluster's storage class, or leave empty for default
+  # storageClassName: "standard"
   accessModes:
     - ReadWriteOnce
   resources:

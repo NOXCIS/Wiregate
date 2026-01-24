@@ -1,17 +1,20 @@
 <script setup>
-import {computed, onBeforeUnmount, onMounted, ref} from "vue";
+import {computed, onBeforeUnmount, onMounted, ref, watch} from "vue";
 import {fetchGet} from "@/utilities/fetch.js";
 import LocaleText from "@/components/text/localeText.vue";
 import CpuCore from "@/components/systemStatusComponents/cpuCore.vue";
 import StorageMount from "@/components/systemStatusComponents/storageMount.vue";
 import Process from "@/components/systemStatusComponents/process.vue";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
+import {wsManager} from "@/utilities/websocket.js";
 
 const dashboardStore = DashboardConfigurationStore()
 const data = computed(() => {
 	return dashboardStore.SystemStatus
 })
 let interval = null;
+let wsUnsubscribe = null;
+const useWebSocket = ref(true); // Try WebSocket first
 import {
 	Chart,
 	LineElement,
@@ -71,15 +74,150 @@ function transformApiData(apiData) {
 	};
 }
 
-onMounted(() => {
-	getData()
+// Transform WebSocket data format to match expected structure
+function transformWebSocketData(wsData) {
+	return {
+		CPU: wsData.CPU || {},
+		Memory: wsData.Memory || {},
+		Disks: [], // WebSocket doesn't send disk data - will be fetched via HTTP
+		NetworkInterfaces: wsData.NetworkInterfaces || {},
+		Processes: {} // WebSocket doesn't send process data - will be fetched via HTTP
+	}
+}
+
+// Handle WebSocket system status update
+const handleWebSocketUpdate = (wsData) => {
+	const transformedData = transformWebSocketData(wsData)
+	historicalChartTimestamp.value.push(dayjs().format("HH:mm:ss A"))
+	
+	// Update CPU data
+	if (transformedData.CPU.cpu_percent !== undefined) {
+		historicalCpuUsage.value.push(transformedData.CPU.cpu_percent)
+	}
+	
+	// Update memory data
+	if (transformedData.Memory.VirtualMemory?.percent !== undefined) {
+		historicalVirtualMemoryUsage.value.push(transformedData.Memory.VirtualMemory.percent)
+	}
+	if (transformedData.Memory.SwapMemory?.percent !== undefined) {
+		historicalSwapMemoryUsage.value.push(transformedData.Memory.SwapMemory.percent)
+	} else {
+		historicalSwapMemoryUsage.value.push(0)
+	}
+	
+	// Update network data
+	if (Object.keys(transformedData.NetworkInterfaces).length > 0) {
+		historicalNetworkData.value.bytes_recv.push(
+			Object.values(transformedData.NetworkInterfaces)
+				.map(x => x.bytes_recv || 0)
+				.reduce((sum, current) => sum + current, 0)
+		)
+		historicalNetworkData.value.bytes_sent.push(
+			Object.values(transformedData.NetworkInterfaces)
+				.map(x => x.bytes_sent || 0)
+				.reduce((sum, current) => sum + current, 0)
+		)
+		
+		// Calculate speed
+		if (historicalNetworkData.value.bytes_recv.length >= 2) {
+			let bytes_recv_diff = historicalNetworkData.value.bytes_recv[historicalNetworkData.value.bytes_recv.length - 1] - historicalNetworkData.value.bytes_recv[historicalNetworkData.value.bytes_recv.length - 2]
+			let bytes_sent_diff = historicalNetworkData.value.bytes_sent[historicalNetworkData.value.bytes_sent.length - 1] - historicalNetworkData.value.bytes_sent[historicalNetworkData.value.bytes_sent.length - 2]
+			historicalNetworkSpeed.value.bytes_recv.push(Math.round((bytes_recv_diff / 1024000 + Number.EPSILON) * 10000) / 10000)
+			historicalNetworkSpeed.value.bytes_sent.push(Math.round((bytes_sent_diff / 1024000 + Number.EPSILON) * 10000) / 10000)
+		} else {
+			historicalNetworkSpeed.value.bytes_recv.push(0)
+			historicalNetworkSpeed.value.bytes_sent.push(0)
+		}
+	}
+	
+	// Merge with existing data (keep disk and process data from HTTP)
+	dashboardStore.SystemStatus = {
+		...dashboardStore.SystemStatus,
+		CPU: transformedData.CPU.cpu_percent !== undefined ? transformedData.CPU : (dashboardStore.SystemStatus?.CPU || {}),
+		Memory: transformedData.Memory.VirtualMemory ? transformedData.Memory : (dashboardStore.SystemStatus?.Memory || {}),
+		NetworkInterfaces: Object.keys(transformedData.NetworkInterfaces).length > 0 ? transformedData.NetworkInterfaces : (dashboardStore.SystemStatus?.NetworkInterfaces || {}),
+		// Preserve Disks and Processes from existing data, or initialize as empty if they don't exist
+		Disks: dashboardStore.SystemStatus?.Disks || [],
+		Processes: dashboardStore.SystemStatus?.Processes || {}
+	}
+}
+
+// Subscribe to WebSocket system status channel
+const subscribeWebSocket = () => {
+	wsUnsubscribe = wsManager.subscribe('system_status', handleWebSocketUpdate)
+}
+
+// Start polling fallback
+const startPollingFallback = () => {
+	if (interval) return // Already polling
+	
+	console.log('System Status: Using polling fallback')
+	useWebSocket.value = false
 	interval = setInterval(() => {
 		getData()
 	}, 5000)
+	// Register interval with dashboard store
+	dashboardStore.registerInterval(interval)
+}
+
+// Stop polling
+const stopPolling = () => {
+	if (interval) {
+		dashboardStore.unregisterInterval(interval)
+		clearInterval(interval)
+		interval = null
+	}
+}
+
+onMounted(() => {
+	// Initial data fetch via HTTP (includes disk and process data)
+	getData()
+	
+	// Initialize WebSocket state listener
+	dashboardStore.initWebSocketStateListener()
+	
+	// Try WebSocket first
+	subscribeWebSocket()
+	
+	// Watch WebSocket connection state - fallback to polling if disconnected
+	watch(() => dashboardStore.webSocketState, (newState) => {
+		if (newState === 'disconnected' && useWebSocket.value) {
+			// Give WebSocket time to reconnect before falling back
+			setTimeout(() => {
+				if (dashboardStore.webSocketState === 'disconnected') {
+					startPollingFallback()
+				}
+			}, 5000)
+		} else if (newState === 'connected') {
+			// WebSocket connected - stop polling if running
+			stopPolling()
+			useWebSocket.value = true
+		}
+	}, { immediate: true })
+	
+	// Also poll for disk and process data every 10 seconds (not available via WebSocket)
+	const diskProcessInterval = setInterval(() => {
+		fetchGet("/api/systemStatus", {}, (res) => {
+			if (res.status && res.data) {
+				const transformedData = transformApiData(res.data)
+				if (dashboardStore.SystemStatus) {
+					dashboardStore.SystemStatus.Disks = transformedData.Disks
+					dashboardStore.SystemStatus.Processes = transformedData.Processes
+				}
+			}
+		})
+	}, 10000)
+	dashboardStore.registerInterval(diskProcessInterval)
 })
 
 onBeforeUnmount(() => {
-	clearInterval(interval)
+	// Unsubscribe from WebSocket
+	if (wsUnsubscribe) {
+		wsUnsubscribe()
+		wsUnsubscribe = null
+	}
+	// Stop polling
+	stopPolling()
 })
 
 const historicalChartTimestamp = ref([])
@@ -293,7 +431,12 @@ const networkSpeedHistoricalChartData = computed(() => {
 </script>
 
 <template>
-<div class="text-body row g-2 mb-2">
+<div class="mt-md-5 mt-3 text-body">
+	<div class="container-fluid px-lg-4">
+		<h3 class="mb-3 text-body">
+			<LocaleText t="System Status"></LocaleText>
+		</h3>
+		<div class="row g-2 mb-2">
 	<div class="col-sm-6">
 		<div class="card rounded-3 h-100 shadow">
 			<div class="card-body p-4">
@@ -484,15 +627,15 @@ const networkSpeedHistoricalChartData = computed(() => {
 						<LocaleText t="Storage"></LocaleText>
 					</h3>
 					<h3 class="ms-auto mb-0">
-							<span v-if="data">
+							<span v-if="data && data.Disks">
 								<LocaleText :t="data.Disks.length + ' Partition' + (data.Disks.length > 1 ? 's':'')"></LocaleText>
 							</span>
 							<span v-else class="spinner-border"></span>
 					</h3>
 				</div>
 				<div class="row g-3">
-					<div v-for="disk in data.Disks" class="col-sm-6 fadeIn"
-					     v-if="data">
+					<div v-for="disk in (data?.Disks || [])" class="col-sm-6 fadeIn"
+					     v-if="data && data.Disks">
 						<div class="d-flex mb-2">
 							<h6 class="mb-0">
 								<samp>{{disk.mountPoint}}</samp>
@@ -514,7 +657,8 @@ const networkSpeedHistoricalChartData = computed(() => {
 			</div>
 		</div>
 	</div>
-	
+		</div>
+	</div>
 </div>
 </template>
 

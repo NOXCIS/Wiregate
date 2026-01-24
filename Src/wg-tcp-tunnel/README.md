@@ -104,6 +104,48 @@ order to automatically install the "wg-tcp-tunnel" service, configure the
 project with `-DENABLE_RUNIT=ON`. For `wg-tcp-tunnel` command line arguments
 customization use the `-DWGTT_RUNIT_ARGS="..."` option.
 
+## Performance Tuning
+
+### Multithreading (Default)
+
+By default, `wg-tcp-tunnel` uses multiple worker threads to fully utilize
+multi-core CPUs. The number of threads defaults to the number of CPU cores
+detected on the system.
+
+**Environment Variables:**
+
+- `WG_TCP_TUNNEL_THREADS`: Override the number of worker threads.
+  - Set to `1` to force single-threaded mode (backward compatible).
+  - Set to a specific number (e.g., `4`) to use that many threads.
+  - Default: Auto-detect CPU count.
+
+- `WG_TCP_TUNNEL_CPU_AFFINITY` (Linux only): Pin threads to specific CPU cores.
+  - Format: Comma-separated list of CPU numbers (e.g., `0,2,4,6`).
+  - When set, threads are pinned to the specified CPUs in round-robin fashion.
+  - Useful for NUMA-aware deployments or isolating tunnel traffic to specific cores.
+
+**Examples:**
+
+```bash
+# Use 4 threads explicitly
+export WG_TCP_TUNNEL_THREADS=4
+wg-tcp-tunnel --src-tcp=0.0.0.0:51820 --dst-udp=127.0.0.1:51820
+
+# Force single-threaded mode (backward compatible)
+export WG_TCP_TUNNEL_THREADS=1
+wg-tcp-tunnel --src-tcp=0.0.0.0:51820 --dst-udp=127.0.0.1:51820
+
+# Pin threads to specific CPUs (Linux)
+export WG_TCP_TUNNEL_THREADS=4
+export WG_TCP_TUNNEL_CPU_AFFINITY=0,2,4,6
+wg-tcp-tunnel --src-tcp=0.0.0.0:51820 --dst-udp=127.0.0.1:51820
+```
+
+### Other Performance Settings
+
+- `MAX_CONNECTIONS`: Maximum concurrent TCP connections per UDP source (default: 100).
+- `MAX_QUEUE_SIZE`: Maximum packet queue size for buffering (default: 1000).
+
 ## License
 
 This project is licensed under the MIT license. See the [LICENSE](LICENSE) file

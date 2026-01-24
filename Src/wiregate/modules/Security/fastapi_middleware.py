@@ -11,11 +11,11 @@ import base64
 from typing import Callable
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import Response, JSONResponse, HTMLResponse
+from starlette.responses import Response, JSONResponse
 from starlette.middleware.cors import CORSMiddleware
 
 from ..Config import (
-    DASHBOARD_MODE, ALLOWED_ORIGINS, SECURE_SESSION, SESSION_TIMEOUT
+    DASHBOARD_MODE, ALLOWED_ORIGINS, SESSION_TIMEOUT
 )
 from ..Logger import log_with_context
 
@@ -333,25 +333,26 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         # Since WireGate is self-hosted and not meant for embedding, use 'same-origin'
         response.headers['Cross-Origin-Resource-Policy'] = 'same-origin'
         # Permissions-Policy: Restrict browser features not needed for VPN dashboard
+        # Note: Removed deprecated/unsupported features to avoid Chrome warnings:
+        # - ambient-light-sensor: Deprecated and removed from Chrome
+        # - battery: Deprecated and removed from Chrome
+        # - document-domain: Not recognized by Chrome
+        # - execution-while-not-rendered: Not recognized by Chrome
+        # - execution-while-out-of-viewport: Not recognized by Chrome
+        # - navigation-override: Not recognized by Chrome
         response.headers['Permissions-Policy'] = (
             'accelerometer=(), '
-            'ambient-light-sensor=(), '
             'autoplay=(), '
-            'battery=(), '
             'camera=(), '
             'cross-origin-isolated=(), '
             'display-capture=(), '
-            'document-domain=(), '
             'encrypted-media=(), '
-            'execution-while-not-rendered=(), '
-            'execution-while-out-of-viewport=(), '
             'fullscreen=(self), '
             'geolocation=(), '
             'gyroscope=(), '
             'magnetometer=(), '
             'microphone=(), '
             'midi=(), '
-            'navigation-override=(), '
             'payment=(), '
             'picture-in-picture=(), '
             'publickey-credentials-get=(), '
@@ -388,8 +389,17 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         script_src = " ".join(script_src_parts)
         
         # script-src-elem is Chrome-specific and applies to <script> elements
-        # It falls back to script-src if not specified, but being explicit helps
-        script_src_elem = script_src
+        # Chrome's strict-dynamic implementation blocks dynamically imported scripts
+        # even when loaded by trusted scripts. To fix this, we allow 'self' explicitly
+        # in script-src-elem without strict-dynamic, while keeping strict-dynamic in script-src
+        # for general script execution security. This allows Vue Router's dynamic imports
+        # to work while maintaining security (scripts must still come from 'self').
+        script_src_elem_parts = ["'self'", f"'nonce-{csp_nonce}'"]
+        if script_hashes:
+            script_src_elem_parts.extend(script_hashes)
+        # Note: We don't include 'strict-dynamic' in script-src-elem to allow dynamic imports
+        # The 'self' restriction still ensures scripts can only come from same origin
+        script_src_elem = " ".join(script_src_elem_parts)
         
         # Content Security Policy with deny-by-default approach (default-src 'none')
         # Then explicitly allow only what's needed - more secure than default-src 'self'

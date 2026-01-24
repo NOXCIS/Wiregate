@@ -3,9 +3,7 @@ Structured Logging Configuration Module
 Provides JSON logging for production and human-readable logging for development
 """
 import logging
-import json
 import sys
-import os
 from datetime import datetime
 from typing import Any, Dict, Optional
 from pythonjsonlogger import jsonlogger

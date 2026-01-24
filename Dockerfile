@@ -191,7 +191,7 @@ RUN mkdir -p /build/torflux-build /build/traffic_weir /build/healthcheck && \
     go get -u ./... && go mod tidy && \
     GOOS=linux GOARCH=$GO_ARCH CGO_ENABLED=0 go build \
     -ldflags="-X main.version=v1.0.0 -s -w" \
-    -o /build/healthcheck
+    -o /build/healthcheck-bin
 
 # pybuilder: Python binary builder
 ##########################################################
@@ -329,7 +329,9 @@ COPY --from=noxcis/awg-bins:latest /amneziawg-go /awg /awg-quick /usr/bin/
 
 # Copy built binaries and set permissions
 COPY --from=pybuilder /build/dist/wiregate /build/dist/vanguards /WireGate/
-COPY --from=builder /build/torflux /build/traffic-weir /build/healthcheck /WireGate/
+COPY --from=builder /build/torflux /WireGate/torflux
+COPY --from=builder /build/traffic-weir /WireGate/traffic-weir
+COPY --from=builder /build/healthcheck-bin /WireGate/healthcheck
 COPY --from=wgtcptunnel-builder /build/wg-tcp-tunnel-bin /WireGate/wg-tcp-tunnel
 
 RUN chmod +x /WireGate/wiregate /WireGate/vanguards /WireGate/torflux /WireGate/traffic-weir /WireGate/healthcheck /WireGate/wg-tcp-tunnel

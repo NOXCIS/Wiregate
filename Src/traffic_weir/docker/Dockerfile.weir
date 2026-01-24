@@ -1,0 +1,46 @@
+# traffic-weir - Builder Dockerfile
+# Builds the traffic-weir binary for use in test containers
+
+FROM golang:1.22-bookworm AS builder
+
+# Install build dependencies
+RUN apt-get update && apt-get install -y \
+    git \
+    && rm -rf /var/lib/apt/lists/*
+
+# Set working directory
+WORKDIR /build
+
+# Copy go.mod first for better cache utilization
+COPY go.mod ./
+
+# Download dependencies
+RUN go mod download || true
+
+# Copy source code
+COPY . .
+
+# Build the binary
+RUN CGO_ENABLED=0 GOOS=linux go build -o traffic-weir -ldflags="-s -w" .
+
+# Verify binary was built
+RUN ls -la traffic-weir && ./traffic-weir --help || true
+
+# Runtime stage - minimal image for the binary
+FROM debian:bookworm-slim
+
+# Install runtime dependencies
+RUN apt-get update && apt-get install -y \
+    iproute2 \
+    iptables \
+    wireguard-tools \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy the binary from builder
+COPY --from=builder /build/traffic-weir /usr/local/bin/traffic-weir
+
+# Make binary executable
+RUN chmod +x /usr/local/bin/traffic-weir
+
+# Default command shows help
+CMD ["traffic-weir", "--help"]

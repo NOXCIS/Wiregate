@@ -1,10 +1,10 @@
 """
 Thread Pool for I/O-intensive operations
 """
-import threading
+#import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import time
-from typing import List, Callable, Any, Optional
+from typing import List, Callable, Any
 import subprocess
 import os
 

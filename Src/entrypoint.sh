@@ -62,6 +62,40 @@ if [[ "$WGD_TOR_DNSCRYPT" == "true" ]]; then
             secure_exec sed -i "s/^\(proxy = 'socks5:\/\/wiregate:9053'\)/#\1/" "$dnscrypt_conf"
     fi
 
+# Fix permissions for non-root user (if running as wiregate user)
+# This handles volume mounts that may have incorrect ownership
+if [ "$(id -u)" != "0" ]; then
+    # Running as non-root user, fix permissions using sudo
+    printf "[WIREGATE] Fixing permissions for non-root user...\n"
+    # Fix /WireGate directories
+    sudo chown -R wiregate:wiregate /WireGate/db /WireGate/log /WireGate/SSL_CERT 2>/dev/null || true
+    sudo chmod -R 755 /WireGate/db /WireGate/log /WireGate/SSL_CERT 2>/dev/null || true
+    # Fix /etc/wireguard if mounted as volume
+    # Fix directory permissions first
+    sudo chown -R wiregate:wiregate /etc/wireguard 2>/dev/null || true
+    sudo chmod -R 775 /etc/wireguard 2>/dev/null || true
+    # Fix individual config files that might have been created by wg-quick with root ownership
+    # wg-quick creates files with 600 permissions and root ownership, we need to fix those
+    if [ -d /etc/wireguard ]; then
+        for conf_file in /etc/wireguard/*.conf; do
+            if [ -f "$conf_file" ]; then
+                sudo chown wiregate:wiregate "$conf_file" 2>/dev/null || true
+                sudo chmod 664 "$conf_file" 2>/dev/null || true
+            fi
+        done
+    fi
+    # Fix iptable-rules directory
+    sudo chown -R wiregate:wiregate /WireGate/iptable-rules 2>/dev/null || true
+    sudo chmod -R 755 /WireGate/iptable-rules 2>/dev/null || true
+    # Fix Tor directories
+    sudo mkdir -p /var/lib/tor/vanguards 2>/dev/null || true
+    sudo chown -R tor:tor /var/lib/tor /var/log/tor /etc/tor 2>/dev/null || true
+    sudo chmod 750 /var/lib/tor 2>/dev/null || true
+    sudo chown -R tor:tor /var/lib/tor/vanguards 2>/dev/null || true
+    sudo chmod 700 /var/lib/tor/vanguards 2>/dev/null || true
+    sudo chmod 755 /var/log/tor /etc/tor 2>/dev/null || true
+fi
+
 if [ ! -d "log" ]
 	  then 
 		printf "[WIREGATE] Creating WireGate Logs folder\n"

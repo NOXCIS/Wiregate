@@ -5,8 +5,8 @@ Main FastAPI app with lifespan events for background threads
 import logging
 import secrets
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Request, status
-from fastapi.responses import JSONResponse, FileResponse, HTMLResponse
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 import os
 
@@ -381,6 +381,15 @@ async def catch_all(request: Request, full_path: str):
             # Match all script tags (including type="module", inline scripts, etc.)
             # This pattern matches <script followed by any attributes and >
             html_content = re.sub(r'<script[^>]*>', add_nonce, html_content)
+            
+            # Add meta tag with nonce for JavaScript access (useful for dynamic imports)
+            # Insert it in the <head> section if it doesn't already exist
+            if f'<meta name="csp-nonce"' not in html_content:
+                # Try to insert after <head> tag
+                head_match = re.search(r'<head[^>]*>', html_content, re.IGNORECASE)
+                if head_match:
+                    insert_pos = head_match.end()
+                    html_content = html_content[:insert_pos] + f'\n    <meta name="csp-nonce" content="{csp_nonce}">' + html_content[insert_pos:]
             
             # Store hashes in request state for CSP header generation
             if script_hashes:

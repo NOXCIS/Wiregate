@@ -8,6 +8,76 @@ secure_exec() {
     ./restricted_shell.sh "$@"
 }
 
+# =============================================================================
+# Standardized SSL Certificate Retrieval
+# =============================================================================
+# This function mirrors the Python SSLCertManager priority logic:
+# 1. Environment variables (SSL_CERTFILE/SSL_KEYFILE)
+# 2. Standard locations (/WireGate/SSL_CERT, ./SSL_CERT, ./configs/ssl, /etc/ssl/wiregate)
+#
+# Note: SSL is ALWAYS enabled. If no certificates are found here, the Python
+# code will auto-generate self-signed certificates.
+#
+# Usage:
+#   if find_ssl_certificates; then
+#       echo "Cert: $SSL_CERT_FILE, Key: $SSL_KEY_FILE"
+#   else
+#       echo "No certificates found (Python will auto-generate)"
+#   fi
+#
+# Sets global variables:
+#   SSL_CERT_FILE - Path to certificate file
+#   SSL_KEY_FILE  - Path to key file
+#   SSL_CERT_DIR  - Directory containing certificates
+# =============================================================================
+find_ssl_certificates() {
+    # Reset global variables
+    SSL_CERT_FILE=""
+    SSL_KEY_FILE=""
+    SSL_CERT_DIR=""
+    
+    # Priority 1: Check environment variables
+    local env_cert="$SSL_CERTFILE"
+    local env_key="$SSL_KEYFILE"
+    
+    if [ -n "$env_cert" ] && [ -n "$env_key" ]; then
+        if [ -f "$env_cert" ] && [ -f "$env_key" ] && [ -r "$env_cert" ] && [ -r "$env_key" ]; then
+            SSL_CERT_FILE="$env_cert"
+            SSL_KEY_FILE="$env_key"
+            SSL_CERT_DIR="$(dirname "$env_cert")"
+            echo "[SSL] Using certificates from environment variables"
+            return 0
+        else
+            echo "[SSL] Warning: Environment variable certificate paths invalid or unreadable"
+        fi
+    fi
+    
+    # Priority 2: Search standard locations (in order)
+    local locations=(
+        "/WireGate/SSL_CERT"
+        "./SSL_CERT"
+        "./configs/ssl"
+        "/etc/ssl/wiregate"
+    )
+    
+    for location in "${locations[@]}"; do
+        local cert_file="$location/cert.pem"
+        local key_file="$location/key.pem"
+        
+        if [ -f "$cert_file" ] && [ -f "$key_file" ] && [ -r "$cert_file" ] && [ -r "$key_file" ]; then
+            SSL_CERT_FILE="$cert_file"
+            SSL_KEY_FILE="$key_file"
+            SSL_CERT_DIR="$location"
+            echo "[SSL] Found certificates in: $location"
+            return 0
+        fi
+    done
+    
+    # No certificates found - Python will auto-generate self-signed certs
+    echo "[SSL] No SSL certificates found (self-signed will be auto-generated)"
+    return 1
+}
+
 # Set up signal handling for the main script
 export TOP_PID=$$
 trap 'cleanup_and_exit' SIGTERM SIGINT SIGQUIT
@@ -136,6 +206,18 @@ rotate_logs() {
             while IFS= read -r file; do
                 rm -f "$file" 2>/dev/null || true
             done || true
+    fi
+}
+
+# Helper function to read Tor log files (uses sudo if running as non-root)
+read_tor_log() {
+    local log_file="$1"
+    if test -w /root 2>/dev/null; then
+        # Running as root, read directly
+        cat "$log_file" 2>/dev/null
+    else
+        # Running as non-root, use sudo to read
+        sudo cat "$log_file" 2>/dev/null
     fi
 }
 
@@ -272,7 +354,11 @@ make_torrc() {
 
     echo -e "ControlPort 9051 \n" >> "$TORRC_PATH"
     echo -e "HashedControlPassword $CTRL_P_PASS\n" >> "$TORRC_PATH"
-    echo -e "User tor \n" >> "$TORRC_PATH"
+    # Only add User directive when running as root (not when using sudo -u tor)
+    # When running as non-root with sudo -u tor, Tor is already the tor user
+    if test -w /root 2>/dev/null; then
+        echo -e "User tor \n" >> "$TORRC_PATH"
+    fi
     echo -e "Log notice file /var/log/tor/log \n" >> "$TORRC_PATH"
     echo -e "DataDirectory /var/lib/tor \n" >> "$TORRC_PATH"
     echo -e "TransPort ${INET_ADDR}:59040 IsolateClientAddr IsolateClientProtocol IsolateDestAddr IsolateDestPort \n" >> "$TORRC_PATH"
@@ -322,7 +408,11 @@ make_dns_torrc() {
     echo -e "MaxMemInQueues 128 MB \n" >> "$DNS_TORRC_PATH"
     echo -e "ControlPort 9054 \n" >> "$DNS_TORRC_PATH"
     echo -e "HashedControlPassword $CTRL_P_PASS\n" >> "$DNS_TORRC_PATH"
-    echo -e "User tor \n" >> "$DNS_TORRC_PATH"
+    # Only add User directive when running as root (not when using sudo -u tor)
+    # When running as non-root with sudo -u tor, Tor is already the tor user
+    if test -w /root 2>/dev/null; then
+        echo -e "User tor \n" >> "$DNS_TORRC_PATH"
+    fi
     echo -e "Log notice file /var/log/tor/dnslog \n" >> "$DNS_TORRC_PATH"
     echo -e "DataDirectory /var/lib/tor/dns \n" >> "$DNS_TORRC_PATH"
     echo -e "ClientTransportPlugin ${WGD_TOR_PLUGIN} exec /usr/local/bin/${WGD_TOR_PLUGIN} \n" >> "$DNS_TORRC_PATH"
@@ -362,15 +452,54 @@ generate_vanguard_tor_ctrl_pass() {
   #echo "[TOR] Generated Tor Password: $VANGUARD"
 }
 run_tor_flux() {
-    # Start both Tor processes
-    { date; tor -f /etc/tor/torrc; printf "\n\n"; } >> "$log_dir/tor_startup_log_$(date +'%Y-%m-%d_%H-%M-%S').txt" &
+    # Start both Tor processes as tor user (required for non-root operation)
+    # Use sudo -u tor to run Tor as the tor user when running as non-root
+    # Check if we're root by testing write access to /root (works in minimal environments)
+    if test -w /root 2>/dev/null; then
+        # Running as root, use direct tor command
+        TOR_CMD="tor"
+    else
+        # Running as non-root, use sudo to run as tor user
+        TOR_CMD="sudo -u tor tor"
+    fi
+    
+    # Ensure Tor directories exist and have correct permissions before starting
+    secure_exec mkdir -p /var/lib/tor /var/log/tor /var/lib/tor/vanguards
+    secure_exec chown -R tor:tor /var/lib/tor/ /var/log/tor/ 2>/dev/null || true
+    # Set /var/lib/tor to 750 (readable by tor group members like wiregate, but only tor user can write)
+    secure_exec chmod 750 /var/lib/tor/ 2>/dev/null || true
+    # Ensure vanguards subdirectory is writable by tor user
+    secure_exec chown -R tor:tor /var/lib/tor/vanguards 2>/dev/null || true
+    secure_exec chmod 700 /var/lib/tor/vanguards 2>/dev/null || true
+    # Set /var/log/tor to 755 (readable by wiregate user to check for log files, but files owned by tor)
+    secure_exec chmod 755 /var/log/tor/ 2>/dev/null || true
+    
+    # Start Tor processes and capture both stdout and stderr to see any errors
+    local startup_log1="$log_dir/tor_startup_log_$(date +'%Y-%m-%d_%H-%M-%S').txt"
+    local startup_log2="$log_dir/dns_tor_startup_log_$(date +'%Y-%m-%d_%H-%M-%S').txt"
+    
+    echo "[TOR] Starting main Tor instance with command: $TOR_CMD -f /etc/tor/torrc"
+    { date; echo "Command: $TOR_CMD -f /etc/tor/torrc"; $TOR_CMD -f /etc/tor/torrc 2>&1; printf "\n\nExit code: $?\n\n"; } >> "$startup_log1" 2>&1 &
     local tor_pid1=$!
-    { date; tor -f /etc/tor/dnstorrc; printf "\n\n"; } >> "$log_dir/dns_tor_startup_log_$(date +'%Y-%m-%d_%H-%M-%S').txt" &
+    
+    echo "[TOR] Starting DNS Tor instance with command: $TOR_CMD -f /etc/tor/dnstorrc"
+    { date; echo "Command: $TOR_CMD -f /etc/tor/dnstorrc"; $TOR_CMD -f /etc/tor/dnstorrc 2>&1; printf "\n\nExit code: $?\n\n"; } >> "$startup_log2" 2>&1 &
     local tor_pid2=$!
     
     # Store Tor PIDs for cleanup
     echo "$tor_pid1" > "$log_dir/tor_pid1.txt" 2>/dev/null || true
     echo "$tor_pid2" > "$log_dir/tor_pid2.txt" 2>/dev/null || true
+    
+    # Wait a moment and check if processes are still running
+    sleep 2
+    if ! kill -0 "$tor_pid1" 2>/dev/null; then
+        echo "[TOR] ERROR: Main Tor process (PID $tor_pid1) died immediately. Check $startup_log1 for errors."
+        tail -20 "$startup_log1" 2>/dev/null || echo "Could not read startup log"
+    fi
+    if ! kill -0 "$tor_pid2" 2>/dev/null; then
+        echo "[TOR] ERROR: DNS Tor process (PID $tor_pid2) died immediately. Check $startup_log2 for errors."
+        tail -20 "$startup_log2" 2>/dev/null || echo "Could not read startup log"
+    fi
 
     start_time=$(date +%s)
     retries=0
@@ -381,7 +510,20 @@ run_tor_flux() {
         sleep 1
         retries=$((retries + 1))
         if [ $retries -ge 30 ]; then # Wait up to 30 seconds for log files
-            echo "[TOR] Error: One or both log files were not created"
+            echo "[TOR] Error: One or both log files were not created after 30 seconds"
+            echo "[TOR] Checking if Tor processes are running..."
+            if kill -0 "$tor_pid1" 2>/dev/null; then
+                echo "[TOR] Main Tor process (PID $tor_pid1) is still running"
+            else
+                echo "[TOR] Main Tor process (PID $tor_pid1) is NOT running. Last 20 lines of log:"
+                tail -20 "$startup_log1" 2>/dev/null || echo "Could not read log"
+            fi
+            if kill -0 "$tor_pid2" 2>/dev/null; then
+                echo "[TOR] DNS Tor process (PID $tor_pid2) is still running"
+            else
+                echo "[TOR] DNS Tor process (PID $tor_pid2) is NOT running. Last 20 lines of log:"
+                tail -20 "$startup_log2" 2>/dev/null || echo "Could not read log"
+            fi
             return 1
         fi
     done
@@ -396,13 +538,13 @@ run_tor_flux() {
         retries=$((retries + 1))
         
         # Check main Tor bootstrap status
-        if [ "$main_bootstrapped" != "true" ] && grep -q 'Bootstrapped 100%' "/var/log/tor/log"; then
+        if [ "$main_bootstrapped" != "true" ] && read_tor_log "/var/log/tor/log" | grep -q 'Bootstrapped 100%'; then
             main_bootstrapped=true
             echo "[TOR] Main Tor instance bootstrapped 100%"
         fi
         
         # Check DNS Tor bootstrap status
-        if [ "$dns_bootstrapped" != "true" ] && grep -q 'Bootstrapped 100%' "/var/log/tor/dnslog"; then
+        if [ "$dns_bootstrapped" != "true" ] && read_tor_log "/var/log/tor/dnslog" | grep -q 'Bootstrapped 100%'; then
             dns_bootstrapped=true
             echo "[TOR] DNS Tor instance bootstrapped 100%"
         fi
@@ -414,9 +556,12 @@ run_tor_flux() {
             sleep 0.5
 
             # Restart Tor processes and capture their PIDs
-            { date; tor -f /etc/tor/torrc; printf "\n\n"; } >> "$log_dir/tor_startup_log_$(date +'%Y-%m-%d_%H-%M-%S').txt" &
+            # Use same TOR_CMD variable set at function start
+            local restart_log1="$log_dir/tor_startup_log_$(date +'%Y-%m-%d_%H-%M-%S').txt"
+            local restart_log2="$log_dir/dns_tor_startup_log_$(date +'%Y-%m-%d_%H-%M-%S').txt"
+            { date; echo "Command: $TOR_CMD -f /etc/tor/torrc"; $TOR_CMD -f /etc/tor/torrc 2>&1; printf "\n\nExit code: $?\n\n"; } >> "$restart_log1" 2>&1 &
             tor_pid1=$!
-            { date; tor -f /etc/tor/dnstorrc; printf "\n\n"; } >> "$log_dir/dns_tor_startup_log_$(date +'%Y-%m-%d_%H-%M-%S').txt" &
+            { date; echo "Command: $TOR_CMD -f /etc/tor/dnstorrc"; $TOR_CMD -f /etc/tor/dnstorrc 2>&1; printf "\n\nExit code: $?\n\n"; } >> "$restart_log2" 2>&1 &
             tor_pid2=$!
             
             # Update stored PIDs
@@ -746,54 +891,30 @@ check_dashboard_status(){
 dashboard_start() {
     printf "%s\n" "$equals"
     
-    # Check if we should use SSL based on DASHBOARD_MODE environment variable
-    # Default to HTTP unless DASHBOARD_MODE is set to "production"
-    if [[ "$DASHBOARD_MODE" == "production" ]]; then
-        # Check for SSL certificates in both possible locations
-        SSL_CERT_PATH=""
-        if [ -f "./SSL_CERT/cert.pem" ] && [ -f "./SSL_CERT/key.pem" ]; then
-            SSL_CERT_PATH="./SSL_CERT"
-        elif [ -f "/WireGate/SSL_CERT/cert.pem" ] && [ -f "/WireGate/SSL_CERT/key.pem" ]; then
-            SSL_CERT_PATH="/WireGate/SSL_CERT"
-        fi
-        
-        if [ -n "$SSL_CERT_PATH" ]; then
-            echo "[WIREGATE] SSL mode enabled, starting HTTPS-only (production mode)..."
-            
-            # Start HTTPS server on port 443 only (production best practice)
-            WGD_REMOTE_ENDPOINT_PORT=443 ./wiregate --ssl --certfile ${SSL_CERT_PATH}/cert.pem --keyfile ${SSL_CERT_PATH}/key.pem &
-            local https_pid=$!
-            echo "$https_pid" > "$PID_FILE"
-            CHILD_PIDS+=("$https_pid")
-            echo "[WIREGATE] Started HTTPS server on port 443 (PID: $https_pid)"
-            echo "[WIREGATE] Access via: https://your-domain:8443"
-        else
-            echo "[WIREGATE] Production mode enabled but no SSL certificates found!"
-            echo "[WIREGATE] Falling back to HTTP mode..."
-            echo "[WIREGATE] To enable HTTPS, mount SSL certificates to ./configs/ssl/ or /WireGate/SSL_CERT/ directory inside container"
-            echo "[WIREGATE] Required files: cert.pem and key.pem"
-            
-            # Start the dashboard executable in the background and capture its PID
-            ./wiregate &
-            local wiregate_pid=$!
-            echo "$wiregate_pid" > "$PID_FILE"
-            CHILD_PIDS+=("$wiregate_pid")
-            echo "[WIREGATE] Started wiregate process with HTTP on port 80 (PID: $wiregate_pid)"
-            echo "[WIREGATE] Access via: http://your-domain:8080"
-        fi
+    # SSL is ALWAYS enabled. The Python code will:
+    # 1. Use custom certs from SSL_CERTFILE/SSL_KEYFILE env vars (if set)
+    # 2. Search standard locations for certs
+    # 3. Auto-generate self-signed certs if none found
+    
+    echo "[WIREGATE] Starting dashboard with SSL (always enabled)..."
+    
+    # Check for existing certificates (informational only)
+    if find_ssl_certificates; then
+        echo "[WIREGATE] Using existing SSL certificates from: $SSL_CERT_DIR"
+        # Pass explicit paths if found (highest priority)
+        ./wiregate --certfile "$SSL_CERT_FILE" --keyfile "$SSL_KEY_FILE" &
     else
-        echo "[WIREGATE] Starting in development mode (HTTP only)..."
-        echo "[WIREGATE] To enable HTTPS, set DASHBOARD_MODE=production and mount SSL certificates"
-        echo "[WIREGATE] SSL certificates should be placed in ./SSL_CERT/ or /WireGate/SSL_CERT/ directory"
-        
-        # Start the dashboard executable in the background and capture its PID
+        echo "[WIREGATE] No certificates found - self-signed will be auto-generated"
+        echo "[WIREGATE] To use custom certificates, set SSL_CERTFILE/SSL_KEYFILE or place"
+        echo "[WIREGATE] cert.pem and key.pem in: /WireGate/SSL_CERT/, ./configs/ssl/, etc."
         ./wiregate &
-        local wiregate_pid=$!
-        echo "$wiregate_pid" > "$PID_FILE"
-        CHILD_PIDS+=("$wiregate_pid")
-        echo "[WIREGATE] Started wiregate process with HTTP on port 80 (PID: $wiregate_pid)"
-        echo "[WIREGATE] Access via: http://your-domain:8080"
     fi
+    
+    local wiregate_pid=$!
+    echo "$wiregate_pid" > "$PID_FILE"
+    CHILD_PIDS+=("$wiregate_pid")
+    echo "[WIREGATE] Started HTTPS server (PID: $wiregate_pid)"
+    echo "[WIREGATE] Access via: https://your-domain:8443"
 }
 dashboard_stop () {
     printf "%s\n" "$equals"  
@@ -952,10 +1073,10 @@ init_tor_vanguards() {
 
     while ([ $main_bootstrapped_percent -lt 100 ] || [ $dns_bootstrapped_percent -lt 100 ]) && [ $retries -lt $max_retries ]; do
         # Extract the latest bootstrapped percentage from both log files
-        main_bootstrapped_percent=$(grep -o 'Bootstrapped [0-9]\{1,3\}%' "/var/log/tor/log" | tail -n 1 | grep -o '[0-9]\{1,3\}')
+        main_bootstrapped_percent=$(read_tor_log "/var/log/tor/log" | grep -o 'Bootstrapped [0-9]\{1,3\}%' | tail -n 1 | grep -o '[0-9]\{1,3\}')
         main_bootstrapped_percent=${main_bootstrapped_percent:-0}  # Default to 0 if not found
         
-        dns_bootstrapped_percent=$(grep -o 'Bootstrapped [0-9]\{1,3\}%' "/var/log/tor/dnslog" | tail -n 1 | grep -o '[0-9]\{1,3\}')
+        dns_bootstrapped_percent=$(read_tor_log "/var/log/tor/dnslog" | grep -o 'Bootstrapped [0-9]\{1,3\}%' | tail -n 1 | grep -o '[0-9]\{1,3\}')
         dns_bootstrapped_percent=${dns_bootstrapped_percent:-0}  # Default to 0 if not found
 
         # Update the loading bars only if the percentages have changed
@@ -1038,20 +1159,18 @@ init_tor_vanguards() {
         printf "%s\n" "$dashes"
         sudo rm -r ./log/tor_circuit_refresh_log.txt > /dev/null 2>&1
         printf "%s\n" "$dashes"
-        # Run vanguards for the first control port (9051)
+        # Run vanguards for the first control port (9051) as tor user
         echo "[TOR-VANGUARDS] Running vanguards for control port 9051..."
         printf "%s\n" "$dashes"
-        export VANGUARD_CTRL_PORT=9051
-        ./vanguards --one_shot_vanguards &
+        sudo -u tor sh -c "VANGUARD_CTRL_PORT=9051 VANGUARD='$VANGUARD' exec ./vanguards --one_shot_vanguards --state /var/lib/tor/vanguards/vanguards_9051.state" &
         local vanguards_pid1=$!
         CHILD_PIDS+=("$vanguards_pid1")
         sleep 5  # Short delay between runs
         printf "%s\n" "$dashes"
-        # Run vanguards for the second control port (9054)
+        # Run vanguards for the second control port (9054) as tor user
         echo "[TOR-VANGUARDS] Running vanguards for control port 9054..."
         printf "%s\n" "$dashes"
-        export VANGUARD_CTRL_PORT=9054
-        ./vanguards --one_shot_vanguards &
+        sudo -u tor sh -c "VANGUARD_CTRL_PORT=9054 VANGUARD='$VANGUARD' exec ./vanguards --one_shot_vanguards --state /var/lib/tor/vanguards/vanguards_9054.state" &
         local vanguards_pid2=$!
         CHILD_PIDS+=("$vanguards_pid2")
         
@@ -1444,11 +1563,16 @@ run_pre_start_setup() {
 	cleanup_old_logs
 
 	# Create and set ownership for Tor directories
-	secure_exec mkdir -p /var/lib/tor /var/log/tor
+	secure_exec mkdir -p /var/lib/tor /var/log/tor /var/lib/tor/vanguards
 	secure_exec chown -R tor:tor /var/lib/tor/
 	secure_exec chown -R tor:tor /var/log/tor/
-	secure_exec chmod 700 /var/lib/tor/
-	secure_exec chmod 700 /var/log/tor/
+	# Set /var/lib/tor to 750 (readable by tor group members like wiregate, but only tor user can write)
+	secure_exec chmod 750 /var/lib/tor/
+	# Ensure vanguards subdirectory is writable by tor user
+	secure_exec chown -R tor:tor /var/lib/tor/vanguards
+	secure_exec chmod 700 /var/lib/tor/vanguards
+	# Set /var/log/tor to 755 (readable by wiregate user to check for log files, but files owned by tor)
+	secure_exec chmod 755 /var/log/tor/
 
     start_core
     generate_vanguard_tor_ctrl_pass

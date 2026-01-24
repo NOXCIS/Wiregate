@@ -179,17 +179,9 @@ const handleDrop = (e) => {
     <div class="mt-md-5 mt-3 text-body">
         <div class="container mb-4">
             <!-- Header section -->
-            <div class="mb-5 d-flex align-items-center gap-4">
-                <RouterLink to="/"
-                           class="btn btn-dark btn-brand p-2 shadow" style="border-radius: 100%">
-                    <h2 class="mb-0" style="line-height: 0">
-                        <i class="bi bi-arrow-left-circle"></i>
-                    </h2>
-                </RouterLink>
-                <h2 class="mb-0">
-                    <LocaleText t="Restore Configuration"></LocaleText>
-                </h2>
-            </div>
+            <h3 class="mb-3 text-body">
+                <LocaleText t="Restore Configuration"></LocaleText>
+            </h3>
             
             <!-- File Upload Section -->
             <div class="mb-4">

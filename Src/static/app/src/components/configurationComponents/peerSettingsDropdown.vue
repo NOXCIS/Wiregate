@@ -21,13 +21,24 @@ export default {
 			restrictBtnDisabled: false,
 			allowAccessBtnDisabled: false,
 			confirmDelete: false,
+			showTlsOptions: false,
+			tlsAllowSelfSigned: true, // Default to allow self-signed for easier setup
+			tlsSkipVerification: false
 		}
 	},
 	methods: {
 		downloadPeer(){
-			fetchGet("/api/downloadPeer/"+this.$route.params.id, {
+			const params = {
 				id: this.Peer.id
-			}, (res) => {
+			}
+			// Add TLS verification options if configured
+			if (this.tlsSkipVerification) {
+				params.tls_skip_verification = true
+			} else if (this.tlsAllowSelfSigned) {
+				params.tls_allow_self_signed = true
+			}
+			
+			fetchGet("/api/downloadPeer/"+this.$route.params.id, params, (res) => {
 				if (res.status){
 					const blob = new Blob([res.data.file], { type: "text/plain" });
 					const jsonObjectUrl = URL.createObjectURL(blob);
@@ -43,9 +54,17 @@ export default {
 			})
 		},
 		downloadQRCode(emit){
-			fetchGet("/api/downloadPeer/"+this.$route.params.id, {
+			const params = {
 				id: this.Peer.id
-			}, (res) => {
+			}
+			// Add TLS verification options if configured
+			if (this.tlsSkipVerification) {
+				params.tls_skip_verification = true
+			} else if (this.tlsAllowSelfSigned) {
+				params.tls_allow_self_signed = true
+			}
+			
+			fetchGet("/api/downloadPeer/"+this.$route.params.id, params, (res) => {
 				if (res.status){
 					this.$emit(emit, res.data.file)					
 				}else{
@@ -82,6 +101,11 @@ export default {
 				this.$emit("refresh")
 				this.allowAccessBtnDisabled = false
 			})
+		},
+		handleTlsSkipVerificationChange(){
+			if(this.tlsSkipVerification) {
+				this.tlsAllowSelfSigned = false
+			}
 		}
 	}
 }
@@ -130,6 +154,38 @@ export default {
 							                          title="Share"
 							                          @click="this.$emit('share')"></PeerSettingsDropdownTool>
 						</div>
+					</li>
+					<!-- TLS Verification Options (shown when TCP tunnel is enabled) -->
+					<li v-if="this.Peer.wgtcptunnel_enabled" class="px-3 py-2">
+						<small class="text-muted d-block mb-2">
+							<i class="bi bi-shield-lock me-1"></i>
+							<LocaleText t="TLS Verification"></LocaleText>
+						</small>
+						<div class="form-check form-switch form-switch-sm">
+							<input class="form-check-input" 
+							       type="checkbox" 
+							       role="switch" 
+							       id="tlsAllowSelfSigned"
+							       v-model="this.tlsAllowSelfSigned"
+							       :disabled="this.tlsSkipVerification">
+							<label class="form-check-label" for="tlsAllowSelfSigned" style="font-size: 0.75rem;">
+								<LocaleText t="Allow Self-Signed"></LocaleText>
+							</label>
+						</div>
+						<div class="form-check form-switch form-switch-sm">
+							<input class="form-check-input" 
+							       type="checkbox" 
+							       role="switch" 
+							       id="tlsSkipVerification"
+							       v-model="this.tlsSkipVerification"
+							       @change="this.handleTlsSkipVerificationChange">
+							<label class="form-check-label text-warning" for="tlsSkipVerification" style="font-size: 0.75rem;">
+								<LocaleText t="Skip Verification (Insecure)"></LocaleText>
+							</label>
+						</div>
+						<small class="text-muted d-block mt-1" style="font-size: 0.65rem;">
+							<LocaleText t="Configure TLS certificate verification for client connections"></LocaleText>
+						</small>
 					</li>
 				</template>
 				<li><hr class="dropdown-divider"></li>

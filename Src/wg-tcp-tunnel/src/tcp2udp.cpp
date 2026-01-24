@@ -28,8 +28,16 @@ using namespace std::placeholders;
 #define LOG(lvl) BOOST_LOG_TRIVIAL(lvl) << "tcp2udp::"
 
 auto tcp2udp::run(utils::transport transport) -> void {
+	if (m_routing_enabled) {
+		LOG(info) << "run: " << utils::to_string(m_ep_tcp_acc) << " >> routing mode ("
+		          << m_udp_routing_map.size() << " destinations)";
+		for (const auto & [port, ep] : m_udp_routing_map) {
+			LOG(info) << "  route: port " << port << " -> " << utils::to_string(ep);
+		}
+	} else {
 	LOG(info) << "run: " << utils::to_string(m_ep_tcp_acc) << " >> "
 	          << utils::to_string(m_ep_udp_dest);
+	}
 	m_transport = transport;
 #if ENABLE_TLS
 	if (m_transport == utils::transport::tls || m_transport == utils::transport::wss) {
@@ -46,39 +54,9 @@ auto tcp2udp::run(utils::transport transport) -> void {
 #if ENABLE_TLS
 auto tcp2udp::init_ssl_context() -> bool {
 	try {
-		// Try to use TLS 1.3 if available, otherwise fallback to TLS 1.2
-		// Use tls_server (negotiation) to allow TLS 1.3 preferred with TLS 1.2 fallback
-		bool tls13_available = false;
-		
-		// Check if TLS 1.3 is available (OpenSSL 1.1.1+)
-		#if defined(OPENSSL_VERSION_NUMBER) && OPENSSL_VERSION_NUMBER >= 0x10101000L
-			// OpenSSL 1.1.1+ supports TLS 1.3
-			// Use tls_server which allows negotiation: will try TLS 1.3 first, fallback to TLS 1.2
-			// This is better than tlsv13_server which forces TLS 1.3 only
-			m_ssl_ctx = std::make_unique<ssl::context>(ssl::context::tls_server);
-			tls13_available = true;
-			LOG(info) << "init_ssl_context: Using TLS server (TLS 1.3 preferred, TLS 1.2 fallback enabled)";
-		#else
-			// OpenSSL version is too old for TLS 1.3, use TLS 1.2
 		m_ssl_ctx = std::make_unique<ssl::context>(ssl::context::tlsv12_server);
-			LOG(info) << "init_ssl_context: Using TLS 1.2 (OpenSSL version < 1.1.1, TLS 1.3 not available)";
-		#endif
 		
-		// Set TLS options - disable insecure protocols
-		// When TLS 1.3 is available, prefer it but allow TLS 1.2 fallback for compatibility
-		if (tls13_available) {
-			// For TLS 1.3, disable older versions but allow TLS 1.2 as fallback
-			// This allows negotiation: try TLS 1.3 first, fallback to TLS 1.2 if client doesn't support it
-			m_ssl_ctx->set_options(
-				ssl::context::default_workarounds |
-				ssl::context::no_sslv2 |
-				ssl::context::no_sslv3 |
-				ssl::context::no_tlsv1 |
-				ssl::context::no_tlsv1_1 |
-				ssl::context::single_dh_use);
-			// Note: We don't disable TLS 1.2 here to allow fallback if client doesn't support TLS 1.3
-		} else {
-			// For TLS 1.2, disable older versions but allow TLS 1.2
+		// Set TLS options
 		m_ssl_ctx->set_options(
 			ssl::context::default_workarounds |
 			ssl::context::no_sslv2 |
@@ -86,7 +64,6 @@ auto tcp2udp::init_ssl_context() -> bool {
 			ssl::context::no_tlsv1 |
 			ssl::context::no_tlsv1_1 |
 			ssl::context::single_dh_use);
-		}
 		
 		// Load server certificate
 		if (!m_tls_config.cert_path.empty()) {
@@ -127,15 +104,32 @@ auto tcp2udp::do_accept_handler(const boost::system::error_code & ec, asio::ip::
 	if (ec) {
 		LOG(error) << "accept [" << utils::to_string(m_ep_tcp_acc) << "]: " << ec.message();
 	} else {
+		// Get remote endpoint with error handling
+		std::string peer_str = "unknown:0";
+		try {
+			peer_str = utils::to_string(peer.remote_endpoint());
+		} catch (const std::exception &) {
+			// Socket might be closed, use default
+		}
 		LOG(debug) << "accept [" << utils::to_string(m_ep_tcp_acc)
-		           << "]: New connection: peer=" << utils::to_string(peer.remote_endpoint());
+		           << "]: New connection: peer=" << peer_str;
+		
+		// Optimize TCP socket for UDP-over-TCP tunneling (TCP_NODELAY + large buffers)
+		// This is critical for bandwidth performance - without TCP_NODELAY, Nagle's algorithm
+		// causes significant bandwidth loss by batching small UDP packets
+		utils::socket_optimize_for_tunnel(peer);
+		
 		if (m_tcp_keep_alive_idle_time > 0) {
 			// Setup TCP keep-alive on the session socket
-			LOG(debug) << "tcp-keepalive [" << utils::to_string(peer.remote_endpoint())
+			LOG(debug) << "tcp-keepalive [" << peer_str
 			           << "]: idle=" << m_tcp_keep_alive_idle_time;
-			utils::socket_set_keep_alive_idle(peer, m_tcp_keep_alive_idle_time);
-			peer.set_option(asio::socket_base::keep_alive(true));
-			peer.set_option(asio::socket_base::linger(true, 0));
+			try {
+				utils::socket_set_keep_alive_idle(peer, m_tcp_keep_alive_idle_time);
+				peer.set_option(asio::socket_base::keep_alive(true));
+				peer.set_option(asio::socket_base::linger(true, 0));
+			} catch (const std::exception & e) {
+				LOG(warning) << "accept: Failed to set keep-alive: " << e.what();
+			}
 		}
 		// Start handling TCP packets
 		switch (m_transport) {
@@ -165,7 +159,50 @@ auto tcp2udp::do_accept_handler(const boost::system::error_code & ec, asio::ip::
 
 auto tcp2udp::tcp::session_raw::run() -> void {
 	LOG(info) << "session-raw::run: " << to_string();
+	// In routing mode, read 2-byte port identifier first
+	if (m_routing_enabled) {
+		do_read_routing_id();
+	} else {
 	// Start handling TCP packets
+		do_send_init();
+	}
+}
+
+auto tcp2udp::tcp::session_raw::do_read_routing_id() -> void {
+	asio::async_read(m_socket, asio::buffer(m_routing_id_buffer), asio::transfer_exactly(2),
+	                 [self = shared_from_this()](const auto & ec, size_t length) {
+		                 self->do_read_routing_id_handler(ec, length);
+	                 });
+}
+
+auto tcp2udp::tcp::session_raw::do_read_routing_id_handler(const boost::system::error_code & ec,
+                                                           size_t length) -> void {
+	if (ec) {
+		if (ec == asio::error::eof || ec == asio::error::connection_reset) {
+			LOG(debug) << "session-raw::routing-id: Connection closed: peer="
+			           << utils::to_string(m_socket_ep_remote);
+			return;
+		}
+		LOG(error) << "session-raw::routing-id [" << to_string() << "]: " << ec.message();
+		return;
+	}
+
+	// Extract UDP port from 2-byte big-endian identifier
+	uint16_t udp_port = (static_cast<uint16_t>(m_routing_id_buffer[0]) << 8) |
+	                    static_cast<uint16_t>(m_routing_id_buffer[1]);
+
+	LOG(debug) << "session-raw::routing-id [" << to_string() << "]: port=" << udp_port;
+
+	// Connect to the appropriate UDP endpoint
+	if (!connect_udp(udp_port)) {
+		LOG(error) << "session-raw::routing-id [" << to_string() 
+		           << "]: Unknown UDP port " << udp_port;
+		return;
+	}
+
+	LOG(info) << "session-raw::routing-id [" << to_string() << "]: Routed to UDP port " << udp_port;
+
+	// Now start handling TCP packets
 	do_send_init();
 }
 
@@ -332,7 +369,60 @@ auto tcp2udp::tcp::session_ws::do_accept_handler(const boost::system::error_code
 	}
 	LOG(debug) << "session-ws::accept: Handshake accepted: peer="
 	           << utils::to_string(m_socket_ep_remote);
+	// In routing mode, read 2-byte port identifier first
+	if (m_routing_enabled) {
+		do_read_routing_id();
+	} else {
 	// Start handling WebSocket packets
+		do_send();
+		// Start handling UDP packets
+		do_recv();
+	}
+}
+
+auto tcp2udp::tcp::session_ws::do_read_routing_id() -> void {
+	m_routing_id_buffer.clear();
+	m_ws.async_read(m_routing_id_buffer, [self = shared_from_this()](const auto & ec, size_t length) {
+		self->do_read_routing_id_handler(ec, length);
+	});
+}
+
+auto tcp2udp::tcp::session_ws::do_read_routing_id_handler(const boost::system::error_code & ec,
+                                                          size_t length) -> void {
+	if (ec) {
+		if (ec == asio::error::eof || ec == asio::error::connection_reset) {
+			LOG(debug) << "session-ws::routing-id: Connection closed: peer="
+			           << utils::to_string(m_socket_ep_remote);
+			return;
+		}
+		LOG(error) << "session-ws::routing-id [" << to_string() << "]: " << ec.message();
+		return;
+	}
+
+	if (length < 2) {
+		LOG(error) << "session-ws::routing-id [" << to_string() 
+		           << "]: Invalid routing identifier length: " << length;
+		return;
+	}
+
+	// Extract UDP port from 2-byte big-endian identifier
+	auto data = m_routing_id_buffer.data();
+	const uint8_t * bytes = static_cast<const uint8_t *>(data.data());
+	uint16_t udp_port = (static_cast<uint16_t>(bytes[0]) << 8) |
+	                    static_cast<uint16_t>(bytes[1]);
+
+	LOG(debug) << "session-ws::routing-id [" << to_string() << "]: port=" << udp_port;
+
+	// Connect to the appropriate UDP endpoint
+	if (!connect_udp(udp_port)) {
+		LOG(error) << "session-ws::routing-id [" << to_string() 
+		           << "]: Unknown UDP port " << udp_port;
+		return;
+	}
+
+	LOG(info) << "session-ws::routing-id [" << to_string() << "]: Routed to UDP port " << udp_port;
+
+	// Now start handling WebSocket packets
 	do_send();
 	// Start handling UDP packets
 	do_recv();
@@ -438,13 +528,32 @@ auto tcp2udp::tcp::session_ws::do_ws_send_handler(const boost::system::error_cod
 #endif
 
 auto tcp2udp::tcp::session::to_string(bool verbose) -> std::string {
-	std::string str = utils::to_string(m_socket_ep_remote);
-	if (verbose)
-		str += " -> " + utils::to_string(m_socket.local_endpoint());
+	std::string str;
+	try {
+		str = utils::to_string(m_socket_ep_remote);
+	} catch (const std::exception &) {
+		str = "unknown:0";
+	}
+	if (verbose) {
+		try {
+			str += " -> " + utils::to_string(m_socket.local_endpoint());
+		} catch (const std::exception &) {
+			str += " -> unknown:0";
+		}
+	}
 	str += " >> ";
-	if (verbose)
-		str += utils::to_string(m_socket_udp_dest.local_endpoint()) + " -> ";
-	str += utils::to_string(m_socket_udp_dest.remote_endpoint());
+	if (verbose) {
+		try {
+			str += utils::to_string(m_socket_udp_dest.local_endpoint()) + " -> ";
+		} catch (const std::exception &) {
+			str += "unknown:0 -> ";
+		}
+	}
+	try {
+		str += utils::to_string(m_socket_udp_dest.remote_endpoint());
+	} catch (const std::exception &) {
+		str += "unknown:0";
+	}
 	return str;
 }
 
@@ -487,7 +596,51 @@ auto tcp2udp::tcp::session_tls::do_handshake_handler(const boost::system::error_
 	}
 	LOG(debug) << "session-tls::handshake: TLS handshake complete: peer="
 	           << utils::to_string(m_socket_ep_remote);
+	// In routing mode, read 2-byte port identifier first
+	if (m_routing_enabled) {
+		do_read_routing_id();
+	} else {
 	// Start handling TLS packets
+		do_send_init();
+	}
+}
+
+auto tcp2udp::tcp::session_tls::do_read_routing_id() -> void {
+	asio::async_read(m_ssl_stream, asio::buffer(m_routing_id_buffer), asio::transfer_exactly(2),
+	                 [self = shared_from_this()](const auto & ec, size_t length) {
+		                 self->do_read_routing_id_handler(ec, length);
+	                 });
+}
+
+auto tcp2udp::tcp::session_tls::do_read_routing_id_handler(const boost::system::error_code & ec,
+                                                           size_t length) -> void {
+	if (ec) {
+		if (ec == asio::error::eof || ec == asio::error::connection_reset ||
+		    ec == asio::ssl::error::stream_truncated) {
+			LOG(debug) << "session-tls::routing-id: Connection closed: peer="
+			           << utils::to_string(m_socket_ep_remote);
+			return;
+		}
+		LOG(error) << "session-tls::routing-id [" << to_string() << "]: " << ec.message();
+		return;
+	}
+
+	// Extract UDP port from 2-byte big-endian identifier
+	uint16_t udp_port = (static_cast<uint16_t>(m_routing_id_buffer[0]) << 8) |
+	                    static_cast<uint16_t>(m_routing_id_buffer[1]);
+
+	LOG(debug) << "session-tls::routing-id [" << to_string() << "]: port=" << udp_port;
+
+	// Connect to the appropriate UDP endpoint
+	if (!connect_udp(udp_port)) {
+		LOG(error) << "session-tls::routing-id [" << to_string() 
+		           << "]: Unknown UDP port " << udp_port;
+		return;
+	}
+
+	LOG(info) << "session-tls::routing-id [" << to_string() << "]: Routed to UDP port " << udp_port;
+
+	// Now start handling TLS packets
 	do_send_init();
 }
 
@@ -669,7 +822,61 @@ auto tcp2udp::tcp::session_wss::do_accept_handler(const boost::system::error_cod
 	}
 	LOG(debug) << "session-wss::accept: WebSocket handshake accepted: peer="
 	           << utils::to_string(m_socket_ep_remote);
+	// In routing mode, read 2-byte port identifier first
+	if (m_routing_enabled) {
+		do_read_routing_id();
+	} else {
+		do_send();
+		do_recv();
+	}
+}
+
+auto tcp2udp::tcp::session_wss::do_read_routing_id() -> void {
+	m_routing_id_buffer.clear();
+	m_ws.async_read(m_routing_id_buffer, [self = shared_from_this()](const auto & ec, size_t length) {
+		self->do_read_routing_id_handler(ec, length);
+	});
+}
+
+auto tcp2udp::tcp::session_wss::do_read_routing_id_handler(const boost::system::error_code & ec,
+                                                           size_t length) -> void {
+	if (ec) {
+		if (ec == asio::error::eof || ec == asio::error::connection_reset ||
+		    ec == asio::ssl::error::stream_truncated) {
+			LOG(debug) << "session-wss::routing-id: Connection closed: peer="
+			           << utils::to_string(m_socket_ep_remote);
+			return;
+		}
+		LOG(error) << "session-wss::routing-id [" << to_string() << "]: " << ec.message();
+		return;
+	}
+
+	if (length < 2) {
+		LOG(error) << "session-wss::routing-id [" << to_string() 
+		           << "]: Invalid routing identifier length: " << length;
+		return;
+	}
+
+	// Extract UDP port from 2-byte big-endian identifier
+	auto data = m_routing_id_buffer.data();
+	const uint8_t * bytes = static_cast<const uint8_t *>(data.data());
+	uint16_t udp_port = (static_cast<uint16_t>(bytes[0]) << 8) |
+	                    static_cast<uint16_t>(bytes[1]);
+
+	LOG(debug) << "session-wss::routing-id [" << to_string() << "]: port=" << udp_port;
+
+	// Connect to the appropriate UDP endpoint
+	if (!connect_udp(udp_port)) {
+		LOG(error) << "session-wss::routing-id [" << to_string() 
+		           << "]: Unknown UDP port " << udp_port;
+		return;
+	}
+
+	LOG(info) << "session-wss::routing-id [" << to_string() << "]: Routed to UDP port " << udp_port;
+
+	// Now start handling WebSocket packets
 	do_send();
+	// Start handling UDP packets
 	do_recv();
 }
 

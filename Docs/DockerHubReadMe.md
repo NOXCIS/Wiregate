@@ -325,15 +325,33 @@ configs/
    ```
 
 3. **SSL Certificates** (Optional):
+   
+   WireGate automatically searches for SSL certificates in standard locations.
+   Place your certificates in `configs/ssl/` to enable HTTPS:
+   
    ```bash
-   # Generate self-signed certificates
+   # Create the ssl directory
+   mkdir -p configs/ssl
+   
+   # Generate self-signed certificates (for development/testing)
    openssl req -x509 -newkey rsa:4096 -keyout configs/ssl/key.pem \
      -out configs/ssl/cert.pem -days 365 -nodes \
      -subj "/C=US/ST=State/L=City/O=Organization/CN=yourdomain.com"
    
-   # Or copy your existing certificates
+   # Or copy your existing certificates (for production)
    cp /path/to/your/cert.pem configs/ssl/
    cp /path/to/your/key.pem configs/ssl/
+   
+   # Set proper permissions
+   chmod 600 configs/ssl/key.pem
+   chmod 644 configs/ssl/cert.pem
+   ```
+   
+   The certificate files will be automatically detected at `/WireGate/SSL_CERT/` inside the container.
+   Alternatively, use environment variables for custom paths:
+   ```bash
+   UVICORN_CERTFILE=/custom/path/cert.pem
+   UVICORN_KEYFILE=/custom/path/key.pem
    ```
 
 4. **Tor Configuration** (Optional):
@@ -629,12 +647,32 @@ iptables -A INPUT -p udp --dport 4430:4433 -j ACCEPT
 
 ### SSL/TLS Configuration
 
-For production deployments, configure SSL certificates:
+WireGate uses a standardized SSL certificate retrieval system that searches for certificates in the following priority order:
+
+1. **Environment variables** (highest priority):
+   - `UVICORN_CERTFILE` / `UVICORN_KEYFILE`
+   - `SSL_CERTFILE` / `SSL_KEYFILE` (alternative)
+
+2. **Standard locations** (searched in order):
+   - `/WireGate/SSL_CERT/cert.pem` & `key.pem` (Docker mount point)
+   - `./SSL_CERT/cert.pem` & `key.pem`
+   - `./configs/ssl/cert.pem` & `key.pem`
+   - `/etc/ssl/wiregate/cert.pem` & `key.pem`
+
+For production deployments, mount SSL certificates to the standard Docker location:
 
 ```yaml
 # Add to wiregate service volumes
-- ./configs/ssl/cert.pem:/WireGate/SSL_CERT/cert.pem:ro
-- ./configs/ssl/key.pem:/WireGate/SSL_CERT/key.pem:ro
+- ./configs/ssl:/WireGate/SSL_CERT:ro
+```
+
+Or use environment variables for custom paths:
+
+```yaml
+environment:
+  UVICORN_SSL: "true"
+  UVICORN_CERTFILE: /custom/path/cert.pem
+  UVICORN_KEYFILE: /custom/path/key.pem
 ```
 
 ---

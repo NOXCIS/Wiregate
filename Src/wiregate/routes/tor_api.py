@@ -12,12 +12,12 @@ import time
 import socket
 import glob
 from fastapi import APIRouter, Query, Depends
-from typing import Dict, Any, List
+from typing import Dict, Any
 
 from ..models.responses import StandardResponse
 from ..models.requests import TorConfigUpdate, TorPluginUpdate, TorProcessControl
 from ..modules.Config import TORRC_PATH, DNS_TORRC_PATH
-from ..modules.Security.fastapi_dependencies import require_authentication, get_async_db
+from ..modules.Security.fastapi_dependencies import require_authentication
 
 logger = logging.getLogger('wiregate')
 
@@ -509,18 +509,42 @@ async def get_tor_logs(
         # Read the last N lines from the log file
         content = ""
         try:
-            # Use tail command for efficiency with large files
-            result = subprocess.run(
-                ['tail', '-n', str(lines), log_path],
-                capture_output=True,
-                text=True,
-                check=True
-            )
-            content = result.stdout
+            # First try without sudo (in case permissions are correct)
+            try:
+                result = subprocess.run(
+                    ['tail', '-n', str(lines), log_path],
+                    capture_output=True,
+                    text=True,
+                    check=True
+                )
+                content = result.stdout
+            except (subprocess.CalledProcessError, PermissionError, OSError):
+                # If that fails, try with sudo as tor user (who owns the log files)
+                result = subprocess.run(
+                    ['sudo', '-u', 'tor', 'tail', '-n', str(lines), log_path],
+                    capture_output=True,
+                    text=True,
+                    check=True
+                )
+                content = result.stdout
         except subprocess.CalledProcessError:
             # Fallback to Python implementation if tail fails
-            with open(log_path, 'r') as f:
-                content = ''.join(f.readlines()[-lines:])
+            try:
+                with open(log_path, 'r') as f:
+                    content = ''.join(f.readlines()[-lines:])
+            except PermissionError:
+                # If direct read fails, try with sudo as tor user
+                try:
+                    result = subprocess.run(
+                        ['sudo', '-u', 'tor', 'cat', log_path],
+                        capture_output=True,
+                        text=True,
+                        check=True
+                    )
+                    all_lines = result.stdout.split('\n')
+                    content = '\n'.join(all_lines[-lines:])
+                except subprocess.CalledProcessError as e:
+                    raise PermissionError(f"Permission denied: Cannot read {log_path} even with sudo")
         
         return StandardResponse(
             status=True,
@@ -560,8 +584,24 @@ async def clear_tor_logs(
             )
         
         # Clear the log file (truncate to zero size)
-        with open(log_path, 'w') as f:
-            pass
+        try:
+            with open(log_path, 'w') as f:
+                pass
+        except PermissionError:
+            # If direct write fails, try with sudo as tor user (who owns the log files)
+            try:
+                subprocess.run(
+                    ['sudo', '-u', 'tor', 'sh', '-c', f'> {log_path}'],
+                    check=True,
+                    capture_output=True
+                )
+            except subprocess.CalledProcessError:
+                # Fallback: use sudo -u tor python to clear the file
+                subprocess.run(
+                    ['sudo', '-u', 'tor', 'python3', '-c', f"open('{log_path}', 'w').close()"],
+                    check=True,
+                    capture_output=True
+                )
         
         return StandardResponse(
             status=True,

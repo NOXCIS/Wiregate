@@ -32,8 +32,9 @@ from .DataBase import (
 from .Security import (
     execute_wg_command, execute_wg_quick_command, 
     execute_awg_command, execute_awg_quick_command,
-    execute_ip_command, 
+    execute_ip_command,
 )
+from .Security.SecureCommand import secure_executor
 
 
 from .Share.ShareLink import AllPeerShareLinks
@@ -348,93 +349,129 @@ class Configuration:
 
     def __parseConfigurationFileSync(self):
         """Synchronous version of configuration file parsing for use in constructor"""
-        with open(self.configPath, 'r') as f:
-            content = f.read()
-            original = [l.rstrip("\n") for l in content.splitlines()]
-            try:
-                start = original.index("[Interface]")
+        try:
+            # Check if file exists and is readable
+            if not os.path.exists(self.configPath):
+                logger.warning(f"Configuration file does not exist: {self.configPath}")
+                return
+            
+            if not os.access(self.configPath, os.R_OK):
+                logger.error(f"Permission denied: Cannot read configuration file {self.configPath}")
+                return
+            
+            with open(self.configPath, 'r') as f:
+                content = f.read()
+                original = [l.rstrip("\n") for l in content.splitlines()]
+                try:
+                    start = original.index("[Interface]")
 
-                # Clean
-                for i in range(start, len(original)):
-                    if original[i] == "[Peer]":
-                        break
-                    split = re.split(r'\s*=\s*', original[i], maxsplit=1)
-                    if len(split) == 2:
-                        key = split[0]
-                        if key in dir(self):
-                            if isinstance(getattr(self, key), bool):
-                                setattr(self, key, False)
-                            else:
-                                setattr(self, key, "")
+                    # Clean
+                    for i in range(start, len(original)):
+                        if original[i] == "[Peer]":
+                            break
+                        split = re.split(r'\s*=\s*', original[i], maxsplit=1)
+                        if len(split) == 2:
+                            key = split[0]
+                            if key in dir(self):
+                                if isinstance(getattr(self, key), bool):
+                                    setattr(self, key, False)
+                                else:
+                                    setattr(self, key, "")
 
-                # Set
-                for i in range(start, len(original)):
-                    if original[i] == "[Peer]":
-                        break
-                    split = re.split(r'\s*=\s*', original[i], maxsplit=1)
-                    if len(split) == 2:
-                        key = split[0]
-                        value = split[1]
-                        if key in dir(self):
-                            if isinstance(getattr(self, key), bool):
-                                setattr(self, key, value.lower() in ['true', '1', 'yes', 'on'])
-                            elif isinstance(getattr(self, key), int):
-                                try:
-                                    setattr(self, key, int(value))
-                                except ValueError:
-                                    pass
-                            else:
-                                setattr(self, key, value)
-
-            except ValueError:
-                pass
-
-    async def __parseConfigurationFile(self):
-        async with aiofiles.open(self.configPath, 'r') as f:
-            content = await f.read()
-            original = [l.rstrip("\n") for l in content.splitlines()]
-            try:
-                start = original.index("[Interface]")
-
-                # Clean
-                for i in range(start, len(original)):
-                    if original[i] == "[Peer]":
-                        break
-                    split = re.split(r'\s*=\s*', original[i], maxsplit=1)
-                    if len(split) == 2:
-                        key = split[0]
-                        if key in dir(self):
-                            if isinstance(getattr(self, key), bool):
-                                setattr(self, key, False)
-                            else:
-                                setattr(self, key, "")
-
-                # Set
-                for i in range(start, len(original)):
-                    if original[i] == "[Peer]":
-                        break
-                    split = re.split(r'\s*=\s*', original[i], maxsplit=1)
-                    if len(split) == 2:
-                        key = split[0]
-                        value = split[1]
-                        if key in dir(self):
-                            if isinstance(getattr(self, key), bool):
-                                setattr(self, key, StringToBoolean(value))
-                            else:
-                                if len(getattr(self, key)) > 0:
-                                    setattr(self, key, f"{getattr(self, key)}, {value}")
+                    # Set
+                    for i in range(start, len(original)):
+                        if original[i] == "[Peer]":
+                            break
+                        split = re.split(r'\s*=\s*', original[i], maxsplit=1)
+                        if len(split) == 2:
+                            key = split[0]
+                            value = split[1]
+                            if key in dir(self):
+                                if isinstance(getattr(self, key), bool):
+                                    setattr(self, key, value.lower() in ['true', '1', 'yes', 'on'])
+                                elif isinstance(getattr(self, key), int):
+                                    try:
+                                        setattr(self, key, int(value))
+                                    except ValueError:
+                                        pass
                                 else:
                                     setattr(self, key, value)
-            except ValueError as e:
+
+                except ValueError:
+                    pass
+        except PermissionError as e:
+            logger.error(f"Permission denied while parsing configuration file {self.configPath}: {e}")
+        except Exception as e:
+            logger.error(f"Error parsing configuration file {self.configPath}: {e}")
+
+    async def __parseConfigurationFile(self):
+        try:
+            # Check if file exists and is readable
+            if not os.path.exists(self.configPath):
                 raise self.InvalidConfigurationFileException(
-                    "[Interface] section not found in " + self.configPath)
-            logger.debug(f"Configuration {self.Name} parsed. PrivateKey length: {len(self.PrivateKey) if self.PrivateKey else 0}")
-            if self.PrivateKey:
-                self.PublicKey = self.__getPublicKey()
-                logger.debug(f"Configuration {self.Name} PublicKey length: {len(self.PublicKey) if self.PublicKey else 0}")
-            else:
-                logger.warning(f"Configuration {self.Name} has no PrivateKey, skipping public key generation")
-            self.Status = self.getStatus()
+                    f"Configuration file does not exist: {self.configPath}")
+            
+            if not os.access(self.configPath, os.R_OK):
+                logger.warning(f"Permission denied: Cannot read configuration file {self.configPath}. Attempting to fix permissions...")
+                # Try to fix permissions before giving up
+                if self._fix_config_file_permissions(silent=True):
+                    logger.info(f"Successfully fixed permissions on {self.configPath}, retrying...")
+                    if not os.access(self.configPath, os.R_OK):
+                        raise self.InvalidConfigurationFileException(
+                            f"Permission denied: Cannot read configuration file {self.configPath} even after fixing permissions")
+                else:
+                    raise self.InvalidConfigurationFileException(
+                        f"Permission denied: Cannot read configuration file {self.configPath}")
+            
+            async with aiofiles.open(self.configPath, 'r') as f:
+                content = await f.read()
+                original = [l.rstrip("\n") for l in content.splitlines()]
+                try:
+                    start = original.index("[Interface]")
+
+                    # Clean
+                    for i in range(start, len(original)):
+                        if original[i] == "[Peer]":
+                            break
+                        split = re.split(r'\s*=\s*', original[i], maxsplit=1)
+                        if len(split) == 2:
+                            key = split[0]
+                            if key in dir(self):
+                                if isinstance(getattr(self, key), bool):
+                                    setattr(self, key, False)
+                                else:
+                                    setattr(self, key, "")
+
+                    # Set
+                    for i in range(start, len(original)):
+                        if original[i] == "[Peer]":
+                            break
+                        split = re.split(r'\s*=\s*', original[i], maxsplit=1)
+                        if len(split) == 2:
+                            key = split[0]
+                            value = split[1]
+                            if key in dir(self):
+                                if isinstance(getattr(self, key), bool):
+                                    setattr(self, key, StringToBoolean(value))
+                                else:
+                                    if len(getattr(self, key)) > 0:
+                                        setattr(self, key, f"{getattr(self, key)}, {value}")
+                                    else:
+                                        setattr(self, key, value)
+                except ValueError as e:
+                    raise self.InvalidConfigurationFileException(
+                        "[Interface] section not found in " + self.configPath)
+                logger.debug(f"Configuration {self.Name} parsed. PrivateKey length: {len(self.PrivateKey) if self.PrivateKey else 0}")
+                if self.PrivateKey:
+                    self.PublicKey = self.__getPublicKey()
+                    logger.debug(f"Configuration {self.Name} PublicKey length: {len(self.PublicKey) if self.PublicKey else 0}")
+                else:
+                    logger.warning(f"Configuration {self.Name} has no PrivateKey, skipping public key generation")
+                self.Status = self.getStatus()
+        except PermissionError as e:
+            logger.error(f"Permission denied while parsing configuration file {self.configPath}: {e}")
+            raise self.InvalidConfigurationFileException(
+                f"Permission denied: Cannot read configuration file {self.configPath}: {str(e)}")
 
     async def __dropDatabase(self):
         """Drop database - now handled by ConfigurationDatabase"""
@@ -483,101 +520,167 @@ class Configuration:
                 self.RestrictedPeers.append(Peer(i, self))
 
     def configurationFileChanged(self):
-        mt = os.path.getmtime(os.path.join(DashboardConfig.GetConfig("Server", "wg_conf_path")[1], f'{self.Name}.conf'))
-        changed = self.__configFileModifiedTime is None or self.__configFileModifiedTime != mt
-        self.__configFileModifiedTime = mt
-        return changed
+        config_path = os.path.join(DashboardConfig.GetConfig("Server", "wg_conf_path")[1], f'{self.Name}.conf')
+        try:
+            # Check if file exists and is accessible
+            if not os.path.exists(config_path):
+                return False
+            if not os.access(config_path, os.R_OK):
+                logger.warning(f"Permission denied: Cannot read configuration file {config_path} to check modification time")
+                return False
+            mt = os.path.getmtime(config_path)
+            changed = self.__configFileModifiedTime is None or self.__configFileModifiedTime != mt
+            self.__configFileModifiedTime = mt
+            return changed
+        except (PermissionError, OSError) as e:
+            logger.warning(f"Error checking configuration file modification time for {self.Name}: {e}")
+            return False
 
     async def __getPeers(self):
         """Load peers from the database/config"""
         if self.configurationFileChanged():
             self.Peers = []
             
-            with open(os.path.join(DashboardConfig.GetConfig("Server", "wg_conf_path")[1], f'{self.Name}.conf'),
-                      'r') as configFile:
-                p = []
-                pCounter = -1
-                content = configFile.read().split('\n')
-                try:
-                    peerStarts = content.index("[Peer]")
-                    content = content[peerStarts:]
-                    for i in content:
-                        # Handle #Name# comments first, before skipping other comments
-                        if RegexMatch("#Name# = (.*)", i):
-                            split = re.split(r'\s*=\s*', i, maxsplit=1)
-                            if len(split) == 2:
-                                # Only set name if we have a valid peer object
-                                if pCounter >= 0 and pCounter < len(p):
-                                    p[pCounter]["name"] = split[1]
-                                    logger.debug(f"Found name comment: {split[1]} for peer {pCounter}")
+            config_path = os.path.join(DashboardConfig.GetConfig("Server", "wg_conf_path")[1], f'{self.Name}.conf')
+            
+            # Check if file exists and is readable before attempting to open
+            if not os.path.exists(config_path):
+                logger.warning(f"Configuration file does not exist: {config_path}")
+                # Load peers from database only
+                checkIfExist = await self.db.get_peers()
+                if checkIfExist is not None:
+                    for i in checkIfExist:
+                        self.Peers.append(Peer(i, self))
+                return
+            
+            if not os.access(config_path, os.R_OK):
+                logger.warning(f"Permission denied: Cannot read configuration file {config_path}. "
+                             f"File permissions: {oct(os.stat(config_path).st_mode)[-3:]}, "
+                             f"Owner: {os.stat(config_path).st_uid}, "
+                             f"Current user: {os.getuid()}. Attempting to fix permissions...")
+                # Try to fix permissions before giving up
+                if self._fix_config_file_permissions(silent=True):
+                    logger.info(f"Successfully fixed permissions on {config_path}, retrying read...")
+                    # Retry reading after fixing permissions
+                    if os.access(config_path, os.R_OK):
+                        # Continue with reading the file
+                        pass
+                    else:
+                        logger.error(f"Still cannot read {config_path} after fixing permissions")
+                        # Load peers from database only if we still can't read the config file
+                        checkIfExist = await self.db.get_peers()
+                        if checkIfExist is not None:
+                            for i in checkIfExist:
+                                self.Peers.append(Peer(i, self))
+                        return
+                else:
+                    logger.error(f"Failed to fix permissions on {config_path}")
+                    # Load peers from database only if we can't read the config file
+                    checkIfExist = await self.db.get_peers()
+                    if checkIfExist is not None:
+                        for i in checkIfExist:
+                            self.Peers.append(Peer(i, self))
+                    return
+            
+            try:
+                with open(config_path, 'r') as configFile:
+                    p = []
+                    pCounter = -1
+                    content = configFile.read().split('\n')
+                    try:
+                        peerStarts = content.index("[Peer]")
+                        content = content[peerStarts:]
+                        for i in content:
+                            # Handle #Name# comments first, before skipping other comments
+                            if RegexMatch("#Name# = (.*)", i):
+                                split = re.split(r'\s*=\s*', i, maxsplit=1)
+                                if len(split) == 2:
+                                    # Only set name if we have a valid peer object
+                                    if pCounter >= 0 and pCounter < len(p):
+                                        p[pCounter]["name"] = split[1]
+                                        logger.debug(f"Found name comment: {split[1]} for peer {pCounter}")
+                                    else:
+                                        logger.warning(f"Found name comment but no valid peer object exists: {split[1]}")
+                            elif not RegexMatch("#(.*)", i) and not RegexMatch(";(.*)", i):
+                                if i == "[Peer]":
+                                    pCounter += 1
+                                    p.append({})
+                                    p[pCounter]["name"] = ""
                                 else:
-                                    logger.warning(f"Found name comment but no valid peer object exists: {split[1]}")
-                        elif not RegexMatch("#(.*)", i) and not RegexMatch(";(.*)", i):
-                            if i == "[Peer]":
-                                pCounter += 1
-                                p.append({})
-                                p[pCounter]["name"] = ""
-                            else:
-                                if len(i) > 0:
-                                    split = re.split(r'\s*=\s*', i, maxsplit=1)
-                                    if len(split) == 2:
-                                        p[pCounter][split[0]] = split[1]
+                                    if len(i) > 0:
+                                        split = re.split(r'\s*=\s*', i, maxsplit=1)
+                                        if len(split) == 2:
+                                            p[pCounter][split[0]] = split[1]
 
-                    for i in p:
-                        if "PublicKey" in i.keys():
-                            checkIfExist = await self.db.search_peer(i['PublicKey'])
-                            if checkIfExist is None:
-                                allowed_ips = i.get("AllowedIPs", "N/A").split(',')
-                                addr_v4 = []
-                                addr_v6 = []
-                                for addr in allowed_ips:
-                                    addr = addr.strip()
-                                    if ':' in addr:  # IPv6
-                                        addr_v6.append(addr)
-                                    else:  # IPv4
-                                        addr_v4.append(addr)
+                        for i in p:
+                            if "PublicKey" in i.keys():
+                                checkIfExist = await self.db.search_peer(i['PublicKey'])
+                                if checkIfExist is None:
+                                    allowed_ips = i.get("AllowedIPs", "N/A").split(',')
+                                    addr_v4 = []
+                                    addr_v6 = []
+                                    for addr in allowed_ips:
+                                        addr = addr.strip()
+                                        if ':' in addr:  # IPv6
+                                            addr_v6.append(addr)
+                                        else:  # IPv4
+                                            addr_v4.append(addr)
 
-                                newPeer = {
-                                    "id": i['PublicKey'],
-                                    "private_key": "",
-                                    "DNS": DashboardConfig.GetConfig("Peers", "peer_global_DNS")[1],
-                                    "endpoint_allowed_ip": DashboardConfig.GetConfig("Peers", "peer_endpoint_allowed_ip")[1],
-                                    "name": i.get("name"),
-                                    "total_receive": 0,
-                                    "total_sent": 0,
-                                    "total_data": 0,
-                                    "endpoint": "N/A",
-                                    "status": "stopped",
-                                    "latest_handshake": "N/A",
-                                    "allowed_ip": i.get("AllowedIPs", "N/A"),
-                                    "cumu_receive": 0,
-                                    "cumu_sent": 0,
-                                    "cumu_data": 0,
-                                    "traffic": [],
-                                    "mtu": int(DashboardConfig.GetConfig("Peers", "peer_mtu")[1]),
-                                    "keepalive": int(DashboardConfig.GetConfig("Peers", "peer_keep_alive")[1]),
-                                    "remote_endpoint": DashboardConfig.GetConfig("Peers", "remote_endpoint")[1],
-                                    "preshared_key": i["PresharedKey"] if "PresharedKey" in i.keys() else "",
-                                    "address_v4": ','.join(addr_v4) if addr_v4 else None,
-                                    "address_v6": ','.join(addr_v6) if addr_v6 else None,
-                                    "upload_rate_limit": 0,
-                                    "download_rate_limit": 0,
-                                    "scheduler_type": "htb"
-                                }
-                                logger.debug(f"Inserting peer with name '{newPeer['name']}' and IP '{newPeer['allowed_ip']}'")
-                                await self.db.insert_peer(newPeer)
-                                self.Peers.append(Peer(newPeer, self))
-                            else:
-                                # Update both allowed_ip and name if they exist in the config file
-                                update_data = {"allowed_ip": i.get("AllowedIPs", "N/A")}
-                                if i.get("name"):
-                                    update_data["name"] = i.get("name")
-                                    logger.debug(f"Updating peer {i['PublicKey'][:8]}... with name '{i.get('name')}'")
-                                await self.db.update_peer(i['PublicKey'], update_data)
-                                self.Peers.append(Peer(checkIfExist, self))
-                except Exception as e:
-                    if __name__ == '__main__':
-                        logger.error(f"{self.Name} Error: {str(e)}")
+                                    newPeer = {
+                                        "id": i['PublicKey'],
+                                        "private_key": "",
+                                        "DNS": DashboardConfig.GetConfig("Peers", "peer_global_DNS")[1],
+                                        "endpoint_allowed_ip": DashboardConfig.GetConfig("Peers", "peer_endpoint_allowed_ip")[1],
+                                        "name": i.get("name"),
+                                        "total_receive": 0,
+                                        "total_sent": 0,
+                                        "total_data": 0,
+                                        "endpoint": "N/A",
+                                        "status": "stopped",
+                                        "latest_handshake": "N/A",
+                                        "allowed_ip": i.get("AllowedIPs", "N/A"),
+                                        "cumu_receive": 0,
+                                        "cumu_sent": 0,
+                                        "cumu_data": 0,
+                                        "traffic": [],
+                                        "mtu": int(DashboardConfig.GetConfig("Peers", "peer_mtu")[1]),
+                                        "keepalive": int(DashboardConfig.GetConfig("Peers", "peer_keep_alive")[1]),
+                                        "remote_endpoint": DashboardConfig.GetConfig("Peers", "remote_endpoint")[1],
+                                        "preshared_key": i["PresharedKey"] if "PresharedKey" in i.keys() else "",
+                                        "address_v4": ','.join(addr_v4) if addr_v4 else None,
+                                        "address_v6": ','.join(addr_v6) if addr_v6 else None,
+                                        "upload_rate_limit": 0,
+                                        "download_rate_limit": 0,
+                                        "scheduler_type": "htb"
+                                    }
+                                    logger.debug(f"Inserting peer with name '{newPeer['name']}' and IP '{newPeer['allowed_ip']}'")
+                                    await self.db.insert_peer(newPeer)
+                                    self.Peers.append(Peer(newPeer, self))
+                                else:
+                                    # Update both allowed_ip and name if they exist in the config file
+                                    update_data = {"allowed_ip": i.get("AllowedIPs", "N/A")}
+                                    if i.get("name"):
+                                        update_data["name"] = i.get("name")
+                                        logger.debug(f"Updating peer {i['PublicKey'][:8]}... with name '{i.get('name')}'")
+                                    await self.db.update_peer(i['PublicKey'], update_data)
+                                    self.Peers.append(Peer(checkIfExist, self))
+                    except Exception as e:
+                        if __name__ == '__main__':
+                            logger.error(f"{self.Name} Error: {str(e)}")
+            except PermissionError as e:
+                logger.error(f"Permission denied while reading peers from config file {config_path}: {e}")
+                # Load peers from database only if we can't read the config file
+                checkIfExist = await self.db.get_peers()
+                if checkIfExist is not None:
+                    for i in checkIfExist:
+                        self.Peers.append(Peer(i, self))
+            except Exception as e:
+                logger.error(f"Error reading peers from config file {config_path}: {e}")
+                # Load peers from database only if we can't read the config file
+                checkIfExist = await self.db.get_peers()
+                if checkIfExist is not None:
+                    for i in checkIfExist:
+                        self.Peers.append(Peer(i, self))
         else:
             self.Peers.clear()
             checkIfExist = await self.db.get_peers()
@@ -722,9 +825,16 @@ class Configuration:
                 result = execute_wg_quick_command('save', self.Name)
             if not result['success']:
                 raise Exception(f"Failed to save configuration: {result.get('error', result.get('stderr', 'Unknown error'))}")
+            
+            # Fix permissions after wg-quick save (it runs with sudo and creates files as root)
+            self._fix_config_file_permissions()
+            
             try_patch = self.patch_iface_address(interface_address)
-            if try_patch:
-                return try_patch
+            # patch_iface_address returns ResponseObject (dict) on error, None on success
+            # Check if it's a dict (error case) and return False, otherwise continue
+            if try_patch and isinstance(try_patch, dict):
+                logger.error(f"Failed to patch interface address: {try_patch.get('message', 'Unknown error')}")
+                return False
 
             await self.getPeersList()
             return True
@@ -819,6 +929,9 @@ class Configuration:
                 result = execute_wg_quick_command('save', self.Name)
             if not result['success']:
                 return ResponseObject(False, f"Failed to save configuration: {result.get('error', result.get('stderr', 'Unknown error'))}")
+            
+            # Fix permissions after wg-quick save (it runs with sudo and creates files as root)
+            self._fix_config_file_permissions()
             
             try_patch = self.patch_iface_address(interface_address)
             if try_patch:
@@ -942,6 +1055,27 @@ class Configuration:
                 f"{self.Name}.conf"
             )
 
+            # Check if file exists before trying to open it
+            if not os.path.exists(config_path):
+                logger.warning(f"Configuration file does not exist: {config_path}")
+                return None
+
+            # Check file permissions
+            if not os.access(config_path, os.R_OK):
+                logger.warning(f"Permission denied: Cannot read configuration file {config_path}. "
+                             f"File permissions: {oct(os.stat(config_path).st_mode)[-3:]}, "
+                             f"Owner: {os.stat(config_path).st_uid}, "
+                             f"Current user: {os.getuid()}. Attempting to fix permissions...")
+                # Try to fix permissions before giving up
+                if self._fix_config_file_permissions(silent=True):
+                    logger.info(f"Successfully fixed permissions on {config_path}, retrying...")
+                    if not os.access(config_path, os.R_OK):
+                        logger.error(f"Still cannot read {config_path} after fixing permissions")
+                        return None
+                else:
+                    logger.error(f"Failed to fix permissions on {config_path}")
+                    return None
+
             with open(config_path, "r") as conf_file:
                 lines = conf_file.readlines()
 
@@ -976,6 +1110,13 @@ class Configuration:
             else:
                 return "wg"
 
+        except PermissionError as e:
+            logger.error(f"Permission denied while parsing interface config {self.Name}: {e}. "
+                        f"Ensure the wiregate user has read access to /etc/wireguard/{self.Name}.conf")
+            return None
+        except FileNotFoundError as e:
+            logger.warning(f"Configuration file not found: {e}")
+            return None
         except Exception as e:
             logger.error(f"Error while parsing interface config: {e}")
             return None
@@ -987,6 +1128,8 @@ class Configuration:
             if not ip_result['success']:
                 return None, None
             
+            import ipaddress
+            
             # Parse IPv4 addresses from output
             ipv4_address = ""
             ipv6_addresses = []
@@ -997,10 +1140,28 @@ class Configuration:
                     if len(parts) >= 2:
                         ipv4_address = parts[1]
                 elif 'inet6 ' in line:
-                    # Extract IPv6 address from line like "inet6 2001:db8::1/64 dev wg0"
+                    # Extract IPv6 address from line like "inet6 2001:db8::1/64 dev wg0 scope global"
                     parts = line.split()
                     if len(parts) >= 2:
-                        ipv6_addresses.append(parts[1])
+                        addr_with_prefix = parts[1]
+                        # Check if it's a link-local address (fe80::/10) or has scope link
+                        # Only include global/ULA addresses, not link-local
+                        is_link_local = False
+                        has_scope_link = 'scope link' in line.lower() or 'scope kernel_ll' in line.lower() or 'scope stable-privacy' in line.lower()
+                        
+                        try:
+                            # Parse the address to check if it's link-local
+                            ip_net = ipaddress.ip_network(addr_with_prefix, strict=False)
+                            if ip_net.version == 6:
+                                # Check if it's link-local (fe80::/10)
+                                if str(ip_net.network_address).startswith('fe80:'):
+                                    is_link_local = True
+                        except (ValueError, ipaddress.AddressValueError):
+                            pass  # If parsing fails, check by scope
+                        
+                        # Only add if it's not link-local and doesn't have scope link
+                        if not is_link_local and not has_scope_link:
+                            ipv6_addresses.append(addr_with_prefix)
 
             # Filter out potential duplicates and retain unique IPv6 addresses
             unique_ipv6_addresses = set(ipv6_addresses)
@@ -1017,6 +1178,9 @@ class Configuration:
 
         except subprocess.CalledProcessError:
             return None  # Handle errors if the command fails
+        except Exception as e:
+            logger.warning(f"Error parsing interface address for {self.Name}: {e}")
+            return None
 
     def patch_iface_address(self, interface_address):
         try:
@@ -1024,6 +1188,24 @@ class Configuration:
             fixed_address = self._fix_link_local_ipv6(interface_address)
             
             config_path = os.path.join(DashboardConfig.GetConfig("Server", "wg_conf_path")[1], f"{self.Name}.conf")
+            
+            # Check if file exists and is readable
+            if not os.path.exists(config_path):
+                logger.warning(f"Configuration file does not exist for patching: {config_path}")
+                return None
+            
+            if not os.access(config_path, os.R_OK):
+                logger.warning(f"Permission denied: Cannot read configuration file {config_path} for patching. Attempting to fix permissions...")
+                # Try to fix permissions before giving up
+                if self._fix_config_file_permissions(silent=True):
+                    logger.info(f"Successfully fixed permissions on {config_path}, retrying...")
+                    if not os.access(config_path, os.R_OK):
+                        logger.error(f"Still cannot read {config_path} after fixing permissions")
+                        return ResponseObject(False, f"Permission denied: Cannot read configuration file {config_path}")
+                else:
+                    logger.error(f"Failed to fix permissions on {config_path}")
+                    return ResponseObject(False, f"Permission denied: Cannot read configuration file {config_path}")
+            
             with open(config_path, "r") as conf_file:
                 lines = conf_file.readlines()
 
@@ -1044,6 +1226,11 @@ class Configuration:
             lines = [line for i, line in enumerate(lines)
                      if not (line.strip().startswith("Address") and i != address_line_index)]
 
+            # Check write permissions before attempting to write
+            if not os.access(config_path, os.W_OK):
+                logger.error(f"Permission denied: Cannot write to configuration file {config_path}")
+                return ResponseObject(False, f"Permission denied: Cannot write to configuration file {config_path}")
+
             # Write back the modified configuration to the file
             with open(config_path, "w") as conf_file:
                 conf_file.writelines(lines)
@@ -1052,9 +1239,66 @@ class Configuration:
             if fixed_address != interface_address and self.getStatus():
                 logger.debug(f" Link-local detected, fixing live interface {self.Name}")
                 self._apply_ipv6_fix_to_live_interface(fixed_address)
+            
+            return None  # Success - return None to indicate no error
 
-        except IOError:
-            return ResponseObject(False, "Failed to write the interface address to the config file")
+        except PermissionError as e:
+            logger.error(f"Permission denied while patching interface address for {self.Name}: {e}")
+            return ResponseObject(False, f"Permission denied: {str(e)}")
+        except IOError as e:
+            logger.error(f"IO error while patching interface address for {self.Name}: {e}")
+            return ResponseObject(False, f"Failed to write the interface address to the config file: {str(e)}")
+        except Exception as e:
+            logger.error(f"Unexpected error while patching interface address for {self.Name}: {e}")
+            return ResponseObject(False, f"Failed to patch interface address: {str(e)}")
+
+    def _fix_config_file_permissions(self, silent: bool = False):
+        """Fix permissions on config file after wg-quick save operations or when reading fails
+        wg-quick save runs with sudo and creates files with root ownership (600 permissions)
+        This function fixes the ownership and permissions so wiregate user can read/write
+        
+        Args:
+            silent: If True, only log debug messages. If False, log warnings on failure.
+        """
+        config_path = os.path.join(DashboardConfig.GetConfig("Server", "wg_conf_path")[1], f"{self.Name}.conf")
+        
+        if not os.path.exists(config_path):
+            return False
+        
+        try:
+            # Check current permissions first
+            try:
+                stat_info = os.stat(config_path)
+                current_uid = stat_info.st_uid
+                current_mode = oct(stat_info.st_mode)[-3:]
+                
+                # If already owned by wiregate user (UID 1001) and readable, no need to fix
+                if current_uid == 1001 and os.access(config_path, os.R_OK):
+                    return True
+            except (OSError, PermissionError):
+                pass  # Can't check, try to fix anyway
+            
+            # Use secure command executor to fix permissions via sudo
+            # chown wiregate:wiregate /etc/wireguard/ADMINS.conf
+            chown_result = secure_executor.execute_command('chown', ['wiregate:wiregate', config_path])
+            if not chown_result['success']:
+                if not silent:
+                    logger.warning(f"Failed to fix ownership of {config_path}: {chown_result.get('error', 'Unknown error')}")
+                return False
+            
+            # chmod 664 /etc/wireguard/ADMINS.conf (read/write for owner and group)
+            chmod_result = secure_executor.execute_command('chmod', ['664', config_path])
+            if not chmod_result['success']:
+                if not silent:
+                    logger.warning(f"Failed to fix permissions of {config_path}: {chmod_result.get('error', 'Unknown error')}")
+                return False
+            
+            logger.debug(f"Fixed permissions on {config_path}")
+            return True
+        except Exception as e:
+            if not silent:
+                logger.warning(f"Error fixing permissions on {config_path}: {e}")
+            return False
 
     def _fix_link_local_ipv6(self, interface_address):
         """Replace link-local IPv6 addresses with ULA addresses"""
@@ -1151,6 +1395,9 @@ class Configuration:
                 result = execute_wg_quick_command('save', self.Name)
             if not result['success']:
                 return False, result.get('error', result.get('stderr', 'Unknown error'))
+            
+            # Fix permissions after wg-quick save (it runs with sudo and creates files as root)
+            self._fix_config_file_permissions()
 
             return True, None
         except subprocess.CalledProcessError as e:
@@ -1444,6 +1691,12 @@ class Configuration:
             logger.debug(f"Refreshing empty public key for configuration {self.Name}")
             self.PublicKey = self.__getPublicKey()
         
+        # Get actual interface address (filters out link-local IPv6 addresses)
+        # This shows what's actually on the interface, not what's in the config file
+        actual_address = self.get_iface_address()
+        # Use actual interface address if available, otherwise fall back to config file address
+        display_address = actual_address if actual_address else self.Address
+        
         # Detect Tor configuration in iptables scripts
         has_tor = False
         tor_keywords = ['proxy', 'tor', 'transport', 'dnsport', '9050', '9040']
@@ -1459,7 +1712,7 @@ class Configuration:
             "Name": self.Name,
             "PrivateKey": self.PrivateKey,
             "PublicKey": self.PublicKey,
-            "Address": self.Address,
+            "Address": display_address,  # Use actual interface address instead of config file address
             "ListenPort": self.ListenPort,
             "PreUp": self.PreUp,
             "PreDown": self.PreDown,
@@ -2728,6 +2981,9 @@ class Peer:
                 result = execute_wg_quick_command('save', self.configuration.Name)
             if not result['success']:
                 return ResponseObject(False, f"Failed to save configuration: {result.get('error', result.get('stderr', 'Unknown error'))}")
+            
+            # Fix permissions after wg-quick save (it runs with sudo and creates files as root)
+            self.configuration._fix_config_file_permissions()
 
             # Build update dict with peer fields
             update_data = {
@@ -2778,7 +3034,7 @@ class Peer:
         except subprocess.CalledProcessError as exc:
             return ResponseObject(False, exc.output.decode("UTF-8").strip())
 
-    def downloadPeer(self) -> dict[str, str]:
+    def downloadPeer(self, tls_allow_self_signed: bool = None, tls_skip_verification: bool = None) -> dict[str, str]:
         filename = self.name
         if len(filename) == 0:
             filename = "UntitledPeer"
@@ -2879,6 +3135,11 @@ PersistentKeepalive = {str(self.keepalive)}
                 peerConfiguration += f"WgTcpTunnel = true\n"
                 peerConfiguration += f"WgTcpTunnelTcpPort = {route.tcp_port}\n"
                 
+                # Add target UDP port for routing mode
+                # When connecting to a shared tunnel server (multiple configs on same TCP port),
+                # the client must send a 2-byte UDP port identifier at connection start.
+                peerConfiguration += f"WgTcpTunnelUdpPort = {route.wireguard_port}\n"
+                
                 # Get server status to check for WebSocket, TLS, and other settings
                 server = manager.get_server(self.configuration.Name)
                 if server:
@@ -2889,8 +3150,15 @@ PersistentKeepalive = {str(self.keepalive)}
                     # Add TLS settings if enabled on server
                     if status.get('use_tls', False):
                         peerConfiguration += f"WgTcpTunnelTls = true\n"
-                        # Allow self-signed by default for easier setup
-                        peerConfiguration += f"WgTcpTunnelTlsAllowSelfSigned = true\n"
+                        # Configure TLS verification based on parameters or defaults
+                        if tls_skip_verification is True:
+                            # Skip verification (insecure, for testing only)
+                            peerConfiguration += f"WgTcpTunnelTlsSkipVerification = true\n"
+                        elif tls_allow_self_signed is True or (tls_allow_self_signed is None and tls_skip_verification is None):
+                            # Allow self-signed by default for easier setup, or if explicitly requested
+                            peerConfiguration += f"WgTcpTunnelTlsAllowSelfSigned = true\n"
+                        # If tls_allow_self_signed is False and tls_skip_verification is False/None,
+                        # use standard certificate verification (no additional config needed)
                     
                     # Add TCP/App keep-alive settings if configured
                     tcp_keepalive = status.get('tcp_keepalive')

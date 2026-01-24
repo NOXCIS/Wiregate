@@ -11,6 +11,7 @@ import PeerSearch from "@/components/configurationComponents/peerSearch.vue";
 import Peer from "@/components/configurationComponents/peer.vue";
 import PeerListModals from "@/components/configurationComponents/peerListComponents/peerListModals.vue";
 import PeerIntersectionObserver from "@/components/configurationComponents/peerIntersectionObserver.vue";
+import {wsManager} from "@/utilities/websocket.js";
 
 
 // Async Components
@@ -179,36 +180,111 @@ const fetchPeerList = async () => {
 await fetchPeerList()
 await fetchTcpTunnelStatus()
 
-// Fetch Peer Interval =====================================
+// WebSocket and Polling State =====================================
 const fetchPeerListInterval = ref(undefined)
-const setFetchPeerListInterval = () => {
-	// Unregister old interval if it exists
-	if (fetchPeerListInterval.value) {
-		dashboardStore.unregisterInterval(fetchPeerListInterval.value);
-		clearInterval(fetchPeerListInterval.value);
+const wsUnsubscribe = ref(null)
+const useWebSocket = ref(true)
+
+// Handle WebSocket peer list update
+const handleWebSocketPeerUpdate = (data, message) => {
+	// Only process updates for this configuration
+	if (message.configurationName !== route.params.id) return
+	
+	// Update peer data from WebSocket (partial update - just status/traffic)
+	if (data && Array.isArray(data)) {
+		data.forEach(wsData => {
+			const peer = configurationPeers.value.find(p => p.id === wsData.id)
+			if (peer) {
+				// Update traffic data
+				if (wsData.cumu_receive !== undefined) peer.cumu_receive = wsData.cumu_receive
+				if (wsData.cumu_sent !== undefined) peer.cumu_sent = wsData.cumu_sent
+				if (wsData.latest_handshake !== undefined) peer.latest_handshake = wsData.latest_handshake
+			}
+		})
 	}
+}
+
+// Subscribe to WebSocket peer list channel
+const subscribeWebSocket = () => {
+	wsUnsubscribe.value = wsManager.subscribe('peer_list', handleWebSocketPeerUpdate, {
+		configurationName: route.params.id
+	})
+}
+
+// Start polling fallback
+const startPollingFallback = () => {
+	if (fetchPeerListInterval.value) return // Already polling
+	
+	console.log('Peer List: Using polling fallback')
+	useWebSocket.value = false
 	fetchPeerListInterval.value = setInterval(async () => {
 		await fetchPeerList()
 		await fetchTcpTunnelStatus()
-	},  parseInt(dashboardStore.Configuration.Server.dashboard_refresh_interval))
+	}, parseInt(dashboardStore.Configuration.Server.dashboard_refresh_interval))
 	// Register the new interval with the global tracker
 	if (fetchPeerListInterval.value) {
-		dashboardStore.registerInterval(fetchPeerListInterval.value);
+		dashboardStore.registerInterval(fetchPeerListInterval.value)
 	}
 }
-setFetchPeerListInterval()
-onBeforeUnmount(() => {
+
+// Stop polling
+const stopPolling = () => {
 	if (fetchPeerListInterval.value) {
-		dashboardStore.unregisterInterval(fetchPeerListInterval.value);
-		clearInterval(fetchPeerListInterval.value);
-		fetchPeerListInterval.value = undefined;
+		dashboardStore.unregisterInterval(fetchPeerListInterval.value)
+		clearInterval(fetchPeerListInterval.value)
+		fetchPeerListInterval.value = undefined
 	}
+}
+
+// Initialize WebSocket subscription
+dashboardStore.initWebSocketStateListener()
+subscribeWebSocket()
+
+// Watch WebSocket connection state - fallback to polling if disconnected
+watch(() => dashboardStore.webSocketState, (newState) => {
+	if (newState === 'disconnected' && useWebSocket.value) {
+		// Give WebSocket time to reconnect before falling back
+		setTimeout(() => {
+			if (dashboardStore.webSocketState === 'disconnected') {
+				startPollingFallback()
+			}
+		}, 5000)
+	} else if (newState === 'connected') {
+		// WebSocket connected - stop polling if running
+		stopPolling()
+		useWebSocket.value = true
+	}
+}, { immediate: true })
+
+// Also do periodic full refresh for peer list (rate limits, jobs, etc. not in WebSocket)
+// This is less frequent since WebSocket handles real-time traffic data
+const fullRefreshInterval = setInterval(async () => {
+	await fetchPeerList()
+	await fetchTcpTunnelStatus()
+}, 30000) // Full refresh every 30 seconds
+dashboardStore.registerInterval(fullRefreshInterval)
+
+onBeforeUnmount(() => {
+	// Unsubscribe from WebSocket
+	if (wsUnsubscribe.value) {
+		wsUnsubscribe.value()
+		wsUnsubscribe.value = null
+	}
+	// Stop polling
+	stopPolling()
+	// Clear full refresh interval
+	dashboardStore.unregisterInterval(fullRefreshInterval)
+	clearInterval(fullRefreshInterval)
 })
 
 watch(() => {
 	return dashboardStore.Configuration.Server.dashboard_refresh_interval
 }, () => {
-	setFetchPeerListInterval()
+	// Only restart polling interval if we're using polling
+	if (!useWebSocket.value || dashboardStore.webSocketState === 'disconnected') {
+		stopPolling()
+		startPollingFallback()
+	}
 })
 
 // Toggle Configuration Method =====================================
@@ -388,13 +464,6 @@ watch(() => configurationPeers.value, async (newPeers) => {
 				        type="button" aria-expanded="false">
 					<i class="bi bi-gear-fill me-2"></i>
 					<LocaleText t="Configuration Settings"></LocaleText>
-				</button>
-				<button class="titleBtn py-2 text-decoration-none btn text-success-emphasis bg-success-subtle rounded-3 border-1 border-success-subtle"
-				        @click="configurationModals.tlsPipeManager.modalOpen = true"
-				        type="button"
-				        title="Manage TCP Tunnel for censorship-resistant tunneling">
-					<i class="bi bi-shield-lock-fill me-2"></i>
-					<LocaleText t="TLS Pipe"></LocaleText>
 				</button>
 			</div>
 		</div>

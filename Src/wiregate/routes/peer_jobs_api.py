@@ -9,7 +9,6 @@ from fastapi import APIRouter, Depends, Query
 from typing import Dict, Any
 
 from ..models.responses import StandardResponse
-from ..models.requests import JobCreate
 from ..modules.Jobs import JobLogger, PeerJob, AllPeerJobs
 from ..modules.Core import Configurations
 from ..modules.Security.fastapi_dependencies import require_authentication, get_async_db

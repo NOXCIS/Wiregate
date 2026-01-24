@@ -1,0 +1,35 @@
+# traffic-weir - WireGuard Client Dockerfile
+# WireGuard client for rate limiting tests
+
+FROM ubuntu:22.04
+
+# Prevent interactive prompts during package installation
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Install runtime dependencies
+RUN apt-get update && apt-get install -y \
+    iproute2 \
+    iptables \
+    wireguard-tools \
+    iperf3 \
+    iputils-ping \
+    netcat-openbsd \
+    procps \
+    net-tools \
+    tcpdump \
+    curl \
+    jq \
+    bc \
+    python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy scripts
+COPY docker/wg-setup-client.sh /wg-setup-client.sh
+COPY docker/entrypoint-client.sh /entrypoint.sh
+RUN chmod +x /wg-setup-client.sh /entrypoint.sh
+
+# Create directories
+RUN mkdir -p /etc/wireguard /wg-keys /results /logs
+
+# Entry point
+ENTRYPOINT ["/entrypoint.sh"]

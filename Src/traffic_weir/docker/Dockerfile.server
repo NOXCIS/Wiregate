@@ -1,0 +1,58 @@
+# traffic-weir - WireGuard Server Dockerfile
+# WireGuard server with traffic-weir for rate limiting tests
+
+FROM golang:1.22-bookworm AS builder
+
+WORKDIR /build
+
+# Copy go.mod first for better cache utilization
+COPY go.mod ./
+
+# Download dependencies
+RUN go mod download || true
+
+# Copy source code
+COPY . .
+
+# Build the binary
+RUN CGO_ENABLED=0 GOOS=linux go build -o traffic-weir -ldflags="-s -w" .
+
+# Runtime stage
+FROM ubuntu:22.04
+
+# Prevent interactive prompts during package installation
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Install runtime dependencies
+RUN apt-get update && apt-get install -y \
+    iproute2 \
+    iptables \
+    wireguard-tools \
+    iperf3 \
+    iputils-ping \
+    netcat-openbsd \
+    procps \
+    net-tools \
+    tcpdump \
+    curl \
+    jq \
+    bc \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy the binary from builder
+COPY --from=builder /build/traffic-weir /usr/local/bin/traffic-weir
+RUN chmod +x /usr/local/bin/traffic-weir
+
+# Copy scripts
+COPY docker/wg-setup-server.sh /wg-setup-server.sh
+COPY docker/entrypoint-server.sh /entrypoint.sh
+RUN chmod +x /wg-setup-server.sh /entrypoint.sh
+
+# Create directories
+RUN mkdir -p /etc/wireguard /wg-keys /results /logs
+
+# Expose WireGuard UDP port
+EXPOSE 51820/udp
+
+# Entry point
+ENTRYPOINT ["/entrypoint.sh"]

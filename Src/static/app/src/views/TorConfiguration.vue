@@ -4,12 +4,14 @@ import { fetchGet, fetchPost } from '@/utilities/fetch.js'
 import { DashboardConfigurationStore } from "@/stores/DashboardConfigurationStore.js"
 import ProcessWidget from '@/components/ProcessWidget.vue'
 import TorLogViewer from '@/components/TorLogViewer.vue'
+import LocaleText from '@/components/text/localeText.vue'
 
 export default {
     name: 'TorConfiguration',
     components: {
         ProcessWidget,
-        TorLogViewer
+        TorLogViewer,
+        LocaleText
     },
     setup() {
         const dashboardStore = DashboardConfigurationStore()
@@ -279,8 +281,12 @@ ClientTransportPlugin ${plugin} exec /usr/local/bin/${plugin}`
 </script>
 
 <template>
-    <div class="container-fluid py-3">
-        <div class="row">
+    <div class="mt-md-5 mt-3 text-body">
+        <div class="container-fluid px-lg-4">
+            <h3 class="mb-3 text-body">
+                <LocaleText t="Tor Configuration"></LocaleText>
+            </h3>
+            <div class="row">
             <div class="col-12 mb-3">
                 <ProcessWidget />
             </div>
@@ -427,6 +433,7 @@ ClientTransportPlugin ${plugin} exec /usr/local/bin/${plugin}`
             <!-- Add the log viewer component -->
             <div class="col-12 mt-3">
                 <TorLogViewer :configType="selectedConfig" />
+            </div>
             </div>
         </div>
     </div>

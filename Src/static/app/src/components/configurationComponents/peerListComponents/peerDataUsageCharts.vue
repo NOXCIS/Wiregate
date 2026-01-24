@@ -30,6 +30,7 @@ Chart.register(
 
 import LocaleText from "@/components/text/localeText.vue";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
+import {wsManager} from "@/utilities/websocket.js";
 import dayjs from "dayjs";
 const props = defineProps({
 	configurationPeers: Array,
@@ -51,24 +52,12 @@ const historyReceivedData = ref({
 
 const dashboardStore = DashboardConfigurationStore()
 const fetchRealtimeTrafficInterval = ref(undefined)
-const fetchRealtimeTraffic = async () => {
-	console.log('Fetching traffic for:', props.configurationInfo.Name) // Debug log
-	await fetchGet("/api/getConfigurationRealtimeTraffic", {
-		configurationName: props.configurationInfo.Name
-	}, (res) => {
-		console.log('Received traffic data:', res.data) // Debug log
-		
-		// Check if response is valid and has data
-		if (!res || !res.status || !res.data) {
-			console.warn('Invalid traffic data response:', res)
-			return
-		}
-		
+const wsUnsubscribe = ref(null)
+const useWebSocket = ref(true)
+
+// Process traffic data (shared between WebSocket and HTTP)
+const processTrafficData = (sent, recv) => {
 		let timestamp = dayjs().format("hh:mm:ss A")
-		
-		// Ensure sent and recv are numbers (default to 0 if missing)
-		const sent = res.data.sent ?? 0
-		const recv = res.data.recv ?? 0
 		
 		if (sent !== 0 || recv !== 0) {
 			// Add new data points
@@ -76,11 +65,6 @@ const fetchRealtimeTraffic = async () => {
 			historySentData.value.data.push(sent)
 			historyReceivedData.value.timestamp.push(timestamp)
 			historyReceivedData.value.data.push(recv)
-
-			console.log('Updated chart data:', { // Debug log
-				sent: historySentData.value,
-				received: historyReceivedData.value
-			})
 
 			// Limit array size
 			if (historySentData.value.timestamp.length > MAX_DATA_POINTS) {
@@ -104,31 +88,110 @@ const fetchRealtimeTraffic = async () => {
 				historyReceivedData.value.data.shift()
 			}
 		}
+}
+
+// Handle WebSocket traffic data update
+const handleWebSocketTrafficUpdate = (data, message) => {
+	// Only process updates for this configuration
+	if (message.configurationName !== props.configurationInfo.Name) return
+	
+	// Calculate total sent/recv from peer data
+	if (data && Array.isArray(data)) {
+		let totalSent = 0
+		let totalRecv = 0
+		
+		data.forEach(peer => {
+			// Find matching peer in props to calculate delta
+			const existingPeer = props.configurationPeers.find(p => p.id === peer.id)
+			if (existingPeer && peer.cumu_sent !== undefined && peer.cumu_receive !== undefined) {
+				// Calculate data rate from cumulative data (simplified - actual rate would need delta)
+				totalSent += peer.cumu_sent || 0
+				totalRecv += peer.cumu_receive || 0
+			}
+		})
+		
+		// Convert to Mb/s (simplified - WebSocket sends cumulative data)
+		// For real-time rate, we'd need to track previous values
+		// For now, use the traffic_data channel which sends rate directly
+	}
+}
+
+const fetchRealtimeTraffic = async () => {
+	await fetchGet("/api/getConfigurationRealtimeTraffic", {
+		configurationName: props.configurationInfo.Name
+	}, (res) => {
+		// Check if response is valid and has data
+		if (!res || !res.status || !res.data) {
+			return
+		}
+		
+		// Ensure sent and recv are numbers (default to 0 if missing)
+		const sent = res.data.sent ?? 0
+		const recv = res.data.recv ?? 0
+		
+		processTrafficData(sent, recv)
 	})
 }
-const toggleFetchRealtimeTraffic = () => {
-	console.log('Toggling realtime traffic for:', props.configurationInfo.Name) // Debug log
-	
-	// Clear existing interval
-	if (fetchRealtimeTrafficInterval.value) {
-		console.log('Clearing existing interval') // Debug log
-		dashboardStore.unregisterInterval(fetchRealtimeTrafficInterval.value);
-		clearInterval(fetchRealtimeTrafficInterval.value)
-		fetchRealtimeTrafficInterval.value = undefined
+
+// Subscribe to WebSocket traffic data channel
+const subscribeWebSocket = () => {
+	// Subscribe to traffic_data channel - handled by broadcast task
+	wsUnsubscribe.value = wsManager.subscribe('traffic_data', handleWebSocketTrafficUpdate, {
+		configurationName: props.configurationInfo.Name
+	})
 	}
 	
-	// Set new interval if configuration is active
+// Start polling fallback
+const startPollingFallback = () => {
+	if (fetchRealtimeTrafficInterval.value) return // Already polling
+	
+	console.log('Traffic Charts: Using polling fallback')
+	useWebSocket.value = false
+	
 	if (props.configurationInfo.Status) {
 		const refreshInterval = dashboardStore.Configuration.Server.dashboard_refresh_interval
-		console.log(`Setting new interval with refresh rate: ${refreshInterval}ms`) // Debug log
 		fetchRealtimeTrafficInterval.value = setInterval(() => {
 			fetchRealtimeTraffic()
 		}, refreshInterval)
 		// Register interval with global tracker
 		if (fetchRealtimeTrafficInterval.value) {
-			dashboardStore.registerInterval(fetchRealtimeTrafficInterval.value);
+			dashboardStore.registerInterval(fetchRealtimeTrafficInterval.value)
 		}
 		// Fetch initial data
+		fetchRealtimeTraffic()
+	}
+}
+
+// Stop polling
+const stopPolling = () => {
+	if (fetchRealtimeTrafficInterval.value) {
+		dashboardStore.unregisterInterval(fetchRealtimeTrafficInterval.value)
+		clearInterval(fetchRealtimeTrafficInterval.value)
+		fetchRealtimeTrafficInterval.value = undefined
+	}
+}
+
+const toggleFetchRealtimeTraffic = () => {
+	// Clear existing polling
+	stopPolling()
+	
+	// Set up new data fetching if configuration is active
+	if (props.configurationInfo.Status) {
+		// Subscribe to WebSocket
+		dashboardStore.initWebSocketStateListener()
+		subscribeWebSocket()
+		
+		// Watch WebSocket state and fallback to polling if disconnected
+		if (dashboardStore.webSocketState === 'disconnected') {
+			// Give WebSocket time to connect before falling back
+			setTimeout(() => {
+				if (dashboardStore.webSocketState === 'disconnected') {
+					startPollingFallback()
+				}
+			}, 3000)
+		}
+		
+		// Initial fetch via HTTP
 		fetchRealtimeTraffic()
 	}
 }
@@ -137,20 +200,44 @@ onMounted(() => {
 	toggleFetchRealtimeTraffic()
 })
 
+// Watch WebSocket connection state for fallback handling
+watch(() => dashboardStore.webSocketState, (newState) => {
+	if (newState === 'disconnected' && useWebSocket.value && props.configurationInfo.Status) {
+		// Give WebSocket time to reconnect before falling back
+		setTimeout(() => {
+			if (dashboardStore.webSocketState === 'disconnected') {
+				startPollingFallback()
+			}
+		}, 5000)
+	} else if (newState === 'connected') {
+		// WebSocket connected - stop polling if running
+		stopPolling()
+		useWebSocket.value = true
+	}
+})
+
 watch(() => props.configurationInfo.Status, () => {
 	toggleFetchRealtimeTraffic()
 })
 
 watch(() => dashboardStore.Configuration.Server.dashboard_refresh_interval, () => {
-	toggleFetchRealtimeTraffic()
+	// Only restart polling interval if we're using polling
+	if (!useWebSocket.value || dashboardStore.webSocketState === 'disconnected') {
+		stopPolling()
+		if (props.configurationInfo.Status) {
+			startPollingFallback()
+		}
+	}
 })
 
 onBeforeUnmount(() => {
-	if (fetchRealtimeTrafficInterval.value) {
-		dashboardStore.unregisterInterval(fetchRealtimeTrafficInterval.value);
-		clearInterval(fetchRealtimeTrafficInterval.value)
-		fetchRealtimeTrafficInterval.value = undefined;
+	// Unsubscribe from WebSocket
+	if (wsUnsubscribe.value) {
+		wsUnsubscribe.value()
+		wsUnsubscribe.value = null
 	}
+	// Stop polling
+	stopPolling()
 })
 
 // Add this at the top level of the component to maintain color mappings

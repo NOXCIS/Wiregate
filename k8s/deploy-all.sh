@@ -54,7 +54,7 @@ kubectl get all -n $NAMESPACE
 echo ""
 echo "🌐 WireGate is accessible at:"
 LOADBALANCER_IP=$(kubectl get svc -n $NAMESPACE wiregate -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || echo "LOADBALANCER_IP")
-echo "   HTTP Dashboard: http://$LOADBALANCER_IP:8000"
+echo "   HTTP Dashboard: http://$LOADBALANCER_IP:8080"
 echo "   HTTPS Dashboard: https://$LOADBALANCER_IP:8443"
 echo "   WireGuard VPN Ports:"
 kubectl get svc -n $NAMESPACE wiregate -o jsonpath='{range .spec.ports[?(@.protocol=="UDP")]}{.name}: {.port}{"\n"}{end}' | while read -r line; do

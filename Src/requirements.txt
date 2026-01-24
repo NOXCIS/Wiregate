@@ -3,7 +3,7 @@
 
 # Core web framework
 fastapi>=0.104.0
-uvicorn
+uvicorn[standard]  # Includes websockets and wsproto for WebSocket support
 python-multipart  # Required for FastAPI file uploads (UploadFile)
 starlette  # Dependency of FastAPI (auto-installed but explicit for clarity)
 

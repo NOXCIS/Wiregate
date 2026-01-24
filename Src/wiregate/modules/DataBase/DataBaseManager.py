@@ -1923,7 +1923,13 @@ def get_redis_manager_sync():
             return loop.run_until_complete(get_redis_manager())
     except RuntimeError:
         # No event loop exists, create a new one
-        return get_redis_manager_sync()
+        new_loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(new_loop)
+        try:
+            result = new_loop.run_until_complete(get_redis_manager())
+            return result
+        finally:
+            new_loop.close()
 
 
 def get_db_manager_sync():
@@ -1965,7 +1971,27 @@ async def sqlUpdate(query: str, params: tuple = None) -> bool:
         # For PostgreSQL, use existing logic
         # Note: PostgreSQL connection has autocommit=True, so commit is automatic
         try:
-            with manager.postgres_conn.cursor() as cursor:
+            # Check if manager is a NoOpManager (fallback when initialization fails)
+            if manager.__class__.__name__ == 'NoOpManager':
+                logger.error("Database manager initialization failed - cannot execute SQL update")
+                return False
+            
+            # Validate that postgres_conn exists and is a connection object, not a function
+            if not hasattr(manager, 'postgres_conn'):
+                logger.error("DatabaseManager.postgres_conn attribute not found")
+                return False
+            
+            postgres_conn = manager.postgres_conn
+            # Check if it's actually a connection object (has 'cursor' method)
+            # If it's a function/callable but not a connection, that's an error
+            if callable(postgres_conn) and not hasattr(postgres_conn, 'cursor'):
+                logger.error(f"DatabaseManager.postgres_conn is a function, not a connection object. Database manager may not be properly initialized.")
+                return False
+            if not hasattr(postgres_conn, 'cursor') or not callable(getattr(postgres_conn, 'cursor', None)):
+                logger.error(f"DatabaseManager.postgres_conn is not a valid connection object (type: {type(postgres_conn)})")
+                return False
+            
+            with postgres_conn.cursor() as cursor:
                 # Ensure params is a tuple or list, and handle None values properly
                 if params is None:
                     params = ()
@@ -1973,13 +1999,15 @@ async def sqlUpdate(query: str, params: tuple = None) -> bool:
                     params = (params,)
                 cursor.execute(query, params)
                 # Commit is not needed with autocommit=True, but explicit commit ensures consistency
-                if not manager.postgres_conn.autocommit:
-                    manager.postgres_conn.commit()
+                if hasattr(postgres_conn, 'autocommit') and not postgres_conn.autocommit:
+                    postgres_conn.commit()
                 return True
         except Exception as e:
             logger.error(f"PostgreSQL query execution failed: {e}")
-            if not manager.postgres_conn.autocommit:
-                manager.postgres_conn.rollback()
+            if hasattr(manager, 'postgres_conn') and hasattr(manager.postgres_conn, 'autocommit'):
+                postgres_conn = manager.postgres_conn
+                if not postgres_conn.autocommit:
+                    postgres_conn.rollback()
             return False
 
 
@@ -2113,7 +2141,23 @@ class PostgreSQLCursor:
             manager = get_redis_manager_sync()
         
         try:
-            with manager.postgres_conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cursor:
+            # Check if manager is a NoOpManager (fallback when initialization fails)
+            if manager.__class__.__name__ == 'NoOpManager':
+                raise AttributeError("Database manager initialization failed - cannot execute SQL query")
+            
+            # Validate that postgres_conn exists and is a connection object, not a function
+            if not hasattr(manager, 'postgres_conn'):
+                raise AttributeError("DatabaseManager.postgres_conn attribute not found")
+            
+            postgres_conn = manager.postgres_conn
+            # Check if it's actually a connection object (has 'cursor' method)
+            # If it's a function/callable but not a connection, that's an error
+            if callable(postgres_conn) and not hasattr(postgres_conn, 'cursor'):
+                raise AttributeError(f"DatabaseManager.postgres_conn is a function, not a connection object. Database manager may not be properly initialized.")
+            if not hasattr(postgres_conn, 'cursor') or not callable(getattr(postgres_conn, 'cursor', None)):
+                raise AttributeError(f"DatabaseManager.postgres_conn is not a valid connection object (type: {type(postgres_conn)})")
+            
+            with postgres_conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cursor:
                 cursor.execute(self.query, self.params)
                 rows = cursor.fetchall()
                 
@@ -3027,6 +3071,10 @@ except Exception as e:
                 return lambda *args, **kwargs: None
             elif name in ['insert_peer', 'update_peer', 'delete_peer', 'create_database', 'drop_database', 'migrate_database']:
                 return lambda *args, **kwargs: True
+            elif name == 'postgres_conn':
+                # Return None for postgres_conn to avoid function object errors
+                # This will cause proper AttributeError if accessed
+                raise AttributeError(f"'{self.__class__.__name__}' object has no attribute 'postgres_conn' (database manager initialization failed)")
             else:
                 return lambda *args, **kwargs: None
     

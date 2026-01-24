@@ -3,7 +3,7 @@ FastAPI Email Router
 Migrated from email_api.py Flask blueprint
 """
 from fastapi import APIRouter, Depends
-from jinja2 import Template, Environment, select_autoescape
+from jinja2 import Environment, select_autoescape
 
 # Create Jinja2 environment with auto-escaping enabled for security
 jinja_env = Environment(

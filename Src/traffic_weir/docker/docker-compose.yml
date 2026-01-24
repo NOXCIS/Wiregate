@@ -1,0 +1,75 @@
+# traffic-weir - Basic Docker Compose Configuration
+# Single server + single client for basic testing
+
+services:
+  server:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.server
+    container_name: traffic-weir-server
+    hostname: server
+    expose:
+      - "51820/udp"
+    environment:
+      - WG_INTERFACE=wg0
+      - WG_LISTEN_PORT=51820
+      - WG_SERVER_IP=10.0.0.1
+      - NUM_PEERS=1
+      - WG_KEYS_DIR=/wg-keys
+    networks:
+      - weir-network
+    volumes:
+      - wg-keys:/wg-keys
+      - results:/results
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv4.conf.all.src_valid_mark=1
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wg", "show", "wg0"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  client-1:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.client
+    container_name: traffic-weir-client-1
+    hostname: client-1
+    environment:
+      - WG_INTERFACE=wg0
+      - WG_SERVER_IP=10.0.0.1
+      - WG_SERVER_ENDPOINT=server:51820
+      - WG_CLIENT_IP=10.0.0.2
+      - CLIENT_ID=1
+      - WG_KEYS_DIR=/wg-keys
+    networks:
+      - weir-network
+    volumes:
+      - wg-keys:/wg-keys
+      - results:/results
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    sysctls:
+      - net.ipv4.conf.all.src_valid_mark=1
+    depends_on:
+      server:
+        condition: service_healthy
+    restart: unless-stopped
+
+networks:
+  weir-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
+
+volumes:
+  wg-keys:
+  results:

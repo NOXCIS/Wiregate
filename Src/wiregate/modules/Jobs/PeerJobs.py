@@ -1,13 +1,13 @@
-import os
+
 import logging
 from datetime import datetime
 import json
 import uuid
 
-from ..DataBase import sqlSelect, get_redis_manager, SQLiteDatabaseManager
+from ..DataBase import  get_redis_manager, SQLiteDatabaseManager
 from .PeerJob import PeerJob
 from .PeerJobLogger import PeerJobLogger
-from ..Config import CONFIGURATION_PATH, DASHBOARD_TYPE
+
 
 logger = logging.getLogger('wiregate')
 

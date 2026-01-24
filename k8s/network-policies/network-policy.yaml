@@ -11,6 +11,7 @@ spec:
   - Ingress
   - Egress
   ingress:
+  # Allow internal pod communication
   - from:
     - podSelector:
         matchLabels:
@@ -21,9 +22,8 @@ spec:
     - podSelector:
         matchLabels:
           app: postgres
+  # Allow external WireGuard and HTTP/HTTPS traffic
   - ports:
-    - protocol: UDP
-      port: 44333
     - protocol: UDP
       port: 4430
     - protocol: UDP
@@ -34,7 +34,10 @@ spec:
       port: 4433
     - protocol: TCP
       port: 80
+    - protocol: TCP
+      port: 443
   egress:
+  # Allow connections to Redis
   - to:
     - podSelector:
         matchLabels:
@@ -42,6 +45,7 @@ spec:
     ports:
     - protocol: TCP
       port: 6379
+  # Allow connections to PostgreSQL
   - to:
     - podSelector:
         matchLabels:
@@ -49,11 +53,25 @@ spec:
     ports:
     - protocol: TCP
       port: 5432
+  # Allow DNS queries to any namespace
   - to:
     - namespaceSelector: {}
     ports:
     - protocol: UDP
-      port: 53  # DNS
+      port: 53
+  # Allow outbound internet for VPN traffic
   - to:
     - ipBlock:
-        cidr: 0.0.0.0/0  # Allow outbound internet for VPN
+        cidr: 0.0.0.0/0
+        except:
+        - 10.0.0.0/8
+        - 172.16.0.0/12
+        - 192.168.0.0/16
+  # Allow outbound to private networks (for internal services)
+  - to:
+    - ipBlock:
+        cidr: 10.0.0.0/8
+    - ipBlock:
+        cidr: 172.16.0.0/12
+    - ipBlock:
+        cidr: 192.168.0.0/16

@@ -4,7 +4,7 @@ Secure command execution module to prevent command injection
 import subprocess
 import os
 import re
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Tuple
 import logging
 
 logger = logging.getLogger('wiregate')
@@ -63,11 +63,11 @@ class SecureCommandExecutor:
             'max_args': 10
         },
         'chmod': {
-            'allowed_args': ['+x', '-x', '755', '644', '600'],
+            'allowed_args': ['+x', '-x', '755', '644', '600', '664', '775', '750', '700'],
             'max_args': 5
         },
         'chown': {
-            'allowed_args': ['root:root', 'nobody:nogroup'],
+            'allowed_args': ['root:root', 'nobody:nogroup', 'wiregate:wiregate', 'tor:tor'],
             'max_args': 5
         },
         'mkdir': {

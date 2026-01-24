@@ -3,15 +3,15 @@ Security module for Wiregate
 Implements rate limiting, brute force protection, input validation, and security utilities
 """
 import time
-import hashlib
-import hmac
+#import hashlib
+#import hmac
 import secrets
 import re
 import os
 import logging
-from typing import Dict, List, Optional, Tuple
-from functools import wraps
-from datetime import datetime, timedelta
+from typing import Dict, List, Tuple
+#from functools import wraps
+#from datetime import datetime, timedelta
 
 # Set up logger
 logger = logging.getLogger(__name__)
@@ -22,10 +22,9 @@ except ImportError:
 from ..Config import (
     redis_host, redis_port, redis_db, redis_password,
     RATE_LIMIT_REQUESTS, RATE_LIMIT_WINDOW, BRUTE_FORCE_MAX_ATTEMPTS,
-    BRUTE_FORCE_LOCKOUT_TIME, SESSION_TIMEOUT, SECURE_SESSION,
-    DASHBOARD_MODE, ALLOWED_ORIGINS
+    BRUTE_FORCE_LOCKOUT_TIME
 )
-from ..DataBase.DataBaseManager import get_redis_manager
+#from ..DataBase.DataBaseManager import get_redis_manager
 from .RateLimitMetrics import rate_limit_metrics
 
 class SecurityManager:
