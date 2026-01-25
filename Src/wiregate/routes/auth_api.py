@@ -263,7 +263,7 @@ async def authenticate_login(
                 url=str(request.url),
                 error=error
             )
-            security_mgr.record_failed_attempt(client_ip)
+            await security_mgr.record_failed_attempt(client_ip)
             return StandardResponse(
                 status=False,
                 message="Authentication failed"
@@ -313,7 +313,7 @@ async def authenticate_login(
                 max_age=SESSION_TIMEOUT, samesite='lax'
             )
         
-        security_mgr.clear_failed_attempts(client_ip)
+        await security_mgr.clear_failed_attempts(client_ip)
         
         AllDashboardLogger.log(
             str(request.url),
@@ -461,7 +461,7 @@ async def authenticate_login(
                 max_age=SESSION_TIMEOUT, samesite='lax'
             )
         
-        security_mgr.clear_failed_attempts(client_ip)
+        await security_mgr.clear_failed_attempts(client_ip)
         
         AllDashboardLogger.log(
             str(request.url),
@@ -507,7 +507,7 @@ async def authenticate_login(
         totp_enabled=totpEnabled
     )
     
-    security_mgr.record_failed_attempt(client_ip)
+    await security_mgr.record_failed_attempt(client_ip)
     
     if totpEnabled:
         return StandardResponse(

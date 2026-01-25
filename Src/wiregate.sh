@@ -176,37 +176,38 @@ rotate_logs() {
     local pattern="$1"
     
     if [ -z "$pattern" ] || [ ! -d "$log_dir" ]; then
-        return
+        return 0
     fi
     
-    # Count files
-    local file_count=$(find "$log_dir" -name "$pattern" -type f 2>/dev/null | wc -l | tr -d ' ')
+    # Count files matching pattern
+    local file_count
+    file_count=$(find "$log_dir" -maxdepth 1 -name "$pattern" -type f 2>/dev/null | wc -l | tr -d ' ')
     
     # Only remove if we have more than keep_count
     if [ "$file_count" -gt "$keep_count" ]; then
-        # Find all matching files, sort by modification time (newest first), remove oldest
-        # Use a temporary approach that works on both Linux and macOS
-        find "$log_dir" -name "$pattern" -type f 2>/dev/null | \
+        local files_to_remove=$((file_count - keep_count))
+        echo "[WIREGATE] Rotating logs: keeping $keep_count of $file_count files matching '$pattern'"
+        
+        # Find all matching files with their modification times
+        # Works on both Linux (stat -c%Y) and macOS (stat -f%m)
+        # Sort by time (oldest first) and remove the oldest files
+        find "$log_dir" -maxdepth 1 -name "$pattern" -type f 2>/dev/null | \
             while IFS= read -r file; do
-                echo "$(stat -f%m "$file" 2>/dev/null || stat -c%Y "$file" 2>/dev/null || echo 0) $file"
+                # Try Linux stat format first (more common in containers), then macOS format
+                local mtime
+                mtime=$(stat -c%Y "$file" 2>/dev/null || stat -f%m "$file" 2>/dev/null || echo 0)
+                echo "$mtime $file"
             done | \
-            sort -rn | \
-            tail -n +$((keep_count + 1)) | \
-            cut -d' ' -f2- | \
-            while IFS= read -r file; do
-                rm -f "$file" 2>/dev/null || true
-            done || \
-        find "$log_dir" -name "$pattern" -type f 2>/dev/null | \
-            while IFS= read -r file; do
-                echo "$(stat -f%m "$file" 2>/dev/null || stat -c%Y "$file" 2>/dev/null || echo 0) $file"
-            done | \
-            sort -rn | \
-            tail -n +$((keep_count + 1)) | \
-            cut -d' ' -f2- | \
-            while IFS= read -r file; do
-                rm -f "$file" 2>/dev/null || true
-            done || true
+            sort -n | \
+            head -n "$files_to_remove" | \
+            while IFS= read -r line; do
+                local file="${line#* }"  # Remove timestamp prefix
+                if [ -f "$file" ]; then
+                    rm -f "$file" 2>/dev/null && echo "[WIREGATE] Removed old log: $(basename "$file")" || true
+                fi
+            done
     fi
+    return 0
 }
 
 # Helper function to read Tor log files (uses sudo if running as non-root)
@@ -223,8 +224,13 @@ read_tor_log() {
 
 # Clean up old startup logs
 cleanup_old_logs() {
+    # Ensure log directory exists
     if [ ! -d "$log_dir" ]; then
-        return
+        mkdir -p "$log_dir" 2>/dev/null || true
+        if [ ! -d "$log_dir" ]; then
+            echo "[WIREGATE] Warning: Could not create log directory: $log_dir"
+            return 0
+        fi
     fi
     
     echo "[WIREGATE] Cleaning up old log files..."
@@ -237,9 +243,11 @@ cleanup_old_logs() {
     # Clean up tor_circuit_refresh_log.txt if it's too large (keep it but truncate if > 10MB)
     local refresh_log="$log_dir/tor_circuit_refresh_log.txt"
     if [ -f "$refresh_log" ]; then
-        local size=$(stat -f%z "$refresh_log" 2>/dev/null || stat -c%s "$refresh_log" 2>/dev/null || echo 0)
-        if [ "$size" -gt 10485760 ]; then  # 10MB in bytes
-            echo "[WIREGATE] Truncating large tor_circuit_refresh_log.txt"
+        local size
+        size=$(stat -f%z "$refresh_log" 2>/dev/null || stat -c%s "$refresh_log" 2>/dev/null || echo 0)
+        local max_size=10485760  # 10MB in bytes
+        if [ "$size" -gt "$max_size" ]; then
+            echo "[WIREGATE] Truncating large tor_circuit_refresh_log.txt ($(( size / 1024 / 1024 ))MB > 10MB)"
             tail -n 1000 "$refresh_log" > "$refresh_log.tmp" && mv "$refresh_log.tmp" "$refresh_log" 2>/dev/null || true
         fi
     fi
@@ -464,15 +472,16 @@ run_tor_flux() {
     fi
     
     # Ensure Tor directories exist and have correct permissions before starting
-    secure_exec mkdir -p /var/lib/tor /var/log/tor /var/lib/tor/vanguards
-    secure_exec chown -R tor:tor /var/lib/tor/ /var/log/tor/ 2>/dev/null || true
+    # Use sudo for creating system directories that require elevated privileges
+    sudo mkdir -p /var/lib/tor /var/log/tor /var/lib/tor/vanguards 2>/dev/null || true
+    sudo chown -R tor:tor /var/lib/tor/ /var/log/tor/ 2>/dev/null || true
     # Set /var/lib/tor to 750 (readable by tor group members like wiregate, but only tor user can write)
-    secure_exec chmod 750 /var/lib/tor/ 2>/dev/null || true
+    sudo chmod 750 /var/lib/tor/ 2>/dev/null || true
     # Ensure vanguards subdirectory is writable by tor user
-    secure_exec chown -R tor:tor /var/lib/tor/vanguards 2>/dev/null || true
-    secure_exec chmod 700 /var/lib/tor/vanguards 2>/dev/null || true
+    sudo chown -R tor:tor /var/lib/tor/vanguards 2>/dev/null || true
+    sudo chmod 700 /var/lib/tor/vanguards 2>/dev/null || true
     # Set /var/log/tor to 755 (readable by wiregate user to check for log files, but files owned by tor)
-    secure_exec chmod 755 /var/log/tor/ 2>/dev/null || true
+    sudo chmod 755 /var/log/tor/ 2>/dev/null || true
     
     # Start Tor processes and capture both stdout and stderr to see any errors
     local startup_log1="$log_dir/tor_startup_log_$(date +'%Y-%m-%d_%H-%M-%S').txt"
@@ -679,122 +688,6 @@ generate_cps_packets_from_library() {
         echo $((min + random_value))
     }
     
-    # Randomize CPS pattern (similar to frontend logic)
-    randomize_cps_pattern() {
-        local pattern="$1"
-        
-        if [[ -z "$pattern" ]]; then
-            echo ""
-            return
-        fi
-        
-        # Check if pattern is a full hexstream (single <b 0x...> tag)
-        if [[ "$pattern" =~ ^\<b\ 0x([0-9a-fA-F]+)\>$ ]]; then
-            local hex_string="${BASH_REMATCH[1]}"
-            local hex_len=${#hex_string}
-            
-            # Randomly modify 5-15% of hex characters
-            local percent_change=$(secure_rand_range 5 15)
-            local num_changes=$(( (hex_len * percent_change + 99) / 100 ))
-            if [[ $num_changes -lt 1 ]]; then
-                num_changes=1
-            fi
-            
-            # Convert hex string to array (character by character)
-            local hex_array=()
-            local i=0
-            while [[ $i -lt $hex_len ]]; do
-                hex_array[$i]="${hex_string:$i:1}"
-                i=$((i + 1))
-            done
-            
-            # Randomly select positions to modify
-            local positions=()
-            local j=0
-            while [[ $j -lt $num_changes ]]; do
-                local pos=$(secure_rand_range 0 $((hex_len - 1)))
-                # Check if position already selected
-                local found=0
-                local k=0
-                while [[ $k -lt $j ]]; do
-                    if [[ "${positions[$k]}" == "$pos" ]]; then
-                        found=1
-                        break
-                    fi
-                    k=$((k + 1))
-                done
-                if [[ $found -eq 0 ]]; then
-                    positions[$j]=$pos
-                    # Generate random hex character (0-9, a-f)
-                    local new_char=$(secure_rand_range 0 15)
-                    new_char=$(printf "%x" $new_char)
-                    hex_array[$pos]=$new_char
-                    j=$((j + 1))
-                fi
-            done
-            
-            # Reconstruct hex string
-            local result=""
-            i=0
-            while [[ $i -lt $hex_len ]]; do
-                result="${result}${hex_array[$i]}"
-                i=$((i + 1))
-            done
-            
-            echo "<b 0x${result}>"
-            return
-        fi
-        
-        # For tag-based patterns, randomize length tags (<r N>, <rc N>, <rd N>)
-        local result="$pattern"
-        
-        # Randomize <r N> tags
-        while [[ "$result" =~ \<r\ ([0-9]+)\> ]]; do
-            local original_len="${BASH_REMATCH[1]}"
-            local min_len=$(( (original_len * 75 + 99) / 100 ))
-            if [[ $min_len -lt 1 ]]; then
-                min_len=1
-            fi
-            local max_len=$(( (original_len * 125 + 99) / 100 ))
-            if [[ $max_len -gt 1000 ]]; then
-                max_len=1000
-            fi
-            local new_len=$(secure_rand_range $min_len $max_len)
-            result="${result//<r ${original_len}>/<r ${new_len}>}"
-        done
-        
-        # Randomize <rc N> tags
-        while [[ "$result" =~ \<rc\ ([0-9]+)\> ]]; do
-            local original_len="${BASH_REMATCH[1]}"
-            local min_len=$(( (original_len * 75 + 99) / 100 ))
-            if [[ $min_len -lt 1 ]]; then
-                min_len=1
-            fi
-            local max_len=$(( (original_len * 125 + 99) / 100 ))
-            if [[ $max_len -gt 1000 ]]; then
-                max_len=1000
-            fi
-            local new_len=$(secure_rand_range $min_len $max_len)
-            result="${result//<rc ${original_len}>/<rc ${new_len}>}"
-        done
-        
-        # Randomize <rd N> tags
-        while [[ "$result" =~ \<rd\ ([0-9]+)\> ]]; do
-            local original_len="${BASH_REMATCH[1]}"
-            local min_len=$(( (original_len * 75 + 99) / 100 ))
-            if [[ $min_len -lt 1 ]]; then
-                min_len=1
-            fi
-            local max_len=$(( (original_len * 125 + 99) / 100 ))
-            if [[ $max_len -gt 1000 ]]; then
-                max_len=1000
-            fi
-            local new_len=$(secure_rand_range $min_len $max_len)
-            result="${result//<rd ${original_len}>/<rd ${new_len}>}"
-        done
-        
-        echo "$result"
-    }
     
     # Check if we have jq or can parse JSON with awk/sed
     if command -v jq >/dev/null 2>&1; then
@@ -875,14 +768,9 @@ _checkWireguard(){
 }
 check_dashboard_status(){
   # Use netstat to find listening ports (works in Docker containers that don't have ps)
-  # Check for HTTP on port 80
-  if netstat -tulpn 2>/dev/null | grep -q ":80 "; then
+  # Check for WireGate Dashboard on port 6060
+  if netstat -tulpn 2>/dev/null | grep -q ":6060 "; then
       return 0
-  fi
-  
-  # Check for HTTPS on port 443
-  if netstat -tulpn 2>/dev/null | grep -q ":443 "; then
-    return 0
   fi
   
   return 1
@@ -914,7 +802,7 @@ dashboard_start() {
     echo "$wiregate_pid" > "$PID_FILE"
     CHILD_PIDS+=("$wiregate_pid")
     echo "[WIREGATE] Started HTTPS server (PID: $wiregate_pid)"
-    echo "[WIREGATE] Access via: https://your-domain:8443"
+    echo "[WIREGATE] Access via: https://your-domain:6060"
 }
 dashboard_stop () {
     printf "%s\n" "$equals"  
@@ -1563,16 +1451,17 @@ run_pre_start_setup() {
 	cleanup_old_logs
 
 	# Create and set ownership for Tor directories
-	secure_exec mkdir -p /var/lib/tor /var/log/tor /var/lib/tor/vanguards
-	secure_exec chown -R tor:tor /var/lib/tor/
-	secure_exec chown -R tor:tor /var/log/tor/
+	# Use sudo for creating system directories that require elevated privileges
+	sudo mkdir -p /var/lib/tor /var/log/tor /var/lib/tor/vanguards 2>/dev/null || true
+	sudo chown -R tor:tor /var/lib/tor/ 2>/dev/null || true
+	sudo chown -R tor:tor /var/log/tor/ 2>/dev/null || true
 	# Set /var/lib/tor to 750 (readable by tor group members like wiregate, but only tor user can write)
-	secure_exec chmod 750 /var/lib/tor/
+	sudo chmod 750 /var/lib/tor/ 2>/dev/null || true
 	# Ensure vanguards subdirectory is writable by tor user
-	secure_exec chown -R tor:tor /var/lib/tor/vanguards
-	secure_exec chmod 700 /var/lib/tor/vanguards
+	sudo chown -R tor:tor /var/lib/tor/vanguards 2>/dev/null || true
+	sudo chmod 700 /var/lib/tor/vanguards 2>/dev/null || true
 	# Set /var/log/tor to 755 (readable by wiregate user to check for log files, but files owned by tor)
-	secure_exec chmod 755 /var/log/tor/
+	sudo chmod 755 /var/log/tor/ 2>/dev/null || true
 
     start_core
     generate_vanguard_tor_ctrl_pass

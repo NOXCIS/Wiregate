@@ -38,7 +38,6 @@ startThreads, stopThreads = _get_dashboard_functions()
 # Import security components
 from .Security import (
     security_manager,
-    HTTPSRedirectMiddleware,
     BotProtectionMiddleware,
     CSRFProtectionMiddleware,
     SecurityHeadersMiddleware,
@@ -82,6 +81,22 @@ async def lifespan(app: FastAPI):
         from .DataBase.AsyncDataBaseManager import init_async_db
         await init_async_db()
         logger.info("✓ Async database manager initialized")
+        
+        # Initialize deferred async components (ShareLinks, APIKeys)
+        try:
+            from .Share.ShareLink import AllPeerShareLinks
+            await AllPeerShareLinks.ensure_initialized()
+            logger.info("✓ PeerShareLinks initialized")
+        except Exception as e:
+            logger.warning(f"Failed to initialize PeerShareLinks: {e}")
+        
+        try:
+            from .DashboardConfig import DashboardConfig
+            if hasattr(DashboardConfig, 'APIKeyManager') and DashboardConfig.APIKeyManager:
+                await DashboardConfig.APIKeyManager.ensure_initialized()
+                logger.info("✓ APIKeyManager initialized")
+        except Exception as e:
+            logger.warning(f"Failed to initialize APIKeyManager: {e}")
         
         # Database migration check (only in scale mode)
         from .Config import DASHBOARD_TYPE
@@ -150,8 +165,6 @@ SESSION_SECRET_KEY = secrets.token_urlsafe(64)
 
 # Add middleware in reverse order (last added = first executed)
 # See Docs/ARCHITECTURE.md for detailed middleware execution order documentation
-# 0. HTTPS redirect (first - redirects HTTP to HTTPS in production)
-fastapi_app.add_middleware(HTTPSRedirectMiddleware)
 # 1. Bot protection (block AI bots and scrapers)
 fastapi_app.add_middleware(BotProtectionMiddleware)
 # 2. CSRF protection (validates CSRF tokens for state-changing methods)

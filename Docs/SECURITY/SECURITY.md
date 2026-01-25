@@ -1,64 +1,55 @@
 # Security Policy
 
 ## Supported Versions
-Versions currently being supported with security updates.
 
-| Version | Supported          | Security Features |
-| ------- | ------------------ | ----------------- |
-| sol-beta-v2.3.3+ | :white_check_mark: | Full Security Suite |
-| vidar (stable) | :white_check_mark: | Core Security Features |
-| jasper-beta | :white_check_mark: | Core Security Features |
-| acid-rain-beta-v0.4.2 | :white_check_mark: | Basic Security Features |
-| < vidar | :x: | No longer supported |
+| Version | Supported | Security Features |
+| ------- | --------- | ----------------- |
+| blowfish-beta-v3.0.0+ | ✅ | Full Security Suite |
+| sol-beta-v2.3.3+ | ✅ | Full Security Suite |
+| vidar (stable) | ✅ | Core Security Features |
+| < vidar | ❌ | No longer supported |
 
-## Security Features by Version
+## Security Features
 
-### sol-beta-v2.3.3+ (Latest)
-- ✅ Distributed Rate Limiting with Redis
-- ✅ Brute Force Protection with PostgreSQL
-- ✅ Secure Command Execution
-- ✅ Restricted Shell Environment
-- ✅ Input Validation & Sanitization
-- ✅ File Upload Security
-- ✅ Session Management
-- ✅ Security Headers
-- ✅ Path Traversal Protection
-- ✅ Command Injection Prevention
+WireGate implements comprehensive security controls:
 
-### vidar (Stable)
-- ✅ Basic Rate Limiting
-- ✅ Secure Command Execution
-- ✅ Restricted Shell Environment
-- ✅ Input Validation
-- ✅ File Upload Security
-- ✅ Session Management
-- ✅ Security Headers
+- **Distributed Rate Limiting** - Redis-backed with burst protection
+- **Brute Force Protection** - PostgreSQL-based attempt tracking with automatic lockout
+- **CSRF Protection** - Token-based validation on all state-changing operations
+- **Secure Command Execution** - Whitelist-based with argument validation
+- **Input Validation** - SQL injection, path traversal, CRLF, and command injection prevention
+- **Security Headers** - CSP, HSTS, X-Frame-Options, and more
+- **File Upload Security** - Extension filtering, size limits, content validation
+- **Session Management** - Secure cookies, timeouts, activity tracking
+
+For detailed implementation, see [IMPLEMENTATION.md](./IMPLEMENTATION.md).
 
 ## Reporting Security Vulnerabilities
 
 If you discover a security vulnerability in WireGate, please report it responsibly:
 
 1. **DO NOT** create a public GitHub issue
-2. Email security details to: security@wiregate.dev
+2. Email security details to: **support@wiregate.org**
 3. Include:
    - Description of the vulnerability
    - Steps to reproduce
    - Potential impact
    - Suggested fix (if any)
 
-## Security Response Process
+## Response Process
 
-1. **Acknowledgment**: We will acknowledge receipt within 48 hours
-2. **Assessment**: We will assess the vulnerability within 7 days
-3. **Fix Development**: Critical issues fixed within 30 days
-4. **Disclosure**: Coordinated disclosure after fix is available
-5. **Update**: Security advisory published with fix details
+| Stage | Timeline |
+| ----- | -------- |
+| Acknowledgment | Within 48 hours |
+| Assessment | Within 7 days |
+| Fix Development | Critical issues within 30 days |
+| Disclosure | Coordinated after fix is available |
 
-## Security Best Practices
+## Best Practices
 
 ### For Administrators
-- Always use the latest stable version
-- Regularly update dependencies
+- Use the latest stable version
+- Keep dependencies updated
 - Monitor security advisories
 - Use strong authentication
 - Enable logging and monitoring
@@ -69,6 +60,4 @@ If you discover a security vulnerability in WireGate, please report it responsib
 - Validate all inputs
 - Use parameterized queries
 - Implement proper error handling
-- Regular security audits
-- Keep dependencies updated
-
+- Conduct regular security audits

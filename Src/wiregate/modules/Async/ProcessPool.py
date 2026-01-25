@@ -2,15 +2,8 @@
 Process Pool for CPU-intensive operations
 Refactored to use ThreadPoolExecutor for PyInstaller compatibility
 """
-#import os
-#import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
-#from functools import partial
-#import time
-#import json
-#import hashlib
 import re
-#from typing import List, Dict, Any, Optional
 
 # Use ThreadPoolExecutor instead of multiprocessing for PyInstaller compatibility
 class ProcessPoolManager:

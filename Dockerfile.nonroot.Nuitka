@@ -1,3 +1,11 @@
+# WireGate Dockerfile - Nuitka Build (Non-Root)
+# ============================================
+# Build with BuildKit for parallel stage execution:
+#   DOCKER_BUILDKIT=1 docker build -f Dockerfile.nonroot.Nuitka -t wiregate .
+#
+# For maximum parallelism, also set:
+#   DOCKER_BUILDKIT=1 BUILDKIT_STEP_LOG_MAX_SIZE=50000000 docker build ...
+#
 # node: FRONTEND - Vite + Vue3 Builder with pnpm (Enhanced Security)
 ##########################################################
 FROM --platform=${BUILDPLATFORM} node:iron-alpine3.23@sha256:658d0f63e501824d6c23e06d4bb95c71e7d704537c9d9272f488ac03a370d448 AS node
@@ -202,9 +210,9 @@ RUN mkdir -p /build/torflux-build /build/traffic_weir /build/healthcheck && \
     -ldflags="-X main.version=v1.0.0 -s -w" \
     -o /build/healthcheck-bin
 
-# nuitka_builder: Nuitka Python binary builder (replaces pybuilder)
+# nuitka_base: Common Nuitka build environment
 ##########################################################
-FROM base_dependencies AS nuitka_builder
+FROM base_dependencies AS nuitka_base
 WORKDIR /build
 
 # Install Nuitka and additional dependencies
@@ -220,14 +228,19 @@ RUN mkdir -p /build/ccache
 # Set up Nuitka cache directory for incremental builds
 ENV NUITKA_CACHE_DIR=/build/nuitka-cache
 
-# Copy all source files in single operation
+# nuitka_wiregate: Build wiregate binary (parallel stage 1)
+##########################################################
+FROM nuitka_base AS nuitka_wiregate
+WORKDIR /build
+
+# Copy wiregate source files
 COPY ./Src/wiregate /build/wiregate/
 COPY ./Src/wiregate.py ./
-COPY ./Src/vanguards /build/vanguards/
-COPY ./Src/vanguards.py ./
 
 # Build wiregate binary with Nuitka (optimized with caching and parallelism)
-RUN --mount=type=cache,target=/build/nuitka-cache \
+# Using 2x CPU cores for --jobs to maximize parallel C compilation throughput
+RUN --mount=type=cache,target=/build/nuitka-cache/wiregate \
+    --mount=type=cache,target=/build/ccache \
     venv/bin/python -m nuitka \
     --onefile \
     --standalone \
@@ -235,13 +248,25 @@ RUN --mount=type=cache,target=/build/nuitka-cache \
     --assume-yes-for-downloads \
     --output-dir=/build/dist \
     --output-filename=wiregate \
-    --nofollow-import-to=pytest,test,unittest \
+    --nofollow-import-to=pytest,test,unittest,_pytest,doctest,pdb,cProfile,profile,setuptools,pip \
     --python-flag=no_site \
-    --jobs=$(nproc) \
+    --clang \
+    --jobs=$(($(nproc) * 2)) \
     wiregate.py
 
+# nuitka_vanguards: Build vanguards binary (parallel stage 2)
+##########################################################
+FROM nuitka_base AS nuitka_vanguards
+WORKDIR /build
+
+# Copy vanguards source files
+COPY ./Src/vanguards /build/vanguards/
+COPY ./Src/vanguards.py ./
+
 # Build vanguards binary with Nuitka (optimized with caching and parallelism)
-RUN --mount=type=cache,target=/build/nuitka-cache \
+# Using 2x CPU cores for --jobs to maximize parallel C compilation throughput
+RUN --mount=type=cache,target=/build/nuitka-cache/vanguards \
+    --mount=type=cache,target=/build/ccache \
     venv/bin/python -m nuitka \
     --onefile \
     --standalone \
@@ -249,9 +274,10 @@ RUN --mount=type=cache,target=/build/nuitka-cache \
     --assume-yes-for-downloads \
     --output-dir=/build/dist \
     --output-filename=vanguards \
-    --nofollow-import-to=pytest,test,unittest \
+    --nofollow-import-to=pytest,test,unittest,_pytest,doctest,pdb,cProfile,profile,setuptools,pip \
     --python-flag=no_site \
-    --jobs=$(nproc) \
+    --clang \
+    --jobs=$(($(nproc) * 2)) \
     vanguards.py
 
 # runtime-deps: Prepare runtime dependencies
@@ -361,9 +387,9 @@ RUN echo "Verifying GEOIP files in final image:" && \
     fi
 
 # Copy additional runtime libraries for Nuitka binaries
-COPY --from=nuitka_builder /usr/lib/libstdc++.so.6 /usr/lib/
-COPY --from=nuitka_builder /usr/lib/libgcc_s.so.1 /usr/lib/
-COPY --from=nuitka_builder /usr/lib/libgomp.so.1 /usr/lib/
+COPY --from=nuitka_wiregate /usr/lib/libstdc++.so.6 /usr/lib/
+COPY --from=nuitka_wiregate /usr/lib/libgcc_s.so.1 /usr/lib/
+COPY --from=nuitka_wiregate /usr/lib/libgomp.so.1 /usr/lib/
 
 # Remove build-only utilities that aren't needed at runtime
 # These utilities are only used in minimal-base/bedrock build stages, not at runtime
@@ -392,8 +418,9 @@ RUN mv /usr/local/bin/lyrebird /usr/local/bin/obfs4
 
 COPY --from=noxcis/awg-bins:latest /amneziawg-go /awg /awg-quick /usr/bin/
 
-# Copy built binaries and set permissions
-COPY --from=nuitka_builder /build/dist/wiregate /build/dist/vanguards /WireGate/
+# Copy built binaries and set permissions (from parallel Nuitka stages)
+COPY --from=nuitka_wiregate /build/dist/wiregate /WireGate/
+COPY --from=nuitka_vanguards /build/dist/vanguards /WireGate/
 COPY --from=builder /build/torflux /WireGate/torflux
 COPY --from=builder /build/traffic-weir /WireGate/traffic-weir
 COPY --from=builder /build/healthcheck-bin /WireGate/healthcheck

@@ -1749,88 +1749,25 @@ class Configuration:
         }
     
     def _get_cps_stats_via_class(self) -> dict[str, Any]:
-        """Get CPS stats via class lookup - works even if method not bound to instance"""
-        try:
-            # Try to get the safe method directly from class
-            safe_method = getattr(type(self), '_get_cps_adaptation_stats_safe', None)
-            if safe_method:
-                try:
-                    return safe_method(self)
-                except Exception:
-                    pass
-            
-            # Fallback: try initialization method from class
-            init_method = getattr(type(self), '_ensure_cps_adaptation_initialized', None)
-            if init_method:
-                try:
-                    init_method(self)
-                    cps_adaptation = getattr(self, 'cps_adaptation', None)
-                    if cps_adaptation:
-                        stats_method = getattr(cps_adaptation, 'get_adaptation_stats', None)
-                        if callable(stats_method):
-                            return stats_method()
-                except Exception:
-                    pass
-            
-            # Last resort: direct initialization
-            try:
-                if not hasattr(self, 'cps_adaptation') or not getattr(self, 'cps_adaptation', None):
-                    from .AwgCPS.CPSPatternAdaptation import CPSPatternAdaptation
-                    if hasattr(self, 'Name') and hasattr(self, 'db'):
-                        self.cps_adaptation = CPSPatternAdaptation(self.Name, self.db)
-                        if self.cps_adaptation:
-                            stats_method = getattr(self.cps_adaptation, 'get_adaptation_stats', None)
-                            if callable(stats_method):
-                                return stats_method()
-            except Exception:
-                pass
-        except Exception:
-            pass
+        """Get CPS stats via class lookup - sync fallback.
+        
+        Note: CPS adaptation stats now require async context.
+        This sync version returns empty dict. Use async methods like
+        get_cps_adaptation_stats() for actual data in async contexts.
+        """
+        # CPS stats require async context - return empty in sync context
         return {}
     
     def _get_cps_adaptation_stats_for_json_safe(self) -> dict[str, Any]:
-        """Get CPS stats for JSON - completely safe, works with existing instances"""
-        try:
-            # Try to get stats via class method lookup (works even if instance doesn't have it bound)
-            safe_method = getattr(type(self), '_get_cps_adaptation_stats_safe', None)
-            if safe_method:
-                try:
-                    return safe_method(self)
-                except Exception as e:
-                    logger.debug(f"Failed to get CPS stats via safe method: {e}")
-                    pass
-            
-            # Try initialization via class method
-            init_method = getattr(type(self), '_ensure_cps_adaptation_initialized', None)
-            if init_method:
-                try:
-                    init_method(self)
-                    cps_adaptation = getattr(self, 'cps_adaptation', None)
-                    if cps_adaptation:
-                        stats_method = getattr(cps_adaptation, 'get_adaptation_stats', None)
-                        if callable(stats_method):
-                            return stats_method()
-                except Exception as e:
-                    logger.debug(f"Failed to initialize CPS adaptation via class method: {e}")
-                    pass
-            
-            # Direct initialization as last resort
-            try:
-                if not hasattr(self, 'cps_adaptation') or not getattr(self, 'cps_adaptation', None):
-                    from .AwgCPS.CPSPatternAdaptation import CPSPatternAdaptation
-                    if hasattr(self, 'Name') and hasattr(self, 'db'):
-                        self.cps_adaptation = CPSPatternAdaptation(self.Name, self.db)
-                        if self.cps_adaptation:
-                            stats_method = getattr(self.cps_adaptation, 'get_adaptation_stats', None)
-                            if callable(stats_method):
-                                return stats_method()
-            except Exception as e:
-                logger.debug(f"Failed to initialize CPS adaptation directly: {e}")
-                pass
-            
-            return {}
-        except Exception:
-            return {}
+        """Get CPS stats for JSON - sync fallback that returns empty dict.
+        
+        Note: The actual CPS stats are now fetched via async methods.
+        This sync version is kept for backwards compatibility but returns
+        empty dict since get_adaptation_stats() is now async.
+        Use get_cps_adaptation_stats() in async context for actual data.
+        """
+        # CPS stats require async context - return empty in sync context
+        return {}
 
     def backupConfigurationFile(self):
         """Enhanced backup method that includes all iptables scripts with organized directory structure"""
@@ -3243,7 +3180,7 @@ async def cleanup_orphaned_configurations(existing_config_files: set):
         redis_manager = await get_redis_manager()
         
         # Get all configuration names from Redis database
-        all_config_keys = redis_manager.get_all_keys()
+        all_config_keys = await redis_manager.get_all_keys()
         
         # Extract configuration names from Redis keys
         db_config_names = set()
@@ -3556,7 +3493,7 @@ class WireGuardTrafficMonitor:
         self.last_measurement[interface_name] = current_data
         return {"sent": 0, "recv": 0, "sample_period": 0}
     
-    def _record_cps_connection_attempt(self, success: bool, latency_ms: float = 0.0, throughput_mbps: float = 0.0):
+    async def _record_cps_connection_attempt(self, success: bool, latency_ms: float = 0.0, throughput_mbps: float = 0.0):
         """Record a connection attempt for CPS pattern adaptation"""
         if self.get_iface_proto() != "awg":
             return
@@ -3566,7 +3503,7 @@ class WireGuardTrafficMonitor:
             return
         
         try:
-            self.cps_adaptation.metrics.record_connection_attempt(
+            await self.cps_adaptation.metrics.record_connection_attempt(
                 self.I1 or '', self.I2 or '', self.I3 or '', self.I4 or '', self.I5 or '',
                 success, latency_ms, throughput_mbps
             )
@@ -3623,50 +3560,36 @@ class WireGuardTrafficMonitor:
                 logger.warning(f"Failed to initialize CPS adaptation for {self.Name}: {e}")
                 self.cps_adaptation = None
     
-    def _get_cps_adaptation_stats_safe(self) -> dict[str, Any]:
+    async def _get_cps_adaptation_stats_safe(self) -> dict[str, Any]:
         """Safely get CPS pattern adaptation statistics (handles missing attributes)"""
         try:
             self._ensure_cps_adaptation_initialized()
             if not self.cps_adaptation:
                 return {}
-            return self.cps_adaptation.get_adaptation_stats()
+            return await self.cps_adaptation.get_adaptation_stats()
         except Exception as e:
             logger.debug(f"Failed to get CPS adaptation stats for {self.Name}: {e}")
             return {}
     
-    def _get_cps_adaptation_stats_for_json(self) -> dict[str, Any]:
+    async def _get_cps_adaptation_stats_for_json(self) -> dict[str, Any]:
         """Safe wrapper for toJson - handles missing methods and initialization"""
         try:
-            # Try to get the safe method using getattr
-            safe_method = getattr(self, '_get_cps_adaptation_stats_safe', None)
-            if safe_method and callable(safe_method):
-                return safe_method()
-            
-            # Fallback: try direct initialization if methods don't exist
-            init_method = getattr(self, '_ensure_cps_adaptation_initialized', None)
-            if init_method and callable(init_method):
-                try:
-                    init_method()
-                    if hasattr(self, 'cps_adaptation') and self.cps_adaptation:
-                        stats_method = getattr(self.cps_adaptation, 'get_adaptation_stats', None)
-                    if stats_method and callable(stats_method):
-                        return stats_method()
-                except Exception as e:
-                    logger.debug(f"Failed to get CPS adaptation stats: {e}")
-                    pass
+            self._ensure_cps_adaptation_initialized()
+            if hasattr(self, 'cps_adaptation') and self.cps_adaptation:
+                return await self.cps_adaptation.get_adaptation_stats()
             return {}
         except Exception as e:
             logger.debug(f"Failed to get CPS adaptation stats for JSON: {e}")
             return {}
     
-    def get_cps_adaptation_stats(self) -> dict[str, Any]:
+    async def get_cps_adaptation_stats(self) -> dict[str, Any]:
         """Get CPS pattern adaptation statistics"""
         self._ensure_cps_adaptation_initialized()
         if not self.cps_adaptation:
             return {}
-        return self.cps_adaptation.get_adaptation_stats()
+        return await self.cps_adaptation.get_adaptation_stats()
     
-    def periodic_cps_adaptation(self) -> Optional[dict[str, str]]:
+    async def periodic_cps_adaptation(self) -> Optional[dict[str, str]]:
         """Perform periodic CPS pattern adaptation (call daily/weekly)"""
         if self.get_iface_proto() != "awg":
             return None
@@ -3676,7 +3599,7 @@ class WireGuardTrafficMonitor:
             return None
         
         try:
-            adapted_patterns = self.cps_adaptation.periodic_adaptation_check()
+            adapted_patterns = await self.cps_adaptation.periodic_adaptation_check()
             if adapted_patterns:
                 self._apply_cps_patterns(adapted_patterns)
                 return adapted_patterns

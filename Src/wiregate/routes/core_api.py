@@ -1299,21 +1299,21 @@ async def update_dashboard_configuration_item(
 async def get_dashboard_api_keys(
     user: Dict[str, Any] = Depends(require_authentication)
 ):
-    """Get dashboard API keys (all keys are masked for security)"""
+    """Get dashboard API keys (only key prefixes shown - full keys are hashed).
+    
+    Keys are stored as bcrypt hashes for security. Only the key prefix (first 8 chars)
+    is available for display. Full keys are shown only once at creation time.
+    """
     logger.debug(f"[getDashboardAPIKeys] Request received from user: {user.get('username', 'unknown')}")
     if DashboardConfig.GetConfig('Server', 'dashboard_api_key')[1]:
         # Refresh API keys from database to ensure we have the latest
         DashboardConfig.DashboardAPIKeys = await DashboardConfig._api_key_manager._get_api_keys()
         logger.debug(f"[getDashboardAPIKeys] Found {len(DashboardConfig.DashboardAPIKeys)} API keys")
         
-        # Mask all keys for security - keys should only be shown once during creation
-        keys_data = []
-        for key in DashboardConfig.DashboardAPIKeys:
-            key_json = key.toJson()
-            key_json['Key'] = _mask_api_key(key.Key)
-            keys_data.append(key_json)
+        # Return key data (toJson already returns KeyId as 'Key' for frontend compatibility)
+        keys_data = [key.toJson() for key in DashboardConfig.DashboardAPIKeys]
         
-        logger.debug(f"[getDashboardAPIKeys] Returning {len(keys_data)} masked keys")
+        logger.debug(f"[getDashboardAPIKeys] Returning {len(keys_data)} keys (showing prefixes only)")
         return StandardResponse(
             status=True,
             data=keys_data
@@ -1325,19 +1325,16 @@ async def get_dashboard_api_keys(
     )
 
 
-def _mask_api_key(key: str) -> str:
-    """Mask an API key, showing only first 8 and last 4 characters"""
-    if not key or len(key) < 12:
-        return "•" * 8  # If key is too short, just show dots
-    return f"{key[:8]}...{key[-4:]}"
-
-
 @router.post('/newDashboardAPIKey', response_model=StandardResponse)
 async def new_dashboard_api_key(
     key_data: Dict[str, Any],
     user: Dict[str, Any] = Depends(require_authentication)
 ):
-    """Create a new dashboard API key"""
+    """Create a new dashboard API key.
+    
+    The full key is returned only once in the response message.
+    It is stored as a bcrypt hash and cannot be retrieved again.
+    """
     logger.debug(f"[newDashboardAPIKey] Request received from user: {user.get('username', 'unknown')}")
     logger.debug(f"[newDashboardAPIKey] Request data: {key_data}")
     
@@ -1351,26 +1348,25 @@ async def new_dashboard_api_key(
                 expiredAt = datetime.strptime(key_data['ExpiredAt'], '%Y-%m-%d %H:%M:%S').strftime('%Y-%m-%d %H:%M:%S')
                 logger.debug(f"[newDashboardAPIKey] Creating API key with expiration: {expiredAt}")
             
-            logger.debug("[newDashboardAPIKey] Calling createAPIKeys...")
+            logger.debug("[newDashboardAPIKey] Calling create_api_key...")
             new_key_value = await DashboardConfig._api_key_manager.create_api_key(expiredAt)
-            logger.debug(f"[newDashboardAPIKey] API key created: {new_key_value[:20]}...")
+            new_key_prefix = new_key_value[:8]  # First 8 chars used as KeyId
+            logger.debug(f"[newDashboardAPIKey] API key created with prefix: {new_key_prefix}")
             
             # Refresh to ensure we have the latest
             DashboardConfig.DashboardAPIKeys = await DashboardConfig._api_key_manager._get_api_keys()
             
-            # Return the newly created key with full value, and mask all other keys
+            # Return all keys - mark the new one specially
             keys_data = []
             for key in DashboardConfig.DashboardAPIKeys:
                 key_json = key.toJson()
-                # Only show the full key if it's the one we just created
-                if key.Key == new_key_value:
-                    key_json['_isNew'] = True  # Flag to indicate this is the newly created key
-                else:
-                    # Mask all other keys
-                    key_json['Key'] = _mask_api_key(key.Key)
+                # Mark the newly created key so frontend knows to show full value from message
+                if key.KeyId == new_key_prefix:
+                    key_json['_isNew'] = True
+                    key_json['Key'] = new_key_value  # Show full key for the new one
                 keys_data.append(key_json)
             
-            logger.debug(f"[newDashboardAPIKey] Returning {len(keys_data)} keys (1 new, {len(keys_data)-1} masked)")
+            logger.debug(f"[newDashboardAPIKey] Returning {len(keys_data)} keys (1 new with full value)")
             
             return StandardResponse(
                 status=True,
@@ -1393,49 +1389,51 @@ async def delete_dashboard_api_key(
     key_data: Dict[str, Any],
     user: Dict[str, Any] = Depends(require_authentication)
 ):
-    """Delete a dashboard API key"""
+    """Delete a dashboard API key by its KeyId (prefix).
+    
+    The frontend sends the key prefix (KeyId) which is used to identify the key to delete.
+    """
     logger.debug(f"[deleteDashboardAPIKey] Request received from user: {user.get('username', 'unknown')}")
     logger.debug(f"[deleteDashboardAPIKey] Request data: {key_data}")
     
     if DashboardConfig.GetConfig('Server', 'dashboard_api_key')[1]:
         try:
-            key = key_data.get('Key')
-            logger.debug(f"[deleteDashboardAPIKey] Attempting to delete key: {key}")
+            key_id = key_data.get('Key')  # Frontend sends the key prefix as 'Key'
+            logger.debug(f"[deleteDashboardAPIKey] Attempting to delete key with KeyId: {key_id}")
             
-            if not key:
+            if not key_id:
                 logger.warning("[deleteDashboardAPIKey] No key provided in request")
                 return StandardResponse(
                     status=False,
-                    message="API key is required"
+                    message="API key identifier is required"
                 )
             
             # Refresh API keys from database before checking
             DashboardConfig.DashboardAPIKeys = await DashboardConfig._api_key_manager._get_api_keys()
             logger.debug(f"[deleteDashboardAPIKey] Current API keys count: {len(DashboardConfig.DashboardAPIKeys)}")
             
-            # Check if key exists (compare with masked versions too, in case frontend sends masked key)
+            # Find the key by KeyId (prefix)
+            # The key_id could be the full prefix or the first 8 chars of a longer value
+            key_prefix = key_id[:8] if len(key_id) >= 8 else key_id
             key_found = False
-            actual_key = None
+            matched_key_id = None
+            
             for k in DashboardConfig.DashboardAPIKeys:
-                # Check if the provided key matches (could be full or masked)
-                if k.Key == key or k.Key.startswith(key[:8]) or _mask_api_key(k.Key) == key:
+                if k.KeyId == key_prefix or k.KeyId.startswith(key_prefix):
                     key_found = True
-                    actual_key = k.Key
+                    matched_key_id = k.KeyId
                     break
             
             if key_found:
-                logger.debug(f"[deleteDashboardAPIKey] Key found, deleting...")
-                await DashboardConfig.deleteAPIKey(actual_key)
+                logger.debug(f"[deleteDashboardAPIKey] Key found with KeyId: {matched_key_id}, deleting...")
+                await DashboardConfig.deleteAPIKey(matched_key_id)
                 logger.debug(f"[deleteDashboardAPIKey] Key deleted. Refreshing list...")
                 
                 # Refresh to ensure we have the latest
                 DashboardConfig.DashboardAPIKeys = await DashboardConfig._api_key_manager._get_api_keys()
-                # Mask all keys in response
-                keys_data = []
-                for api_key in DashboardConfig.DashboardAPIKeys:
-                    key_json = api_key.toJson()
-                    key_json['Key'] = _mask_api_key(api_key.Key)
-                    keys_data.append(key_json)
+                
+                # Return remaining keys
+                keys_data = [api_key.toJson() for api_key in DashboardConfig.DashboardAPIKeys]
                 logger.debug(f"[deleteDashboardAPIKey] Successfully deleted. Remaining keys: {len(keys_data)}")
                 
                 return StandardResponse(
@@ -1443,7 +1441,7 @@ async def delete_dashboard_api_key(
                     data=keys_data
                 )
             else:
-                logger.warning(f"[deleteDashboardAPIKey] Key not found in current API keys list")
+                logger.warning(f"[deleteDashboardAPIKey] Key not found with KeyId: {key_prefix}")
                 return StandardResponse(
                     status=False,
                     message="API key not found"

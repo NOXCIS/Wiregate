@@ -4,12 +4,10 @@ metadata:
   name: wiregate-env
   namespace: wiregate
 data:
-  # Uvicorn Server Settings
   UVICORN_WORKERS: "1"
   UVICORN_LOG_LEVEL: "INFO"
-  # Dashboard Settings
   DASHBOARD_MODE: "production"
-  DASHBOARD_TYPE: "scale"
+  DASHBOARD_TYPE: "simple"
   ALLOWED_ORIGINS: "*"
   MAX_REQUEST_SIZE: "16777216"
   RATE_LIMIT_REQUESTS: "100"
@@ -30,15 +28,15 @@ data:
   WGD_TOR_EXIT_NODES: "{ch}"
   WGD_TOR_DNS_EXIT_NODES: "{us}"
   WGD_TOR_BRIDGES: "false"
-  WGD_TOR_PLUGIN: "snowflake"
+  WGD_TOR_PLUGIN: "webtunnel"
   WGD_TOR_DNSCRYPT: "false"
   WGDCONF_PATH: "/etc/wireguard"
   AMNEZIA_WG: "true"
   TZ: "America/New_York"
   WGD_WELCOME_SESSION: "false"
   WGD_AUTH_REQ: "true"
-  WGD_REMOTE_ENDPOINT: "192.168.0.4"
-  WGD_REMOTE_ENDPOINT_PORT: "443"
+  WGD_REMOTE_ENDPOINT: "192.168.0.108"
+  WGD_REMOTE_ENDPOINT_PORT: "6060"
   WGD_PEER_ENDPOINT_ALLOWED_IP: "0.0.0.0/0, ::/0"
   WGD_KEEP_ALIVE: "21"
   WGD_MTU: "1420"

@@ -22,20 +22,6 @@ from ..Logger import log_with_context
 logger = logging.getLogger(__name__)
 
 
-class HTTPSRedirectMiddleware(BaseHTTPMiddleware):
-    """Redirect HTTP to HTTPS in production mode"""
-    
-    async def dispatch(self, request: Request, call_next: Callable) -> Response:
-        # Only redirect in production mode
-        if DASHBOARD_MODE == 'production' and request.url.scheme == "http":
-            from starlette.responses import RedirectResponse
-            # Build HTTPS URL
-            https_url = str(request.url).replace("http://", "https://", 1)
-            return RedirectResponse(url=https_url, status_code=301)
-        
-        return await call_next(request)
-
-
 class CSRFProtectionMiddleware(BaseHTTPMiddleware):
     """CSRF protection middleware - automatically validates CSRF tokens for state-changing methods"""
     

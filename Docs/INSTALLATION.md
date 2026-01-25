@@ -1,0 +1,693 @@
+# WireGate Installation Guide
+
+This guide covers all installation methods for WireGate.
+
+## Table of Contents
+
+- [Prerequisites](#prerequisites)
+- [Docker Compose - Standalone](#docker-compose---standalone)
+- [Docker Compose - Full Stack](#docker-compose---full-stack)
+- [Docker Compose - Scale Mode](#docker-compose---scale-mode)
+- [Kubernetes](#kubernetes)
+- [Bare Metal](#bare-metal)
+- [Non-Root Container](#non-root-container)
+- [Post-Installation](#post-installation)
+
+---
+
+## Prerequisites
+
+### System Requirements
+
+- **OS**: Linux (Ubuntu 20.04+, Debian 11+, Alpine 3.18+, or similar)
+- **Architecture**: x86-64 or arm64
+- **Memory**: Minimum 512MB RAM (1GB+ recommended)
+- **Storage**: Minimum 1GB free space
+
+### Software Requirements
+
+- Docker Engine 20.10+
+- Docker Compose v2.0+
+- Kernel with WireGuard support (5.6+ recommended, or wireguard-dkms)
+
+### Network Requirements
+
+- UDP ports for WireGuard interfaces (default: 4430-4433)
+- TCP port for dashboard (default: 443 or 8443)
+- `NET_ADMIN` and `SYS_MODULE` capabilities
+- Access to `/dev/net/tun` device
+
+---
+
+## Docker Compose - Standalone
+
+The simplest deployment using SQLite database.
+
+### 1. Create project directory
+
+```bash
+mkdir wiregate && cd wiregate
+```
+
+### 2. Create docker-compose.yml
+
+```yaml
+networks:
+  private_network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.2.0.0/24
+
+services:
+  wiregate:
+    image: noxcis/wiregate:latest
+    container_name: wiregate
+    hostname: wiregate
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    restart: unless-stopped
+    volumes:
+      - /lib/modules:/lib/modules:ro
+      - wiregate_conf:/etc/wireguard
+      - wiregate_db:/WireGate/db
+      - wiregate_rules:/WireGate/iptable-rules
+      - ./configs/logs:/WireGate/log
+      - ./configs/master-key:/WireGate/master-key
+    environment:
+      - TZ=UTC
+      - DASHBOARD_TYPE=simple
+      - DASHBOARD_MODE=production
+      - AMNEZIA_WG=true
+      - WGD_AUTH_REQ=true
+      - WGD_USER=admin
+      - WGD_PASS=admin
+      - WGD_REMOTE_ENDPOINT=your-server-ip
+      - WGD_REMOTE_ENDPOINT_PORT=443
+      - WGD_PEER_ENDPOINT_ALLOWED_IP=0.0.0.0/0, ::/0
+      - WGD_DNS=1.1.1.1
+      - WGD_IPTABLES_DNS=1.1.1.1
+      - WGD_KEEP_ALIVE=21
+      - WGD_MTU=1420
+      - WGD_PORT_RANGE_STARTPORT=4430
+    ports:
+      - "4430-4433:4430-4433/udp"
+      - "8443:443/tcp"
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv4.conf.all.src_valid_mark=1
+      - net.ipv6.conf.all.forwarding=1
+      - net.ipv6.conf.default.forwarding=1
+    healthcheck:
+      test: ["CMD", "/WireGate/healthcheck", "--dashboard"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    networks:
+      private_network:
+        ipv4_address: 10.2.0.3
+
+volumes:
+  wiregate_conf:
+  wiregate_db:
+  wiregate_rules:
+```
+
+### 3. Start the container
+
+```bash
+docker compose up -d
+```
+
+### 4. View logs for initial credentials
+
+```bash
+docker compose logs wiregate
+```
+
+---
+
+## Docker Compose - Full Stack
+
+Full deployment with DNS filtering (AdGuard/Pi-hole), DNSCrypt, and Unbound.
+
+### 1. Create project directory
+
+```bash
+mkdir wiregate && cd wiregate
+mkdir -p configs/adguard configs/dnscrypt configs/tor configs/logs configs/master-key configs/ssl
+```
+
+### 2. Create docker-compose.yml
+
+```yaml
+networks:
+  private_network:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_icc: "true"
+    attachable: true
+    internal: false
+    ipam:
+      config:
+        - subnet: 10.2.0.0/24
+
+services:
+  dnscrypt:
+    depends_on: [wiregate]
+    image: klutchell/dnscrypt-proxy
+    container_name: dnscrypt
+    restart: unless-stopped
+    hostname: dnscrypt
+    volumes:
+      - ./configs/dnscrypt:/config
+    networks:
+      private_network:
+        ipv4_address: 10.2.0.42
+
+  unbound:
+    depends_on: [dnscrypt]
+    image: noxcis/unbound:latest
+    container_name: unbound
+    restart: unless-stopped
+    hostname: unbound
+    cap_add:
+      - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "drill", "@127.0.0.1", "dnssec.works"]
+      interval: 30s
+      timeout: 30s
+      retries: 3
+      start_period: 30s
+    networks:
+      private_network:
+        ipv4_address: 10.2.0.200
+
+  adguard:
+    depends_on: [unbound]
+    container_name: adguard
+    image: adguard/adguardhome
+    restart: unless-stopped
+    hostname: adguard
+    volumes:
+      - ./configs/adguard/Data:/opt/adguardhome/work
+      - ./configs/adguard:/opt/adguardhome/conf
+    networks:
+      private_network:
+        ipv4_address: 10.2.0.100
+
+  wiregate:
+    image: noxcis/wiregate:latest
+    container_name: wiregate
+    hostname: wiregate
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    restart: unless-stopped
+    volumes:
+      - /lib/modules:/lib/modules:ro
+      - wiregate_conf:/etc/wireguard
+      - wiregate_db:/WireGate/db
+      - wiregate_rules:/WireGate/iptable-rules
+      - ./configs/ssl:/WireGate/SSL_CERT
+      - ./configs/dnscrypt:/WireGate/dnscrypt
+      - ./configs/tor:/etc/tor
+      - ./configs/logs:/WireGate/log
+      - ./configs/master-key:/WireGate/master-key
+    environment:
+      - TZ=UTC
+      - DASHBOARD_TYPE=simple
+      - DASHBOARD_MODE=production
+      - AMNEZIA_WG=true
+      - WGD_AUTH_REQ=true
+      - WGD_USER=admin
+      - WGD_PASS=admin
+      - WGD_REMOTE_ENDPOINT=your-server-ip
+      - WGD_REMOTE_ENDPOINT_PORT=443
+      - WGD_PEER_ENDPOINT_ALLOWED_IP=0.0.0.0/0, ::/0
+      - WGD_DNS=10.2.0.100
+      - WGD_IPTABLES_DNS=10.2.0.100
+      - WGD_KEEP_ALIVE=21
+      - WGD_MTU=1420
+      - WGD_PORT_RANGE_STARTPORT=4430
+      # Tor Settings (optional)
+      - WGD_TOR_PROXY=false
+      - WGD_TOR_PLUGIN=snowflake
+      - WGD_TOR_BRIDGES=false
+    ports:
+      - "4430-4433:4430-4433/udp"
+      - "8443:443/tcp"
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv4.conf.all.src_valid_mark=1
+      - net.ipv6.conf.all.forwarding=1
+      - net.ipv6.conf.default.forwarding=1
+    networks:
+      private_network:
+        ipv4_address: 10.2.0.3
+
+volumes:
+  wiregate_conf:
+  wiregate_db:
+  wiregate_rules:
+```
+
+### 3. Create DNSCrypt configuration
+
+Create `configs/dnscrypt/dnscrypt-proxy.toml`:
+
+```toml
+listen_addresses = ['0.0.0.0:53']
+max_clients = 250
+ipv4_servers = true
+ipv6_servers = false
+dnscrypt_servers = true
+doh_servers = true
+require_dnssec = true
+require_nolog = true
+require_nofilter = true
+force_tcp = false
+timeout = 5000
+keepalive = 30
+server_names = ['cloudflare', 'cloudflare-ipv6', 'google', 'google-ipv6']
+
+[sources]
+  [sources.'public-resolvers']
+  urls = ['https://raw.githubusercontent.com/DNSCrypt/dnscrypt-resolvers/master/v3/public-resolvers.md']
+  cache_file = 'public-resolvers.md'
+  minisign_key = 'RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3'
+```
+
+### 4. Start the stack
+
+```bash
+docker compose up -d
+```
+
+---
+
+## Docker Compose - Scale Mode
+
+For production deployments with PostgreSQL and Redis.
+
+### 1. Create project directory
+
+```bash
+mkdir wiregate && cd wiregate
+mkdir -p configs/{adguard,dnscrypt,tor,logs,master-key,ssl,postgres,redis}
+```
+
+### 2. Create .env file
+
+```bash
+# Server Settings
+UVICORN_WORKERS=1
+UVICORN_LOG_LEVEL=INFO
+
+# Dashboard Settings
+DASHBOARD_MODE=production
+DASHBOARD_TYPE=scale
+ALLOWED_ORIGINS=*
+RATE_LIMIT_REQUESTS=100
+RATE_LIMIT_WINDOW=60
+BRUTE_FORCE_MAX_ATTEMPTS=5
+BRUTE_FORCE_LOCKOUT_TIME=900
+SESSION_TIMEOUT=3600
+SECURE_SESSION=true
+
+# Redis Settings
+REDIS_HOST=redis
+REDIS_PORT=6379
+REDIS_DB=0
+REDIS_PASSWORD=your_redis_password_here
+
+# PostgreSQL Settings
+POSTGRES_HOST=postgres
+POSTGRES_PORT=5432
+POSTGRES_DB=wiregate
+POSTGRES_USER=wiregate_user
+POSTGRES_PASSWORD=your_postgres_password_here
+POSTGRES_SSL_MODE=disable
+
+# WireGate Settings
+WGDCONF_PATH=/etc/wireguard
+AMNEZIA_WG=true
+TZ=UTC
+WGD_AUTH_REQ=true
+WGD_USER=admin
+WGD_PASS=your_admin_password_here
+WGD_REMOTE_ENDPOINT=your-server-ip
+WGD_REMOTE_ENDPOINT_PORT=443
+WGD_PEER_ENDPOINT_ALLOWED_IP=0.0.0.0/0, ::/0
+WGD_KEEP_ALIVE=21
+WGD_MTU=1420
+WGD_PORT_RANGE_STARTPORT=4430
+WGD_DNS=1.1.1.1
+WGD_IPTABLES_DNS=1.1.1.1
+```
+
+### 3. Create PostgreSQL init script
+
+Create `configs/postgres/init.sql`:
+
+```sql
+-- Create extensions if needed
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+
+-- Grant privileges
+GRANT ALL PRIVILEGES ON DATABASE wiregate TO wiregate_user;
+```
+
+### 4. Create Redis configuration
+
+Create `configs/redis/redis.conf`:
+
+```conf
+bind 0.0.0.0
+port 6379
+requirepass your_redis_password_here
+maxmemory 256mb
+maxmemory-policy allkeys-lru
+appendonly yes
+appendfsync everysec
+```
+
+### 5. Create docker-compose.yml
+
+```yaml
+networks:
+  private_network:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.enable_icc: "true"
+    attachable: true
+    internal: false
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: 10.2.0.0/24
+        - subnet: 2001:db8:abc::/64
+          gateway: 2001:db8:abc::1
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: wiregate-redis
+    hostname: redis
+    restart: unless-stopped
+    command: redis-server /usr/local/etc/redis/redis.conf
+    env_file:
+      - ./.env
+    volumes:
+      - redis_data:/data
+      - ./configs/redis/redis.conf:/usr/local/etc/redis/redis.conf:ro
+    networks:
+      private_network:
+        ipv4_address: 10.2.0.4
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "your_redis_password_here", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  postgres:
+    image: postgres:15-alpine
+    container_name: wiregate-postgres
+    hostname: postgres
+    restart: unless-stopped
+    env_file:
+      - ./.env
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./configs/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    networks:
+      private_network:
+        ipv4_address: 10.2.0.5
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U wiregate_user -d wiregate"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  wiregate:
+    image: noxcis/wiregate:latest
+    container_name: wiregate
+    hostname: wiregate
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - /lib/modules:/lib/modules:ro
+      - wiregate_conf:/etc/wireguard
+      - wiregate_db:/WireGate/db
+      - wiregate_rules:/WireGate/iptable-rules
+      - ./configs/ssl:/WireGate/SSL_CERT
+      - ./configs/dnscrypt:/WireGate/dnscrypt
+      - ./configs/tor:/etc/tor
+      - ./configs/logs:/WireGate/log
+      - ./configs/master-key:/WireGate/master-key
+    env_file:
+      - ./.env
+    ports:
+      - "4430-4433:4430-4433/udp"
+      - "8443:443/tcp"
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv4.conf.all.src_valid_mark=1
+      - net.ipv6.conf.all.forwarding=1
+      - net.ipv6.conf.default.forwarding=1
+    healthcheck:
+      test: ["CMD", "/WireGate/healthcheck", "--dashboard"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    networks:
+      private_network:
+        ipv4_address: 10.2.0.3
+
+volumes:
+  wiregate_conf:
+  wiregate_db:
+  wiregate_rules:
+  redis_data:
+  postgres_data:
+```
+
+### 6. Start the stack
+
+```bash
+docker compose up -d
+```
+
+---
+
+## Kubernetes
+
+WireGate can be deployed on Kubernetes for scalable, production-ready VPN solutions.
+
+### Quick Start
+
+```bash
+cd k8s
+./deploy-all.sh
+```
+
+### Access Dashboard (Docker Desktop)
+
+```bash
+kubectl port-forward -n wiregate service/wiregate 8000:80
+# Open http://localhost:8000
+```
+
+### Documentation
+
+See the [Kubernetes README](../k8s/README.md) for complete deployment instructions including:
+
+- Single instance deployment
+- Clustered deployment with PostgreSQL and Redis
+- Network policies
+- Persistent volumes
+- SSL certificate management
+
+---
+
+## Bare Metal
+
+For bare metal installation without Docker.
+
+### Prerequisites
+
+Install required packages for your distribution:
+
+**Ubuntu/Debian:**
+```bash
+sudo apt update
+sudo apt install -y wireguard-tools iptables ip6tables iproute2 tzdata sudo
+```
+
+**Alpine:**
+```bash
+sudo apk add wireguard-tools iptables ip6tables iproute2 tzdata sudo
+```
+
+**Fedora:**
+```bash
+sudo dnf install -y wireguard-tools iptables ip6tables iproute tzdata sudo
+```
+
+### Optional: AmneziaWG Kernel Module
+
+For AmneziaWG support, install the kernel module from [amnezia-vpn/amneziawg-linux-kernel-module](https://github.com/amnezia-vpn/amneziawg-linux-kernel-module).
+
+### Installation
+
+1. Clone the repository:
+```bash
+git clone https://github.com/NOXCIS/Wiregate.git
+cd Wiregate/Src
+```
+
+2. Install Python dependencies:
+```bash
+python3 -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+```
+
+3. Build the frontend:
+```bash
+cd static
+npm install
+npm run build
+cd ..
+```
+
+4. Run WireGate:
+```bash
+sudo ./wiregate.sh start
+```
+
+---
+
+## Non-Root Container
+
+WireGate supports running as a non-root user for enhanced security.
+
+### Building Non-Root Image
+
+```bash
+docker build -f Dockerfile.nonroot -t wiregate:nonroot .
+```
+
+### Running Non-Root Container
+
+The container still requires certain capabilities:
+
+```yaml
+services:
+  wiregate:
+    image: wiregate:nonroot
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    # ... rest of configuration
+```
+
+### Security Benefits
+
+- Reduced attack surface
+- Principle of least privilege
+- Compliance with security requirements prohibiting root containers
+
+See [nonroot.README.md](../nonroot.README.md) for detailed non-root documentation.
+
+---
+
+## Post-Installation
+
+### 1. Access the Dashboard
+
+After starting WireGate:
+
+- **Direct access**: `https://your-server-ip:8443`
+- **Via VPN (Admin zone)**: `https://wire.gate/`
+
+### 2. Initial Configuration
+
+1. Log in with your configured credentials (default: admin/admin)
+2. Create your first WireGuard configuration
+3. Add peers to the appropriate zones
+4. Download the master configuration for admin access
+
+### 3. Verify Health
+
+Check container health:
+
+```bash
+docker compose ps
+docker compose logs wiregate
+```
+
+Check health endpoint:
+
+```bash
+curl -k https://localhost:8443/api/health
+```
+
+### 4. Backup Configuration
+
+WireGate automatically stores configurations in Docker volumes. For manual backup:
+
+```bash
+docker compose exec wiregate tar -czf /tmp/backup.tar.gz /etc/wireguard /WireGate/db
+docker compose cp wiregate:/tmp/backup.tar.gz ./backup.tar.gz
+```
+
+---
+
+## Troubleshooting
+
+### Container Won't Start
+
+1. Check logs: `docker compose logs wiregate`
+2. Verify capabilities: Container needs `NET_ADMIN` and `SYS_MODULE`
+3. Check TUN device: Ensure `/dev/net/tun` exists and is accessible
+
+### WireGuard Interface Creation Fails
+
+1. Load WireGuard module: `sudo modprobe wireguard`
+2. Check kernel support: `lsmod | grep wireguard`
+3. Verify TUN device permissions
+
+### Database Connection Issues (Scale Mode)
+
+1. Check PostgreSQL is healthy: `docker compose ps postgres`
+2. Check Redis is healthy: `docker compose ps redis`
+3. Verify credentials in `.env` file
+
+### DNS Not Working
+
+1. Verify DNS container is running
+2. Check DNS IP in `WGD_DNS` environment variable
+3. Test DNS from container: `docker compose exec wiregate nslookup google.com 10.2.0.100`
+
+For more troubleshooting tips, see [TROUBLESHOOTING.md](TROUBLESHOOTING.md) if available, or open an issue on GitHub.

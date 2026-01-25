@@ -3,15 +3,12 @@ Security module for Wiregate
 Implements rate limiting, brute force protection, input validation, and security utilities
 """
 import time
-#import hashlib
-#import hmac
 import secrets
 import re
 import os
 import logging
+import bcrypt
 from typing import Dict, List, Tuple
-#from functools import wraps
-#from datetime import datetime, timedelta
 
 # Set up logger
 logger = logging.getLogger(__name__)
@@ -24,7 +21,6 @@ from ..Config import (
     RATE_LIMIT_REQUESTS, RATE_LIMIT_WINDOW, BRUTE_FORCE_MAX_ATTEMPTS,
     BRUTE_FORCE_LOCKOUT_TIME
 )
-#from ..DataBase.DataBaseManager import get_redis_manager
 from .RateLimitMetrics import rate_limit_metrics
 
 class SecurityManager:
@@ -80,26 +76,27 @@ class SecurityManager:
         # Initialize metrics
         rate_limit_metrics.redis_client = self.redis_client
         
-        # Initialize PostgreSQL database manager for brute force protection
+        # Initialize database manager for brute force protection
+        # Note: Actual table creation is deferred to async init_db_async()
+        self.db_manager = None
+        self._db_initialized = False
+        
+        # Try to get the db_manager synchronously for backwards compatibility
         try:
             import asyncio
             from wiregate.modules.DataBase import get_redis_manager
-            self.db_manager = asyncio.run(get_redis_manager())
-            # Create brute force table if it doesn't exist using existing create_table method
-            brute_force_schema = {
-                'id': 'SERIAL PRIMARY KEY',
-                'identifier': 'VARCHAR(255) NOT NULL',
-                'attempts': 'INTEGER NOT NULL DEFAULT 0',
-                'first_attempt': 'TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP',
-                'last_attempt': 'TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP',
-                'locked_until': 'TIMESTAMP WITH TIME ZONE NULL',
-                'created_at': 'TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP',
-                'updated_at': 'TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP'
-            }
-            self.db_manager.create_table('brute_force_attempts', brute_force_schema)
-            logger.info("PostgreSQL brute force protection initialized")
+            # Check if we're in an event loop
+            try:
+                loop = asyncio.get_running_loop()
+                # We're in an async context, can't use asyncio.run()
+                # The db_manager will be initialized later via init_db_async()
+                logger.debug("In async context, deferring db_manager initialization")
+            except RuntimeError:
+                # No running event loop, safe to use asyncio.run()
+                self.db_manager = asyncio.run(get_redis_manager())
+                logger.debug("Initialized db_manager synchronously")
         except Exception as e:
-            logger.error(f"Failed to initialize PostgreSQL for brute force protection: {e}")
+            logger.debug(f"Deferred db_manager initialization: {e}")
             self.db_manager = None
         
         # Security patterns
@@ -113,6 +110,43 @@ class SecurityManager:
             '.jar', '.php', '.asp', '.aspx', '.jsp', '.py', '.pl', '.sh'
         ]
     
+    async def init_db_async(self) -> None:
+        """Initialize database manager asynchronously for brute force protection.
+        
+        This should be called during FastAPI startup to properly initialize
+        the async database connection and create required tables.
+        """
+        if self._db_initialized:
+            return
+        
+        try:
+            from wiregate.modules.DataBase import get_redis_manager
+            self.db_manager = await get_redis_manager()
+            
+            # Create brute force table if it doesn't exist
+            brute_force_schema = {
+                'id': 'INTEGER PRIMARY KEY AUTOINCREMENT',
+                'identifier': 'VARCHAR(255) NOT NULL',
+                'attempts': 'INTEGER NOT NULL DEFAULT 0',
+                'first_attempt': 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP',
+                'last_attempt': 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP',
+                'locked_until': 'TIMESTAMP NULL',
+                'created_at': 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP',
+                'updated_at': 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP'
+            }
+            await self.db_manager.create_table('brute_force_attempts', brute_force_schema)
+            self._db_initialized = True
+            logger.info("Brute force protection database initialized")
+        except Exception as e:
+            logger.error(f"Failed to initialize database for brute force protection: {e}")
+            self.db_manager = None
+    
+    async def _ensure_db_initialized(self) -> bool:
+        """Ensure database is initialized before use."""
+        if not self._db_initialized and self.db_manager is None:
+            await self.init_db_async()
+        return self.db_manager is not None
+    
     def constant_time_compare(self, val1: str, val2: str) -> bool:
         """Compare two strings in constant time to prevent timing attacks"""
         if len(val1) != len(val2):
@@ -122,15 +156,36 @@ class SecurityManager:
             result |= x ^ y
         return result == 0
     
-    def verify_api_key(self, provided_key: str, valid_keys: List[str]) -> bool:
-        """Verify API key using constant time comparison"""
-        if not provided_key or not valid_keys:
+    def verify_api_key(self, provided_key: str, key_hashes: List[str]) -> bool:
+        """Verify API key against bcrypt hashes.
+        
+        Args:
+            provided_key: The plain-text API key provided by the client
+            key_hashes: List of bcrypt hashes to check against
+            
+        Returns:
+            True if the key matches any hash, False otherwise
+            
+        Note: bcrypt.checkpw is already constant-time safe against timing attacks.
+        """
+        if not provided_key or not key_hashes:
             return False
         
-        # Use constant time comparison for each key
-        for valid_key in valid_keys:
-            if self.constant_time_compare(provided_key, valid_key):
-                return True
+        key_bytes = provided_key.encode('utf-8')
+        
+        # Check against each stored hash
+        for key_hash in key_hashes:
+            try:
+                # Skip legacy/invalid hashes
+                if not key_hash or key_hash == 'LEGACY_EXPIRED':
+                    continue
+                    
+                if bcrypt.checkpw(key_bytes, key_hash.encode('utf-8')):
+                    return True
+            except (ValueError, TypeError) as e:
+                # Invalid hash format - log and continue
+                logger.warning(f"Invalid API key hash format encountered: {e}")
+                continue
         return False
     
     def is_rate_limited(self, identifier: str, limit: int = None, window: int = None) -> Tuple[bool, Dict]:
@@ -323,13 +378,13 @@ class SecurityManager:
             logger.error(f"Rate limit reset error: {e}")
             return False
     
-    def check_brute_force(self, identifier: str) -> Tuple[bool, Dict]:
+    async def check_brute_force(self, identifier: str) -> Tuple[bool, Dict]:
         """Check if identifier is locked due to brute force attempts"""
-        if self.db_manager is None:
+        if not await self._ensure_db_initialized():
             return False, {'attempts': 0, 'locked_until': None}
         
         try:
-            data = self.db_manager.get_brute_force_attempts(identifier)
+            data = await self.db_manager.get_brute_force_attempts(identifier)
             attempts = data.get('attempts', 0)
             locked_until = data.get('locked_until')
             
@@ -347,7 +402,7 @@ class SecurityManager:
                     }
                 else:
                     # Lockout expired, clear attempts
-                    self.db_manager.clear_brute_force_attempts(identifier)
+                    await self.db_manager.clear_brute_force_attempts(identifier)
                     return False, {'attempts': 0, 'locked_until': None}
             
             return False, {'attempts': attempts, 'locked_until': None}
@@ -383,13 +438,13 @@ class SecurityManager:
             logger.error(f"Error checking session expiration: {e}")
         return False
     
-    def record_failed_attempt(self, identifier: str) -> None:
+    async def record_failed_attempt(self, identifier: str) -> None:
         """Record a failed authentication attempt"""
-        if self.db_manager is None:
+        if not await self._ensure_db_initialized():
             return
         
         try:
-            self.db_manager.record_brute_force_attempt(
+            await self.db_manager.record_brute_force_attempt(
                 identifier, 
                 BRUTE_FORCE_MAX_ATTEMPTS, 
                 BRUTE_FORCE_LOCKOUT_TIME
@@ -397,13 +452,13 @@ class SecurityManager:
         except Exception as e:
             logger.error(f"Failed to record brute force attempt: {e}")
     
-    def clear_failed_attempts(self, identifier: str) -> None:
+    async def clear_failed_attempts(self, identifier: str) -> None:
         """Clear failed attempts for successful authentication"""
-        if self.db_manager is None:
+        if not await self._ensure_db_initialized():
             return
         
         try:
-            self.db_manager.clear_brute_force_attempts(identifier)
+            await self.db_manager.clear_brute_force_attempts(identifier)
         except Exception as e:
             logger.error(f"Failed to clear brute force attempts: {e}")
     

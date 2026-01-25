@@ -1,5 +1,4 @@
 import re, ipaddress
-#import subprocess
 from .Security import execute_wg_command, execute_secure_command
 
 
@@ -65,17 +64,6 @@ def RegexMatch(regex, text) -> bool:
     """
     pattern = re.compile(regex)
     return pattern.search(text) is not None
-
-def GetRemoteEndpoint() -> str:
-    """
-    Using socket to determine default interface IP address. Thanks, @NOXICS
-    @return: 
-    """
-    import socket
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-        s.connect(("1.1.1.1", 80))  # Connecting to a public IP
-        wgd_remote_endpoint = s.getsockname()[0]
-        return str(wgd_remote_endpoint)
 
 def StringToBoolean(value: str):
     """

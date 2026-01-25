@@ -3,6 +3,9 @@ import LocaleText from "@/components/text/localeText.vue";
 import {computed, onMounted, reactive, ref, watch} from "vue";
 import CodeEditor from "@/utilities/simple-code-editor/CodeEditor.vue";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
+
+const emit = defineEmits(['close', 'upload'])
+
 const allowedFileType = ref("conf")
 const fileUploader = ref(undefined)
 
@@ -42,8 +45,8 @@ const resetInput = (t) => {
 }
 
 watch(uploadFiles, () => {
-	if(uploadFiles.conf !== undefined && uploadFiles.redis !== undefined){
-		if (uploadFiles.conf.filename.replace('.conf', '') !== uploadFiles.redis.filename.replace('.redis', '')){
+	if(uploadFiles.conf !== undefined && uploadFiles.sql !== undefined){
+		if (uploadFiles.conf.filename.replace('.conf', '') !== uploadFiles.sql.filename.replace('.sql', '')){
 			dashboardStore.newMessage("WGDashboard", 
 				"Backup configuration filename not matching database filename", "danger")
 		}
@@ -52,16 +55,24 @@ watch(uploadFiles, () => {
 	deep: true
 })
 
-const fileNameValidation = computed(() => {
-	if (uploadFiles.conf !== undefined){
-		
-	}
+// Count peers in the configuration file
+const peersCount = computed(() => {
+	if (!uploadFiles.conf?.content) return 0;
+	// Count [Peer] sections in the conf file
+	const matches = uploadFiles.conf.content.match(/\[Peer\]/gi);
+	return matches ? matches.length : 0;
 })
 
 const uploadReady = computed(() => {
 	return uploadFiles.conf !== undefined 
-		&& uploadFiles.redis !== undefined
+		&& uploadFiles.sql !== undefined
 })
+
+const handleUpload = () => {
+	if (uploadReady.value) {
+		emit('upload', uploadFiles)
+	}
+}
 
 </script>
 
@@ -74,7 +85,7 @@ const uploadReady = computed(() => {
 						<h4 class="mb-0">
 							<LocaleText t="Upload Backup"></LocaleText>
 						</h4>
-						<button type="button" class="btn-close ms-auto" @click="this.$emit('close')"></button>
+						<button type="button" class="btn-close ms-auto" @click="emit('close')"></button>
 					</div>
 					<div class="card-body px-4 pb-4 d-flex flex-column gap-2">
 						<form class="d-none">
@@ -128,7 +139,7 @@ const uploadReady = computed(() => {
 								<div class="card text-bg-success rounded-3">
 									<div class="card-body">
 										<i class="bi bi-person-fill me-2"></i>
-										<LocaleText t="Contain"></LocaleText> <LocaleText t="Peer" v-if="peersCount > 1"></LocaleText><LocaleText t="Peer" v-else></LocaleText>
+										<LocaleText t="Contain"></LocaleText> <strong>{{ peersCount }}</strong> <LocaleText t="Peers" v-if="peersCount !== 1"></LocaleText><LocaleText t="Peer" v-else></LocaleText>
 									</div>
 								</div>
 							</div>
@@ -138,9 +149,10 @@ const uploadReady = computed(() => {
 						<div class="d-flex w-100">
 							<button
 								:disabled="!uploadReady"
+								@click="handleUpload"
 								class="btn btn-dark btn-brand rounded-3 px-3 py-2 shadow ms-auto">
 								<i class="bi bi-upload me-2"></i>
-								Upload
+								<LocaleText t="Upload"></LocaleText>
 							</button>
 						</div>
 					</div>

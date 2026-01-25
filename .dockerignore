@@ -151,7 +151,6 @@ attachments/
 AutoInstaller-Functions/
 DOCKER_TESTING.md
 stackscript.sh
-Ubuntu.Dockerfile
 
 # CPS Pattern capture scripts (not needed in container)
 Src/scripts/capture_cps_patterns.sh

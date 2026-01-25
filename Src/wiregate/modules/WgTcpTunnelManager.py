@@ -25,9 +25,7 @@ import subprocess
 import os
 import logging
 import threading
-#import tempfile
 import ipaddress
-#from pathlib import Path
 from typing import Dict, Optional, Any, List, Tuple
 from dataclasses import dataclass
 from datetime import datetime, timedelta

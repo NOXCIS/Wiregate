@@ -2,7 +2,6 @@
 FastAPI Dependencies for Security Features
 Dependency injection functions for authentication, API keys, rate limiting, etc.
 """
-#import time
 import logging
 from typing import Optional, Dict, Any
 from fastapi import Depends, HTTPException, Header, Request, status
@@ -46,9 +45,9 @@ async def verify_api_key_dependency(
     if not api_key_enabled:
         return False
     
-    # Verify API key using security manager
-    valid_keys = [key.Key for key in DashboardConfig.DashboardAPIKeys]
-    is_valid = security_mgr.verify_api_key(api_key, valid_keys)
+    # Verify API key using security manager (compare against bcrypt hashes)
+    key_hashes = [key.KeyHash for key in DashboardConfig.DashboardAPIKeys]
+    is_valid = security_mgr.verify_api_key(api_key, key_hashes)
     
     if is_valid:
         DashboardConfig.APIAccessed = True
@@ -151,7 +150,7 @@ async def check_brute_force(
     """
     identifier = request.client.host if request.client else "unknown"
     
-    is_locked, info = security_mgr.check_brute_force(identifier)
+    is_locked, info = await security_mgr.check_brute_force(identifier)
     
     if is_locked:
         remaining_time = info.get('remaining_time', 0)

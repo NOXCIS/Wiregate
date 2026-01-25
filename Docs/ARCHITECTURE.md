@@ -17,7 +17,7 @@ FastAPI middleware is executed in **reverse order** of addition (last added = fi
 ### Execution Flow
 
 ```
-Request → CORS → Session → Rate Limit → Request Logging → Security Headers → CSRF → Bot Protection → HTTPS Redirect → Application
+Request → CORS → Session → Rate Limit → Request Logging → Security Headers → CSRF → Bot Protection → Application
 ```
 
 ### Middleware Details
@@ -61,14 +61,8 @@ Request → CORS → Session → Rate Limit → Request Logging → Security Hea
 7. **Bot Protection Middleware**
    - **Location**: `Src/wiregate/modules/Security/fastapi_middleware.py`
    - **Purpose**: Blocks AI bots and scrapers
-   - **Execution**: Seventh middleware
+   - **Execution**: Seventh middleware (outermost)
    - **Features**: User-Agent filtering, bot detection
-
-8. **HTTPS Redirect Middleware**
-   - **Location**: `Src/wiregate/modules/Security/fastapi_middleware.py`
-   - **Purpose**: Redirects HTTP to HTTPS in production
-   - **Execution**: Last middleware (first added, outermost)
-   - **Features**: Production-only redirects
 
 ### Code Reference
 
@@ -76,21 +70,19 @@ The middleware is configured in `Src/wiregate/modules/App.py`:
 
 ```python
 # Add middleware in reverse order (last added = first executed)
-# 0. HTTPS redirect (first - redirects HTTP to HTTPS in production)
-fastapi_app.add_middleware(HTTPSRedirectMiddleware)
 # 1. Bot protection (block AI bots and scrapers)
 fastapi_app.add_middleware(BotProtectionMiddleware)
 # 2. CSRF protection (validates CSRF tokens for state-changing methods)
 fastapi_app.add_middleware(CSRFProtectionMiddleware)
-# 3. Security headers (outermost)
+# 3. Security headers
 fastapi_app.add_middleware(SecurityHeadersMiddleware)
-# 2. Request logging
+# 4. Request logging
 fastapi_app.add_middleware(RequestLoggingMiddleware)
-# 3. Rate limiting (before authentication)
+# 5. Rate limiting (before authentication)
 fastapi_app.add_middleware(RateLimitMiddleware, security_manager=security_manager)
-# 4. Session management
+# 6. Session management
 fastapi_app.add_middleware(SessionMiddleware, secret_key=SESSION_SECRET_KEY)
-# 5. CORS (must be last middleware added = first executed)
+# 7. CORS (must be last middleware added = first executed)
 configure_cors(fastapi_app)
 ```
 

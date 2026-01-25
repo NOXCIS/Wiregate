@@ -3,7 +3,7 @@ import socket
 
 
 # Import Enviorment
-DASHBOARD_VERSION = 'blowfish-beta-v3.0.0'
+DASHBOARD_VERSION = 'blowfish-beta-v3.1.0'
 DASHBOARD_MODE = None
 CONFIGURATION_PATH = os.getenv('CONFIGURATION_PATH', '.')
 DB_PATH = os.path.join(CONFIGURATION_PATH, 'db')
@@ -22,7 +22,7 @@ DNS_TORRC_PATH = "/etc/tor/dnstorrc"
 
 wgd_config_path = os.environ.get('WGD_CONF_PATH') or "/etc/wireguard"
 wgd_welcome = os.environ.get('WGD_WELCOME_SESSION') or "true"
-wgd_app_port = os.environ.get('WGD_REMOTE_ENDPOINT_PORT') or "10086"
+wgd_app_port = os.environ.get('WGD_REMOTE_ENDPOINT_PORT') or "6060"
 wgd_auth_req = os.environ.get('WGD_AUTH_REQ') or "true"
 wgd_user = os.environ.get('WGD_USER') or "admin"
 wgd_pass = os.environ.get('WGD_PASS') or "admin"

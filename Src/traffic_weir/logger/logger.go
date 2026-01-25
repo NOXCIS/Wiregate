@@ -20,8 +20,3 @@ func InitLogger() error {
 	Logger = log.New(io.MultiWriter(os.Stdout, file), "", log.Ldate|log.Ltime|log.Lmicroseconds)
 	return nil
 }
-
-// GetLogger returns the global logger instance
-func GetLogger() *log.Logger {
-	return Logger
-}

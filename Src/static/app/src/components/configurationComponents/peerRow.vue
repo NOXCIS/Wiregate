@@ -1,4 +1,23 @@
 <script setup>
+/**
+ * PeerRow Component
+ * 
+ * Alternative table-row display for peers (vs card-based peer.vue).
+ * Use this component inside a <table> with <tbody> for a compact tabular view.
+ * 
+ * Usage:
+ * <table class="table">
+ *   <thead>
+ *     <tr>
+ *       <th>Name</th><th>Public Key</th><th>Allowed IPs</th>
+ *       <th>Received</th><th>Sent</th><th>Last Handshake</th><th>Actions</th>
+ *     </tr>
+ *   </thead>
+ *   <tbody>
+ *     <PeerRow v-for="peer in peers" :key="peer.id" :Peer="peer" @setting="..." />
+ *   </tbody>
+ * </table>
+ */
 import {computed, ref, useTemplateRef} from "vue";
 import PeerSettingsDropdown from "@/components/configurationComponents/peerSettingsDropdown.vue";
 import {onClickOutside} from "@vueuse/core";

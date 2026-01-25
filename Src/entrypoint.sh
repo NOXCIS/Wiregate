@@ -87,7 +87,9 @@ if [ "$(id -u)" != "0" ]; then
     # Fix iptable-rules directory
     sudo chown -R wiregate:wiregate /WireGate/iptable-rules 2>/dev/null || true
     sudo chmod -R 755 /WireGate/iptable-rules 2>/dev/null || true
-    # Fix Tor directories
+    # Fix Tor directories - explicitly create parent directories first
+    sudo mkdir -p /var/lib/tor 2>/dev/null || true
+    sudo mkdir -p /var/log/tor 2>/dev/null || true
     sudo mkdir -p /var/lib/tor/vanguards 2>/dev/null || true
     sudo chown -R tor:tor /var/lib/tor /var/log/tor /etc/tor 2>/dev/null || true
     sudo chmod 750 /var/lib/tor 2>/dev/null || true

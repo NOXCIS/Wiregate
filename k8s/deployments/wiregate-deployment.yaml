@@ -53,7 +53,7 @@ spec:
           mountPath: /tmp/iptable-rules
       containers:
       - name: wiregate
-        image: noxcis/wiregate:sol-beta-v2.4.1
+        image: noxcis/wiregate:blowfish-beta-v3.0.0
         ports:
         - containerPort: 4430
           protocol: UDP
