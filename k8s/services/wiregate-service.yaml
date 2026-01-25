@@ -31,18 +31,18 @@ spec:
     targetPort: 4433
     protocol: UDP
     nodePort: 30433
-  # Dashboard HTTP (maps external 8080 to container 80)
-  - name: http
-    port: 8080
-    targetPort: 80
-    protocol: TCP
-    nodePort: 30080
-  # Dashboard HTTPS (maps external 8443 to container 443)
-  - name: https
-    port: 8443
+  # WG TCP Tunnel (stealth VPN over HTTPS port)
+  - name: wg-tunnel
+    port: 443
     targetPort: 443
     protocol: TCP
     nodePort: 30443
+  # WireGate Dashboard
+  - name: dashboard
+    port: 6060
+    targetPort: 6060
+    protocol: TCP
+    nodePort: 30060
   selector:
     app: wiregate
   # Uncomment to specify a static external IP for LoadBalancer

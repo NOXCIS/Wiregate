@@ -58,5 +58,9 @@ kubectl rollout status deployment/wiregate -n "$NAMESPACE" --timeout=120s
 
 echo "✅ SSL certificates updated and deployment restarted successfully!"
 echo "🌐 WireGate is now accessible with new SSL certificates at:"
-kubectl get svc -n $NAMESPACE wiregate -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || echo "LoadBalancer IP pending..."
-echo "   HTTPS Dashboard: https://$(kubectl get svc -n $NAMESPACE wiregate -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || echo 'LOADBALANCER_IP'):8443"
+LOADBALANCER_IP=$(kubectl get svc -n $NAMESPACE wiregate -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || echo "LOADBALANCER_IP")
+echo "   Dashboard: https://$LOADBALANCER_IP:6060"
+echo ""
+echo "💡 To access via localhost, run:"
+echo "   kubectl port-forward -n wiregate svc/wiregate 6060:6060"
+echo "   Then visit: https://localhost:6060"

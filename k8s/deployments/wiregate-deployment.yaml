@@ -53,8 +53,9 @@ spec:
           mountPath: /tmp/iptable-rules
       containers:
       - name: wiregate
-        image: noxcis/wiregate:blowfish-beta-v3.0.0
+        image: noxcis/wiregate:blowfish-beta-v3.1.0
         ports:
+        # WireGuard Zone Ports (UDP)
         - containerPort: 4430
           protocol: UDP
         - containerPort: 4431
@@ -63,9 +64,11 @@ spec:
           protocol: UDP
         - containerPort: 4433
           protocol: UDP
-        - containerPort: 80
-          protocol: TCP
+        # WG TCP Tunnel (stealth VPN over HTTPS port)
         - containerPort: 443
+          protocol: TCP
+        # WireGate Dashboard
+        - containerPort: 6060
           protocol: TCP
         envFrom:
         - configMapRef:
@@ -97,7 +100,7 @@ spec:
           failureThreshold: 3
         readinessProbe:
           tcpSocket:
-            port: 443
+            port: 6060
           initialDelaySeconds: 15
           periodSeconds: 10
           timeoutSeconds: 5
