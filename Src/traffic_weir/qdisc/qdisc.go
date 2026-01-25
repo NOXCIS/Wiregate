@@ -210,21 +210,6 @@ func CheckAndSetupRootQdiscWithIPv6(dev, allowedIP string) error {
 func SetupRootQdisc(dev string) error {
 	var cmd *exec.Cmd
 	switch config.SchedulerType {
-	case "cake":
-		logger.Logger.Printf("Setting up root CAKE qdisc on %s...", dev)
-		cmd = exec.Command(config.TCPath, "qdisc", "add", "dev", dev,
-			"root", "handle", "1:", "cake", "bandwidth", "1Gbit", "besteffort")
-
-		_, err := cmd.CombinedOutput()
-		if err != nil {
-			// CAKE not available, fall back to HTB
-			logger.Logger.Printf("CAKE not available, falling back to HTB: %v", err)
-			cmd = exec.Command(config.TCPath, "qdisc", "add", "dev", dev,
-				"root", "handle", "1:", "htb", "default", "99")
-		} else {
-			logger.Logger.Printf("Successfully set up CAKE qdisc on %s", dev)
-			return nil
-		}
 	case "hfsc":
 		logger.Logger.Printf("Setting up root HFSC qdisc on %s...", dev)
 		cmd = exec.Command(config.TCPath, "qdisc", "add", "dev", dev,
@@ -232,7 +217,7 @@ func SetupRootQdisc(dev string) error {
 	default:
 		logger.Logger.Printf("Setting up root HTB qdisc on %s...", dev)
 		cmd = exec.Command(config.TCPath, "qdisc", "add", "dev", dev,
-			"root", "handle", "1:", "htb", "default", "99")
+			"root", "handle", "1:", "htb", "default", "99", "direct_qlen", "1000")
 	}
 
 	output, err := cmd.CombinedOutput()
@@ -245,10 +230,10 @@ func SetupRootQdisc(dev string) error {
 	maxRate := "10gbit" // 10 Gbps maximum for the interface
 	switch config.SchedulerType {
 	case "hfsc":
-		// Note: Only use "sc rate" without "ul rate" to avoid double-limiting on IFB devices
+		// Use ls (link-share) curve for root classes to allow flexible child rate limiting
 		rootClassCmd := exec.Command(config.TCPath, "class", "add", "dev", dev,
 			"parent", "1:", "classid", "1:1",
-			"hfsc", "sc", "rate", maxRate)
+			"hfsc", "ls", "rate", maxRate, "ul", "rate", maxRate)
 		if output, err := rootClassCmd.CombinedOutput(); err != nil {
 			logger.Logger.Printf("WARNING: Could not create root class 1:1: %v, output: %s", err, string(output))
 		} else {
@@ -257,7 +242,7 @@ func SetupRootQdisc(dev string) error {
 		// Create default class 1:99 for unclassified traffic
 		defaultClassCmd := exec.Command(config.TCPath, "class", "add", "dev", dev,
 			"parent", "1:1", "classid", "1:99",
-			"hfsc", "sc", "rate", maxRate)
+			"hfsc", "ls", "rate", maxRate, "ul", "rate", maxRate)
 		if output, err := defaultClassCmd.CombinedOutput(); err != nil {
 			logger.Logger.Printf("WARNING: Could not create default class 1:99: %v, output: %s", err, string(output))
 		} else {

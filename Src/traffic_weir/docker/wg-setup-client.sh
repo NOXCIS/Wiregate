@@ -12,6 +12,8 @@ WG_CLIENT_IP="${WG_CLIENT_IP:-10.0.0.2}"
 WG_KEYS_DIR="${WG_KEYS_DIR:-/wg-keys}"
 WG_CONFIG_DIR="/etc/wireguard"
 CLIENT_ID="${CLIENT_ID:-1}"
+# Server key file prefix (default: server, can be wg1-server for multi-interface)
+SERVER_KEY_FILE="${SERVER_KEY_FILE:-server}"
 
 # Colors for output
 GREEN='\033[0;32m'
@@ -33,12 +35,19 @@ log_info "  Interface: ${WG_INTERFACE}"
 log_info "  Client IP: ${WG_CLIENT_IP}"
 log_info "  Server Endpoint: ${WG_SERVER_ENDPOINT}"
 
+# Determine client key prefix based on interface (wg0 uses 'client', others use 'interface-client')
+if [ "${WG_INTERFACE}" = "wg0" ]; then
+    CLIENT_KEY_PREFIX="client"
+else
+    CLIENT_KEY_PREFIX="${WG_INTERFACE}-client"
+fi
+
 # Generate client keys if they don't exist
-CLIENT_KEY_FILE="${WG_KEYS_DIR}/client${CLIENT_ID}.key"
-CLIENT_PUB_FILE="${WG_KEYS_DIR}/client${CLIENT_ID}.pub"
+CLIENT_KEY_FILE="${WG_KEYS_DIR}/${CLIENT_KEY_PREFIX}${CLIENT_ID}.key"
+CLIENT_PUB_FILE="${WG_KEYS_DIR}/${CLIENT_KEY_PREFIX}${CLIENT_ID}.pub"
 
 if [ ! -f "${CLIENT_KEY_FILE}" ]; then
-    log_info "Generating client keys..."
+    log_info "Generating client keys (${CLIENT_KEY_PREFIX}${CLIENT_ID})..."
     wg genkey > "${CLIENT_KEY_FILE}"
     wg pubkey < "${CLIENT_KEY_FILE}" > "${CLIENT_PUB_FILE}"
     chmod 600 "${CLIENT_KEY_FILE}"
@@ -52,10 +61,10 @@ CLIENT_PRIVATE_KEY=$(cat "${CLIENT_KEY_FILE}")
 CLIENT_PUBLIC_KEY=$(cat "${CLIENT_PUB_FILE}")
 
 # Wait for server public key
-log_info "Waiting for server public key..."
+log_info "Waiting for server public key (${SERVER_KEY_FILE}.pub)..."
 TIMEOUT=120
 ELAPSED=0
-while [ ! -f "${WG_KEYS_DIR}/server.pub" ]; do
+while [ ! -f "${WG_KEYS_DIR}/${SERVER_KEY_FILE}.pub" ]; do
     if [ $ELAPSED -ge $TIMEOUT ]; then
         log_error "Timeout waiting for server public key"
         exit 1
@@ -67,14 +76,19 @@ while [ ! -f "${WG_KEYS_DIR}/server.pub" ]; do
     fi
 done
 
-SERVER_PUBLIC_KEY=$(cat "${WG_KEYS_DIR}/server.pub")
+SERVER_PUBLIC_KEY=$(cat "${WG_KEYS_DIR}/${SERVER_KEY_FILE}.pub")
 log_info "Server public key received: ${SERVER_PUBLIC_KEY}"
 
-# Wait for server to be ready
-log_info "Waiting for server to be ready..."
+# Wait for server to be ready (wg0 uses server.ready, others use interface.ready)
+if [ "${WG_INTERFACE}" = "wg0" ]; then
+    READY_FILE="${WG_KEYS_DIR}/server.ready"
+else
+    READY_FILE="${WG_KEYS_DIR}/${WG_INTERFACE}.ready"
+fi
+log_info "Waiting for server to be ready (${READY_FILE})..."
 TIMEOUT=60
 ELAPSED=0
-while [ ! -f "${WG_KEYS_DIR}/server.ready" ]; do
+while [ ! -f "${READY_FILE}" ]; do
     if [ $ELAPSED -ge $TIMEOUT ]; then
         log_warn "Timeout waiting for server ready signal, proceeding anyway..."
         break

@@ -33,20 +33,27 @@ log_info "  Listen Port: ${WG_LISTEN_PORT}"
 log_info "  Server IP: ${WG_SERVER_IP}"
 log_info "  Number of Peers: ${NUM_PEERS}"
 
-# Generate server keys if they don't exist
-if [ ! -f "${WG_KEYS_DIR}/server.key" ]; then
-    log_info "Generating server keys..."
-    wg genkey > "${WG_KEYS_DIR}/server.key"
-    wg pubkey < "${WG_KEYS_DIR}/server.key" > "${WG_KEYS_DIR}/server.pub"
-    chmod 600 "${WG_KEYS_DIR}/server.key"
-    log_info "Server public key: $(cat ${WG_KEYS_DIR}/server.pub)"
+# Determine key file prefix based on interface (wg0 uses 'server', others use 'interface-server')
+if [ "${WG_INTERFACE}" = "wg0" ]; then
+    KEY_PREFIX="server"
 else
-    log_info "Using existing server keys"
-    log_info "Server public key: $(cat ${WG_KEYS_DIR}/server.pub)"
+    KEY_PREFIX="${WG_INTERFACE}-server"
 fi
 
-SERVER_PRIVATE_KEY=$(cat "${WG_KEYS_DIR}/server.key")
-SERVER_PUBLIC_KEY=$(cat "${WG_KEYS_DIR}/server.pub")
+# Generate server keys if they don't exist
+if [ ! -f "${WG_KEYS_DIR}/${KEY_PREFIX}.key" ]; then
+    log_info "Generating server keys (${KEY_PREFIX})..."
+    wg genkey > "${WG_KEYS_DIR}/${KEY_PREFIX}.key"
+    wg pubkey < "${WG_KEYS_DIR}/${KEY_PREFIX}.key" > "${WG_KEYS_DIR}/${KEY_PREFIX}.pub"
+    chmod 600 "${WG_KEYS_DIR}/${KEY_PREFIX}.key"
+    log_info "Server public key: $(cat ${WG_KEYS_DIR}/${KEY_PREFIX}.pub)"
+else
+    log_info "Using existing server keys (${KEY_PREFIX})"
+    log_info "Server public key: $(cat ${WG_KEYS_DIR}/${KEY_PREFIX}.pub)"
+fi
+
+SERVER_PRIVATE_KEY=$(cat "${WG_KEYS_DIR}/${KEY_PREFIX}.key")
+SERVER_PUBLIC_KEY=$(cat "${WG_KEYS_DIR}/${KEY_PREFIX}.pub")
 
 # Create base WireGuard configuration (without peers initially)
 log_info "Creating WireGuard server configuration..."
@@ -60,8 +67,14 @@ EOF
 chmod 600 "${WG_CONFIG_DIR}/${WG_INTERFACE}.conf"
 
 # Signal that server configuration is ready
-touch "${WG_KEYS_DIR}/server.ready"
-log_info "Server configuration complete"
+# wg0 uses server.ready, other interfaces use interface.ready
+if [ "${WG_INTERFACE}" = "wg0" ]; then
+    READY_FILE="${WG_KEYS_DIR}/server.ready"
+else
+    READY_FILE="${WG_KEYS_DIR}/${WG_INTERFACE}.ready"
+fi
+touch "${READY_FILE}"
+log_info "Server configuration complete (${READY_FILE})"
 
 # Start WireGuard interface FIRST (before waiting for clients)
 log_info "Starting WireGuard interface ${WG_INTERFACE}..."
@@ -91,18 +104,27 @@ else
     log_info "WireGuard interface started manually"
 fi
 
+# Determine client key prefix based on interface (wg0 uses 'client', others use 'interface-client')
+if [ "${WG_INTERFACE}" = "wg0" ]; then
+    CLIENT_KEY_PREFIX="client"
+    PEER_INFO_PREFIX="peer"
+else
+    CLIENT_KEY_PREFIX="${WG_INTERFACE}-client"
+    PEER_INFO_PREFIX="${WG_INTERFACE}-peer"
+fi
+
 # Function to add a peer dynamically
 add_peer() {
     local peer_id=$1
     local client_ip=$2
-    local client_pub_file="${WG_KEYS_DIR}/client${peer_id}.pub"
+    local client_pub_file="${WG_KEYS_DIR}/${CLIENT_KEY_PREFIX}${peer_id}.pub"
     
     if [ ! -f "${client_pub_file}" ]; then
         return 1
     fi
     
     # Check if already added
-    if [ -f "${WG_KEYS_DIR}/peer${peer_id}.info" ]; then
+    if [ -f "${WG_KEYS_DIR}/${PEER_INFO_PREFIX}${peer_id}.info" ]; then
         return 0
     fi
     
@@ -124,15 +146,18 @@ EOF
     log_info "Added peer ${peer_id} with IP ${client_ip}"
     
     # Save peer info for traffic-weir
-    echo "${client_public_key}:${client_ip}" > "${WG_KEYS_DIR}/peer${peer_id}.info"
+    echo "${client_public_key}:${client_ip}" > "${WG_KEYS_DIR}/${PEER_INFO_PREFIX}${peer_id}.info"
     
     return 0
 }
 
+# Extract subnet base from server IP (e.g., 10.0.0.1 -> 10.0.0, 10.1.0.1 -> 10.1.0)
+SUBNET_BASE=$(echo "${WG_SERVER_IP}" | sed 's/\.[0-9]*$//')
+
 # Watch for client keys and add them dynamically (non-blocking)
 add_peers_dynamically() {
     for i in $(seq 1 ${NUM_PEERS}); do
-        client_ip="10.0.0.$((i + 1))"
+        client_ip="${SUBNET_BASE}.$((i + 1))"
         add_peer "${i}" "${client_ip}" || true
     done
 }

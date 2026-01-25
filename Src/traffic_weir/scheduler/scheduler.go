@@ -47,21 +47,18 @@ func CreateClass(dev, classID string, rateKbps int64) error {
 	logger.Logger.Printf("Creating class on device %s with classID %s and rate %d Kbps", dev, classIDHex, rateKbps)
 
 	switch config.SchedulerType {
-	case "cake":
-		// CAKE doesn't use classes - it manages flows automatically
-		// We'll use filters to redirect traffic to CAKE with bandwidth limits
-		logger.Logger.Printf("CAKE scheduler doesn't use classes - using filter-based rate limiting")
-		return nil
 	case "hfsc":
 		// Per-peer classes are children of root class 1:1
-		// Note: Only use "sc rate" without "ul rate" to avoid double-limiting on IFB devices
+		// Use ls (link-share) curve instead of sc to avoid over-limiting on IFB devices
 		modifyCmd := exec.Command(config.TCPath, "class", "change", "dev", dev,
 			"parent", "1:1", "classid", classIDHex,
-			"hfsc", "sc", "rate", fmt.Sprintf("%dbit", rateBits))
+			"hfsc", "ls", "rate", fmt.Sprintf("%dbit", rateBits),
+			"ul", "rate", fmt.Sprintf("%dbit", rateBits))
 		if err := modifyCmd.Run(); err != nil {
 			createCmd := exec.Command(config.TCPath, "class", "add", "dev", dev,
 				"parent", "1:1", "classid", classIDHex,
-				"hfsc", "sc", "rate", fmt.Sprintf("%dbit", rateBits))
+				"hfsc", "ls", "rate", fmt.Sprintf("%dbit", rateBits),
+				"ul", "rate", fmt.Sprintf("%dbit", rateBits))
 			output, err := createCmd.CombinedOutput()
 			if err != nil {
 				return fmt.Errorf("failed to add hfsc traffic class on %s: %v\nOutput: %s", dev, err, output)
@@ -187,6 +184,46 @@ func SetupIPv6Filters(dev, classID, peer string) error {
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("failed to add IPv6 filter on %s: %v", dev, err)
 	}
+	return nil
+}
+
+// AddPassthroughFilter adds a high-priority filter that directs peer's download traffic
+// to the unlimited default class (1:99). This is used when only upload is rate-limited
+// to ensure download/ACK traffic has a fast path and doesn't go through catch-all filters.
+func AddPassthroughFilter(dev, allowedIP string) error {
+	ipOnly := strings.Split(allowedIP, "/")[0]
+	protocol := "ip"
+	matchType := "ip"
+	priority := "1"
+	ipWithMask := ipOnly + "/32"
+
+	if strings.Contains(ipOnly, ":") {
+		protocol = "ipv6"
+		matchType = "ip6"
+		priority = "2"
+		ipWithMask = ipOnly + "/128"
+	}
+
+	logger.Logger.Printf("Adding passthrough download filter for %s on %s (flowid 1:99)", ipWithMask, dev)
+
+	// Try flower classifier first
+	filterCmd := exec.Command(config.TCPath, "filter", "add", "dev", dev,
+		"protocol", protocol, "parent", "1:", "prio", priority,
+		"flower", "dst_ip", ipWithMask,
+		"classid", "1:99")
+	output, err := filterCmd.CombinedOutput()
+	if err != nil {
+		// Fallback to u32 if flower is not available
+		logger.Logger.Printf("Flower filter failed, trying u32: %v", err)
+		filterCmd = exec.Command(config.TCPath, "filter", "add", "dev", dev,
+			"protocol", protocol, "parent", "1:", "prio", priority,
+			"u32", "match", matchType, "dst", ipWithMask,
+			"flowid", "1:99")
+		if output, err = filterCmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("failed to add passthrough filter on %s: %v\nOutput: %s", dev, err, string(output))
+		}
+	}
+	logger.Logger.Printf("Successfully added passthrough download filter for %s on %s", ipWithMask, dev)
 	return nil
 }
 

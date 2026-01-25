@@ -41,7 +41,7 @@ echo " Traffic-Weir Scheduler Test Suite"
 echo "========================================"
 echo "Server Container: ${SERVER_CONTAINER}"
 echo "Client Container: ${CLIENT_CONTAINER}"
-echo "Schedulers:       HTB, HFSC, CAKE"
+echo "Schedulers:       HTB, HFSC"
 echo "Results:          ${RESULT_FILE}"
 echo "========================================"
 echo ""
@@ -237,52 +237,6 @@ test_hfsc_scheduler() {
         return 0
     else
         add_test_result "HFSC Scheduler" "false" "Rate: ${measured}/${target_rate} Kbps, Qdisc: ${qdisc}"
-        return 1
-    fi
-}
-
-# Test CAKE Scheduler
-test_cake_scheduler() {
-    log_test "Testing CAKE Scheduler"
-    
-    nuke_interface
-    sleep 1
-    
-    local target_rate=10000  # 10 Mbps
-    
-    apply_rate_limit 0 ${target_rate} "cake"
-    sleep 2
-    
-    # Check qdisc type
-    local qdisc=$(get_current_qdisc)
-    log_info "  Current qdisc: ${qdisc}"
-    
-    local qdisc_ok=false
-    if echo "$qdisc" | grep -qi "cake"; then
-        qdisc_ok=true
-        log_info "  CAKE qdisc confirmed"
-    else
-        log_warn "  Expected CAKE qdisc, got: ${qdisc}"
-        # CAKE might not be available on all systems
-        if echo "$qdisc" | grep -qi "htb\|hfsc"; then
-            log_info "  CAKE may have fallen back to ${qdisc}"
-        fi
-    fi
-    
-    # Measure bandwidth
-    local measured=$(measure_bandwidth "download" 10)
-    log_info "  Target: ${target_rate} Kbps, Measured: ${measured} Kbps"
-    
-    local rate_ok=false
-    if check_rate_within_tolerance "$measured" "$target_rate" 30; then
-        rate_ok=true
-    fi
-    
-    if [ "$rate_ok" = true ]; then
-        add_test_result "CAKE Scheduler" "true" "Rate: ${measured}/${target_rate} Kbps, Qdisc: ${qdisc}"
-        return 0
-    else
-        add_test_result "CAKE Scheduler" "false" "Rate: ${measured}/${target_rate} Kbps, Qdisc: ${qdisc}"
         return 1
     fi
 }
@@ -483,7 +437,6 @@ log_info "Starting scheduler tests..."
 # Run tests
 test_htb_scheduler || true
 test_hfsc_scheduler || true
-test_cake_scheduler || true
 test_scheduler_switching || true
 test_scheduler_accuracy || true
 test_htb_bidirectional || true

@@ -57,6 +57,13 @@ func SetupIFB(realDev string) error {
 		}
 	}
 
+	// Set IFB device txqueuelen to a larger value (default is often 32, which causes drops)
+	cmdTxq := exec.Command("ip", "link", "set", "dev", ifbDev, "txqueuelen", "1000")
+	if output, err := cmdTxq.CombinedOutput(); err != nil {
+		logger.Logger.Printf("WARNING: Failed to set txqueuelen on IFB device: %v\nOutput: %s", err, output)
+		// Don't fail, just warn - the device might still work with smaller queue
+	}
+
 	// Ensure IFB device is up
 	cmdUp := exec.Command("ip", "link", "set", "dev", ifbDev, "up")
 	if output, err := cmdUp.CombinedOutput(); err != nil {

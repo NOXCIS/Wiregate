@@ -53,7 +53,7 @@ func main() {
 	flag.StringVar(&protocol, "protocol", "wg", "Protocol (wg or awg)")
 	flag.BoolVar(&remove, "remove", false, "Remove rate limits")
 	flag.BoolVar(&nuke, "nuke", false, "Remove all traffic control qdiscs from interface")
-	flag.StringVar(&config.SchedulerType, "scheduler", "hfsc", "Traffic scheduler type (htb, hfsc, or cake)")
+	flag.StringVar(&config.SchedulerType, "scheduler", "hfsc", "Traffic scheduler type (htb or hfsc). HFSC recommended for better performance.")
 	flag.StringVar(&allowedIPs, "allowed-ips", "", "Comma-separated list of allowed IPs (required)")
 	flag.Parse()
 
@@ -137,34 +137,26 @@ func main() {
 	if remove {
 		logger.Logger.Printf("Resetting (removing) rate limits for peer %s on interface %s...", peerKey, iface)
 
-		if config.SchedulerType == "cake" {
-			// CAKE uses different removal logic
-			if err := scheduler.RemoveCAKERateLimit(iface, allowedIP); err != nil {
-				logger.Logger.Printf("ERROR: Error removing CAKE rate limits: %v", err)
+		// Remove filters and classes on main interface (download side)
+		if err := scheduler.RemovePeerRateLimitOnDevice(iface, allowedIP, peerKey); err != nil {
+			logger.Logger.Printf("ERROR: Error removing rate limits on interface: %v", err)
+			os.Exit(1)
+		}
+		// If the IFB device exists, remove upload filters from it.
+		if _, err := exec.Command("ip", "link", "show", fmt.Sprintf(config.IFBFormat, iface)).CombinedOutput(); err == nil {
+			if err := scheduler.RemovePeerRateLimitOnDevice(fmt.Sprintf(config.IFBFormat, iface), allowedIP, peerKey); err != nil {
+				logger.Logger.Printf("ERROR: Error removing rate limits on IFB device: %v", err)
 				os.Exit(1)
 			}
-		} else {
-			// Remove filters and classes on main interface (download side)
-			if err := scheduler.RemovePeerRateLimitOnDevice(iface, allowedIP, peerKey); err != nil {
-				logger.Logger.Printf("ERROR: Error removing rate limits on interface: %v", err)
-				os.Exit(1)
-			}
-			// If the IFB device exists, remove upload filters from it.
-			if _, err := exec.Command("ip", "link", "show", fmt.Sprintf(config.IFBFormat, iface)).CombinedOutput(); err == nil {
-				if err := scheduler.RemovePeerRateLimitOnDevice(fmt.Sprintf(config.IFBFormat, iface), allowedIP, peerKey); err != nil {
-					logger.Logger.Printf("ERROR: Error removing rate limits on IFB device: %v", err)
+			if err := scheduler.AddDefaultFilterOnDevice(fmt.Sprintf(config.IFBFormat, iface), allowedIP); err != nil {
+				logger.Logger.Printf("ERROR: Error adding default filter on IFB device: %v", err)
 					os.Exit(1)
 				}
-				if err := scheduler.AddDefaultFilterOnDevice(fmt.Sprintf(config.IFBFormat, iface), allowedIP); err != nil {
-					logger.Logger.Printf("ERROR: Error adding default filter on IFB device: %v", err)
-					os.Exit(1)
-				}
-			}
-			// Re-add the default filter on the main interface.
-			if err := scheduler.AddDefaultFilterOnDevice(iface, allowedIP); err != nil {
-				logger.Logger.Printf("ERROR: Error adding default filter on interface: %v", err)
-				os.Exit(1)
-			}
+		}
+		// Re-add the default filter on the main interface.
+		if err := scheduler.AddDefaultFilterOnDevice(iface, allowedIP); err != nil {
+			logger.Logger.Printf("ERROR: Error adding default filter on interface: %v", err)
+			os.Exit(1)
 		}
 		logger.Logger.Printf("Successfully removed rate limits for peer %s on interface %s", peerKey, iface)
 		os.Exit(0)
@@ -191,18 +183,7 @@ func main() {
 	downloadClassID := fmt.Sprintf("1:%x2", classBase) // download class on main iface
 	uploadClassID := fmt.Sprintf("1:%x1", classBase)   // upload class on IFB device
 
-	// Handle CAKE scheduler differently - it replaces the entire qdisc setup
-	if config.SchedulerType == "cake" {
-		// CAKE qdisc is already set up by checkAndSetupRootQdisc, so we just need to add per-peer limits
-		if err := scheduler.SetupCAKEPerPeerLimits(iface, allowedIP, downloadRate, uploadRate); err != nil {
-			logger.Logger.Printf("ERROR: Error setting up CAKE per-peer limits for peer %s: %v", peerKey, err)
-			os.Exit(1)
-		}
-		logger.Logger.Printf("Successfully configured CAKE rate limiting for peer %s on interface %s", peerKey, iface)
-		os.Exit(0) // CAKE handles everything, so we exit here
-	}
-
-	// Download shaping (remains on main interface) - for HTB/HFSC only
+	// Download shaping (on main interface)
 	// Use original value to check if user wants rate limiting (0 means no limit)
 	if downloadRateOriginal > 0 {
 		logger.Logger.Printf("Setting up download rate limit: %d Kbps", downloadRate)
@@ -214,13 +195,23 @@ func main() {
 			logger.Logger.Printf("ERROR: Error setting up download rate limits for peer %s: %v", peerKey, err)
 			os.Exit(1)
 		}
+	} else if downloadRateOriginal == 0 && uploadRateOriginal > 0 {
+		// Upload-only limiting: Create an explicit high-priority download filter
+		// directing to the unlimited default class 1:99. This ensures ACKs for upload
+		// traffic have a dedicated fast path instead of going through catch-all filters.
+		logger.Logger.Printf("No download rate limit requested - adding explicit pass-through filter for download/ACKs")
+		_ = scheduler.RemoveFilter(iface, allowedIP) // Clean up any existing filters first
+		if err := scheduler.AddPassthroughFilter(iface, allowedIP); err != nil {
+			logger.Logger.Printf("WARNING: Could not add passthrough filter for download: %v", err)
+			// Continue anyway - this is an optimization, not a requirement
+		}
 	} else if downloadRateOriginal == 0 {
 		logger.Logger.Printf("No download rate limit requested (unlimited)")
 		// Only try to remove filter if it might exist
 		_ = scheduler.RemoveFilter(iface, allowedIP)
 	}
 
-	// Upload shaping section - for HTB/HFSC only (CAKE is handled above)
+	// Upload shaping section (on IFB device)
 	// Use original value to check if user wants rate limiting (0 means no limit)
 	if uploadRateOriginal > 0 {
 		logger.Logger.Printf("Setting up upload rate limit: %d Kbps", uploadRate)
@@ -264,7 +255,7 @@ func main() {
 
 	logger.Logger.Printf("Successfully configured rate limiting for peer %s on interface %s", peerKey, iface)
 	
-	// Debug: dump tc configuration
+	// Debug: dump tc configuration for main interface
 	logger.Logger.Printf("=== TC DEBUG: Current configuration on %s ===", iface)
 	if output, err := exec.Command(config.TCPath, "qdisc", "show", "dev", iface).CombinedOutput(); err == nil {
 		logger.Logger.Printf("Qdisc:\n%s", string(output))
@@ -275,7 +266,25 @@ func main() {
 	if output, err := exec.Command(config.TCPath, "filter", "show", "dev", iface).CombinedOutput(); err == nil {
 		logger.Logger.Printf("Filters:\n%s", string(output))
 	}
+	// Also show ingress filters
+	if output, err := exec.Command(config.TCPath, "filter", "show", "dev", iface, "parent", "ffff:").CombinedOutput(); err == nil {
+		logger.Logger.Printf("Ingress Filters:\n%s", string(output))
+	}
 	logger.Logger.Printf("=== End TC DEBUG ===")
+	
+	// Debug: dump tc configuration for IFB device if it exists
+	ifbDev := fmt.Sprintf(config.IFBFormat, iface)
+	if output, err := exec.Command(config.TCPath, "qdisc", "show", "dev", ifbDev).CombinedOutput(); err == nil && len(output) > 0 {
+		logger.Logger.Printf("=== TC DEBUG: Current configuration on %s ===", ifbDev)
+		logger.Logger.Printf("Qdisc:\n%s", string(output))
+		if output, err := exec.Command(config.TCPath, "class", "show", "dev", ifbDev).CombinedOutput(); err == nil {
+			logger.Logger.Printf("Classes:\n%s", string(output))
+		}
+		if output, err := exec.Command(config.TCPath, "filter", "show", "dev", ifbDev).CombinedOutput(); err == nil {
+			logger.Logger.Printf("Filters:\n%s", string(output))
+		}
+		logger.Logger.Printf("=== End TC DEBUG for %s ===", ifbDev)
+	}
 }
 
 // cleanupOnError performs emergency cleanup on the specified interface.

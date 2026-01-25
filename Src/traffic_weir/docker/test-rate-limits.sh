@@ -69,6 +69,78 @@ run_on_client() {
     fi
 }
 
+# Run command on a specific numbered client (for multi-peer tests)
+run_on_client_n() {
+    local client_num="$1"
+    shift
+    local client_container="traffic-weir-client-${client_num}"
+    
+    if command -v docker &> /dev/null; then
+        docker exec "${client_container}" bash -c "$@"
+    else
+        eval "$@"
+    fi
+}
+
+# Get peer key for a specific client number
+get_peer_key_n() {
+    local peer_num="$1"
+    local peer_info_file="/wg-keys/peer${peer_num}.info"
+    
+    if run_on_server "test -f ${peer_info_file}" 2>/dev/null; then
+        run_on_server "cat ${peer_info_file} | cut -d':' -f1"
+    else
+        run_on_server "wg show ${WG_INTERFACE} peers | sed -n '${peer_num}p'"
+    fi
+}
+
+# Get peer IP for a specific client number
+get_peer_ip() {
+    local peer_num="$1"
+    echo "10.0.0.$((peer_num + 1))"
+}
+
+# Measure bandwidth from a specific client
+measure_bandwidth_client() {
+    local client_num="$1"
+    local direction="$2"  # "upload" or "download"
+    local duration="${3:-${IPERF_DURATION}}"
+    
+    local iperf_args="-c ${SERVER_WG_IP} -t ${duration} -J"
+    if [ "$direction" = "download" ]; then
+        iperf_args="${iperf_args} -R"
+    fi
+    
+    local result
+    result=$(run_on_client_n "${client_num}" "iperf3 ${iperf_args} 2>/dev/null" || echo '{"error": "iperf failed"}')
+    
+    local bps
+    bps=$(echo "$result" | jq -r '.end.sum_received.bits_per_second // .end.sum_sent.bits_per_second // 0' 2>/dev/null)
+    
+    if [ -z "$bps" ] || [ "$bps" = "null" ] || [ "$bps" = "0" ]; then
+        echo "0"
+    else
+        echo "scale=2; $bps / 1000" | bc
+    fi
+}
+
+# Apply rate limit to a specific peer
+apply_rate_limit_peer() {
+    local peer_num="$1"
+    local upload_rate="$2"
+    local download_rate="$3"
+    local scheduler="${4:-htb}"
+    
+    local peer_key=$(get_peer_key_n "${peer_num}")
+    local peer_ip=$(get_peer_ip "${peer_num}")
+    
+    log_info "Applying rate limit to peer ${peer_num} (${peer_ip}): upload=${upload_rate}Kbps, download=${download_rate}Kbps"
+    
+    run_on_server "traffic-weir -interface ${WG_INTERFACE} -peer '${peer_key}' \
+        -upload-rate ${upload_rate} -download-rate ${download_rate} \
+        -scheduler ${scheduler} -protocol wg -allowed-ips ${peer_ip}"
+}
+
 get_peer_key() {
     local peer_info_file="/wg-keys/peer1.info"
     if [ -f "${peer_info_file}" ]; then
@@ -353,9 +425,171 @@ test_low_rate_limit() {
     fi
 }
 
-# Test 8: Nuke Interface
+# Test 8: Multi-Peer Different Rates (peers sharing same interface with different limits)
+test_multi_peer_different_rates() {
+    log_test "Test 8: Multi-Peer Different Rates (2 peers, different limits)"
+    
+    nuke_interface
+    sleep 1
+    
+    # Check if client-2 container is available
+    if ! docker ps --format '{{.Names}}' | grep -q "traffic-weir-client-2"; then
+        log_warn "Client-2 container not available, skipping multi-peer test"
+        add_test_result "Multi-Peer Different Rates" "true" "Skipped: client-2 not available"
+        return 0
+    fi
+    
+    # Apply different rate limits to peer 1 and peer 2
+    # Peer 1: 3 Mbps download
+    # Peer 2: 8 Mbps download
+    local peer1_rate=3000
+    local peer2_rate=8000
+    
+    log_info "Setting Peer 1 (10.0.0.2) to ${peer1_rate} Kbps download"
+    apply_rate_limit_peer 1 0 ${peer1_rate} "htb"
+    
+    log_info "Setting Peer 2 (10.0.0.3) to ${peer2_rate} Kbps download"
+    apply_rate_limit_peer 2 0 ${peer2_rate} "htb"
+    
+    sleep 2
+    
+    # Measure bandwidth for each peer
+    log_info "Measuring Peer 1 bandwidth..."
+    local peer1_bw=$(measure_bandwidth_client 1 "download" 8)
+    
+    log_info "Measuring Peer 2 bandwidth..."
+    local peer2_bw=$(measure_bandwidth_client 2 "download" 8)
+    
+    log_info "Peer 1: Target ${peer1_rate} Kbps, Measured ${peer1_bw} Kbps"
+    log_info "Peer 2: Target ${peer2_rate} Kbps, Measured ${peer2_bw} Kbps"
+    
+    local all_ok=true
+    local details="Peer1:${peer1_bw}/${peer1_rate}Kbps Peer2:${peer2_bw}/${peer2_rate}Kbps"
+    
+    # Check peer 1 rate (tolerance 30%)
+    if ! check_rate_within_tolerance "$peer1_bw" "$peer1_rate" 30; then
+        log_error "Peer 1 rate not within tolerance"
+        all_ok=false
+    fi
+    
+    # Check peer 2 rate (tolerance 30%)
+    if ! check_rate_within_tolerance "$peer2_bw" "$peer2_rate" 30; then
+        log_error "Peer 2 rate not within tolerance"
+        all_ok=false
+    fi
+    
+    # Additional check: rates should be significantly different
+    local rate_diff=$(echo "scale=2; ($peer2_bw - $peer1_bw)" | bc)
+    if (( $(echo "$rate_diff < 2000" | bc -l) )); then
+        log_warn "Rate difference between peers is less than expected: ${rate_diff} Kbps"
+    fi
+    
+    if [ "$all_ok" = true ]; then
+        add_test_result "Multi-Peer Different Rates" "true" "${details}"
+        return 0
+    else
+        add_test_result "Multi-Peer Different Rates" "false" "${details}"
+        return 1
+    fi
+}
+
+# Test 9: Multi-Interface Rate Limiting (peers on different interfaces)
+test_multi_interface_rates() {
+    log_test "Test 9: Multi-Interface Rate Limiting (wg0 vs wg1)"
+    
+    # Check if server-wg1 and client-4 containers are available
+    if ! docker ps --format '{{.Names}}' | grep -q "traffic-weir-server-wg1"; then
+        log_warn "Server-wg1 container not available, skipping multi-interface test"
+        add_test_result "Multi-Interface Rate Limiting" "true" "Skipped: server-wg1 not available (use --profile multi-interface)"
+        return 0
+    fi
+    
+    if ! docker ps --format '{{.Names}}' | grep -q "traffic-weir-client-4"; then
+        log_warn "Client-4 container not available, skipping multi-interface test"
+        add_test_result "Multi-Interface Rate Limiting" "true" "Skipped: client-4 not available"
+        return 0
+    fi
+    
+    nuke_interface
+    # Also nuke wg1
+    docker exec traffic-weir-server-wg1 traffic-weir -interface wg1 -nuke 2>/dev/null || true
+    sleep 1
+    
+    # Apply different rate limits to peers on different interfaces
+    # wg0: Peer 1 (10.0.0.2) at 4 Mbps download
+    # wg1: Peer 4 (10.1.0.2) at 10 Mbps download
+    local wg0_rate=4000
+    local wg1_rate=10000
+    
+    # Get peer keys
+    local peer1_key=$(run_on_server "wg show wg0 peers | head -1")
+    local peer4_key=$(docker exec traffic-weir-server-wg1 wg show wg1 peers | head -1)
+    
+    if [ -z "$peer1_key" ] || [ -z "$peer4_key" ]; then
+        log_error "Could not get peer keys"
+        add_test_result "Multi-Interface Rate Limiting" "false" "Could not get peer keys"
+        return 1
+    fi
+    
+    log_info "Setting wg0 peer (10.0.0.2) to ${wg0_rate} Kbps download"
+    run_on_server "traffic-weir -interface wg0 -peer '${peer1_key}' -upload-rate 0 -download-rate ${wg0_rate} -scheduler htb -protocol wg -allowed-ips 10.0.0.2"
+    
+    log_info "Setting wg1 peer (10.1.0.2) to ${wg1_rate} Kbps download"
+    docker exec traffic-weir-server-wg1 traffic-weir -interface wg1 -peer "${peer4_key}" -upload-rate 0 -download-rate ${wg1_rate} -scheduler htb -protocol wg -allowed-ips 10.1.0.2
+    
+    sleep 2
+    
+    # Measure bandwidth for each interface
+    log_info "Measuring wg0 peer bandwidth..."
+    local wg0_result
+    wg0_result=$(docker exec traffic-weir-client-1 iperf3 -c 10.0.0.1 -t 8 -R -J 2>/dev/null || echo '{"error": "iperf failed"}')
+    local wg0_bps
+    wg0_bps=$(echo "$wg0_result" | jq -r '.end.sum_received.bits_per_second // 0' 2>/dev/null)
+    local wg0_bw=$(echo "scale=2; $wg0_bps / 1000" | bc)
+    
+    log_info "Measuring wg1 peer bandwidth..."
+    local wg1_result
+    wg1_result=$(docker exec traffic-weir-client-4 iperf3 -c 10.1.0.1 -t 8 -R -J 2>/dev/null || echo '{"error": "iperf failed"}')
+    local wg1_bps
+    wg1_bps=$(echo "$wg1_result" | jq -r '.end.sum_received.bits_per_second // 0' 2>/dev/null)
+    local wg1_bw=$(echo "scale=2; $wg1_bps / 1000" | bc)
+    
+    log_info "wg0: Target ${wg0_rate} Kbps, Measured ${wg0_bw} Kbps"
+    log_info "wg1: Target ${wg1_rate} Kbps, Measured ${wg1_bw} Kbps"
+    
+    local all_ok=true
+    local details="wg0:${wg0_bw}/${wg0_rate}Kbps wg1:${wg1_bw}/${wg1_rate}Kbps"
+    
+    # Check wg0 rate (tolerance 30%)
+    if ! check_rate_within_tolerance "$wg0_bw" "$wg0_rate" 30; then
+        log_error "wg0 rate not within tolerance"
+        all_ok=false
+    fi
+    
+    # Check wg1 rate (tolerance 30%)
+    if ! check_rate_within_tolerance "$wg1_bw" "$wg1_rate" 30; then
+        log_error "wg1 rate not within tolerance"
+        all_ok=false
+    fi
+    
+    # Verify isolation: wg1 should be significantly faster than wg0
+    local rate_diff=$(echo "scale=2; ($wg1_bw - $wg0_bw)" | bc)
+    if (( $(echo "$rate_diff < 3000" | bc -l) )); then
+        log_warn "Rate difference between interfaces is less than expected: ${rate_diff} Kbps"
+    fi
+    
+    if [ "$all_ok" = true ]; then
+        add_test_result "Multi-Interface Rate Limiting" "true" "${details}"
+        return 0
+    else
+        add_test_result "Multi-Interface Rate Limiting" "false" "${details}"
+        return 1
+    fi
+}
+
+# Test 10: Nuke Interface
 test_nuke_interface() {
-    log_test "Test 8: Nuke Interface (cleanup)"
+    log_test "Test 10: Nuke Interface (cleanup)"
     
     nuke_interface
     sleep 1
@@ -419,6 +653,8 @@ test_upload_rate_limit || true
 test_both_rate_limits || true
 test_remove_rate_limits || true
 test_low_rate_limit || true
+test_multi_peer_different_rates || true
+test_multi_interface_rates || true
 test_nuke_interface || true
 
 # ============================================================
