@@ -58,14 +58,29 @@ func RemovePeerRateLimitOnDevice(dev, allowedIP, peerKey string) error {
 				}
 			}
 
-			// Also try to remove filters by matching criteria (more aggressive approach)
-			removeByMatchCmd := exec.Command(config.TCPath, "filter", "del", "dev", dev,
-				"parent", "1:", "protocol", protocol, "prio", "1",
-				"u32", "match", matchType, "dst", ipOnly)
-			if output, err := removeByMatchCmd.CombinedOutput(); err != nil {
-				logger.Logger.Printf("Note: Filter removal by match criteria returned: %v, output: %s (may not exist)", err, string(output))
+			// Try to remove filters by type - flower first (since creation prefers flower), then u32
+			// Add CIDR mask for exact matching
+			ipWithMask := ipOnly + "/32"
+			if strings.Contains(ipOnly, ":") {
+				ipWithMask = ipOnly + "/128"
+			}
+
+			// Try flower removal first
+			flowerRemoveCmd := exec.Command(config.TCPath, "filter", "del", "dev", dev,
+				"parent", "1:", "protocol", protocol, "prio", "1", "flower")
+			if flowerOutput, err := flowerRemoveCmd.CombinedOutput(); err != nil {
+				logger.Logger.Printf("Note: Flower filter removal returned: %v, output: %s (trying u32 next)", err, string(flowerOutput))
+				// Fall back to u32 removal
+				u32RemoveCmd := exec.Command(config.TCPath, "filter", "del", "dev", dev,
+					"parent", "1:", "protocol", protocol, "prio", "1",
+					"u32", "match", matchType, "dst", ipWithMask)
+				if output, err := u32RemoveCmd.CombinedOutput(); err != nil {
+					logger.Logger.Printf("Note: u32 filter removal returned: %v, output: %s (may not exist)", err, string(output))
+				} else {
+					logger.Logger.Printf("Successfully removed u32 filters by match criteria")
+				}
 			} else {
-				logger.Logger.Printf("Successfully removed filters by match criteria")
+				logger.Logger.Printf("Successfully removed flower filters")
 			}
 
 			// Check if class exists before trying to remove it
@@ -84,14 +99,15 @@ func RemovePeerRateLimitOnDevice(dev, allowedIP, peerKey string) error {
 					logger.Logger.Printf("Warning: Error removing class %s: %v, output: %s", downloadClassID, err, string(output))
 
 					// If class is "in use", try to force remove it by first removing all filters again
-					if strings.Contains(string(output), "in use") {
+					if strings.Contains(string(output), "in use") || strings.Contains(string(output), "busy") {
 						logger.Logger.Printf("Class %s is in use, attempting to remove remaining filters", downloadClassID)
 
-						// Try to remove any remaining filters that might be using this class
-						forceRemoveCmd := exec.Command(config.TCPath, "filter", "del", "dev", dev,
+						// Try flower first, then u32
+						exec.Command(config.TCPath, "filter", "del", "dev", dev,
+							"parent", "1:", "protocol", protocol, "prio", "1", "flower").Run()
+						exec.Command(config.TCPath, "filter", "del", "dev", dev,
 							"parent", "1:", "protocol", protocol, "prio", "1",
-							"u32", "match", matchType, "dst", ipOnly)
-						forceRemoveCmd.Run() // Ignore errors
+							"u32", "match", matchType, "dst", ipWithMask).Run()
 
 						// Wait and try class removal again
 						time.Sleep(100 * time.Millisecond)
@@ -142,14 +158,29 @@ func RemovePeerRateLimitOnDevice(dev, allowedIP, peerKey string) error {
 				}
 			}
 
-			// Also try to remove filters by matching criteria (more aggressive approach)
-			removeByMatchCmd := exec.Command(config.TCPath, "filter", "del", "dev", dev,
-				"parent", "1:", "protocol", protocol, "prio", "1",
-				"u32", "match", matchType, "src", ipOnly)
-			if output, err := removeByMatchCmd.CombinedOutput(); err != nil {
-				logger.Logger.Printf("Note: Filter removal by match criteria returned: %v, output: %s (may not exist)", err, string(output))
+			// Try to remove filters by type - flower first (since creation prefers flower), then u32
+			// Add CIDR mask for exact matching
+			ipWithMaskUpload := ipOnly + "/32"
+			if strings.Contains(ipOnly, ":") {
+				ipWithMaskUpload = ipOnly + "/128"
+			}
+
+			// Try flower removal first
+			flowerRemoveCmdUpload := exec.Command(config.TCPath, "filter", "del", "dev", dev,
+				"parent", "1:", "protocol", protocol, "prio", "1", "flower")
+			if flowerOutputUpload, err := flowerRemoveCmdUpload.CombinedOutput(); err != nil {
+				logger.Logger.Printf("Note: Flower filter removal returned: %v, output: %s (trying u32 next)", err, string(flowerOutputUpload))
+				// Fall back to u32 removal
+				u32RemoveCmdUpload := exec.Command(config.TCPath, "filter", "del", "dev", dev,
+					"parent", "1:", "protocol", protocol, "prio", "1",
+					"u32", "match", matchType, "src", ipWithMaskUpload)
+				if output, err := u32RemoveCmdUpload.CombinedOutput(); err != nil {
+					logger.Logger.Printf("Note: u32 filter removal returned: %v, output: %s (may not exist)", err, string(output))
+				} else {
+					logger.Logger.Printf("Successfully removed u32 filters by match criteria")
+				}
 			} else {
-				logger.Logger.Printf("Successfully removed filters by match criteria")
+				logger.Logger.Printf("Successfully removed flower filters")
 			}
 
 			// Check if class exists before trying to remove it
@@ -168,14 +199,15 @@ func RemovePeerRateLimitOnDevice(dev, allowedIP, peerKey string) error {
 					logger.Logger.Printf("Warning: Error removing class %s: %v, output: %s", uploadClassID, err, string(output))
 
 					// If class is "in use", try to force remove it by first removing all filters again
-					if strings.Contains(string(output), "in use") {
+					if strings.Contains(string(output), "in use") || strings.Contains(string(output), "busy") {
 						logger.Logger.Printf("Class %s is in use, attempting to remove remaining filters", uploadClassID)
 
-						// Try to remove any remaining filters that might be using this class
-						forceRemoveCmd := exec.Command(config.TCPath, "filter", "del", "dev", dev,
+						// Try flower first, then u32
+						exec.Command(config.TCPath, "filter", "del", "dev", dev,
+							"parent", "1:", "protocol", protocol, "prio", "1", "flower").Run()
+						exec.Command(config.TCPath, "filter", "del", "dev", dev,
 							"parent", "1:", "protocol", protocol, "prio", "1",
-							"u32", "match", matchType, "src", ipOnly)
-						forceRemoveCmd.Run() // Ignore errors
+							"u32", "match", matchType, "src", ipWithMaskUpload).Run()
 
 						// Wait and try class removal again
 						time.Sleep(100 * time.Millisecond)

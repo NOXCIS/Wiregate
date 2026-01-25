@@ -48,7 +48,7 @@ fi
 SERVER_PRIVATE_KEY=$(cat "${WG_KEYS_DIR}/server.key")
 SERVER_PUBLIC_KEY=$(cat "${WG_KEYS_DIR}/server.pub")
 
-# Create base WireGuard configuration
+# Create base WireGuard configuration (without peers initially)
 log_info "Creating WireGuard server configuration..."
 cat > "${WG_CONFIG_DIR}/${WG_INTERFACE}.conf" << EOF
 [Interface]
@@ -59,60 +59,11 @@ EOF
 
 chmod 600 "${WG_CONFIG_DIR}/${WG_INTERFACE}.conf"
 
-# Wait for client public keys and add peers
-add_peer() {
-    local peer_id=$1
-    local client_ip=$2
-    local client_pub_file="${WG_KEYS_DIR}/client${peer_id}.pub"
-    
-    log_info "Waiting for client ${peer_id} public key (${client_pub_file})..."
-    
-    local timeout=120
-    local elapsed=0
-    while [ ! -f "${client_pub_file}" ]; do
-        if [ $elapsed -ge $timeout ]; then
-            log_warn "Timeout waiting for client ${peer_id} public key"
-            return 1
-        fi
-        sleep 1
-        elapsed=$((elapsed + 1))
-        if [ $((elapsed % 10)) -eq 0 ]; then
-            log_info "  Still waiting for client ${peer_id} key... (${elapsed}s)"
-        fi
-    done
-    
-    local client_public_key=$(cat "${client_pub_file}")
-    log_info "Client ${peer_id} public key received: ${client_public_key}"
-    
-    # Add peer to configuration
-    cat >> "${WG_CONFIG_DIR}/${WG_INTERFACE}.conf" << EOF
-
-[Peer]
-# Client ${peer_id}
-PublicKey = ${client_public_key}
-AllowedIPs = ${client_ip}/32
-EOF
-
-    log_info "Added peer ${peer_id} with IP ${client_ip}"
-    
-    # Save peer info for traffic-weir
-    echo "${client_public_key}:${client_ip}" > "${WG_KEYS_DIR}/peer${peer_id}.info"
-    
-    return 0
-}
-
-# Add peers based on NUM_PEERS
-for i in $(seq 1 ${NUM_PEERS}); do
-    # Calculate client IP (10.0.0.2, 10.0.0.3, etc.)
-    client_ip="10.0.0.$((i + 1))"
-    add_peer "${i}" "${client_ip}" || true
-done
-
 # Signal that server configuration is ready
 touch "${WG_KEYS_DIR}/server.ready"
 log_info "Server configuration complete"
 
-# Start WireGuard interface
+# Start WireGuard interface FIRST (before waiting for clients)
 log_info "Starting WireGuard interface ${WG_INTERFACE}..."
 
 # Try wg-quick first, fall back to manual setup
@@ -139,6 +90,52 @@ else
     
     log_info "WireGuard interface started manually"
 fi
+
+# Function to add a peer dynamically
+add_peer() {
+    local peer_id=$1
+    local client_ip=$2
+    local client_pub_file="${WG_KEYS_DIR}/client${peer_id}.pub"
+    
+    if [ ! -f "${client_pub_file}" ]; then
+        return 1
+    fi
+    
+    # Check if already added
+    if [ -f "${WG_KEYS_DIR}/peer${peer_id}.info" ]; then
+        return 0
+    fi
+    
+    local client_public_key=$(cat "${client_pub_file}")
+    log_info "Client ${peer_id} public key received: ${client_public_key}"
+    
+    # Add peer dynamically to running interface
+    wg set "${WG_INTERFACE}" peer "${client_public_key}" allowed-ips "${client_ip}/32"
+    
+    # Update config file for persistence
+    cat >> "${WG_CONFIG_DIR}/${WG_INTERFACE}.conf" << EOF
+
+[Peer]
+# Client ${peer_id}
+PublicKey = ${client_public_key}
+AllowedIPs = ${client_ip}/32
+EOF
+
+    log_info "Added peer ${peer_id} with IP ${client_ip}"
+    
+    # Save peer info for traffic-weir
+    echo "${client_public_key}:${client_ip}" > "${WG_KEYS_DIR}/peer${peer_id}.info"
+    
+    return 0
+}
+
+# Watch for client keys and add them dynamically (non-blocking)
+add_peers_dynamically() {
+    for i in $(seq 1 ${NUM_PEERS}); do
+        client_ip="10.0.0.$((i + 1))"
+        add_peer "${i}" "${client_ip}" || true
+    done
+}
 
 # Show interface status
 log_info "WireGuard interface status:"
@@ -190,7 +187,8 @@ watch_for_peers() {
 # Keep script running to maintain logs and watch for new peers
 ITERATION=0
 while true; do
-    # Watch for new peers
+    # Watch for new peers (both dynamic and expected clients)
+    add_peers_dynamically
     watch_for_peers
     
     # Log status every 30 seconds

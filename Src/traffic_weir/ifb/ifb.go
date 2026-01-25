@@ -102,9 +102,12 @@ func AddIngressRedirect(realDev, allowedIP, ifb string) error {
 	ipOnly := strings.Split(allowedIP, "/")[0]
 	protocol := "ip"
 	matchType := "ip"
+	// Add CIDR mask for exact IP matching (required for u32 filter precision)
+	ipWithMask := ipOnly + "/32"
 	if strings.Contains(ipOnly, ":") {
 		protocol = "ipv6"
 		matchType = "ip6"
+		ipWithMask = ipOnly + "/128"
 	}
 
 	// Remove any existing redirect filters for this IP
@@ -127,7 +130,7 @@ func AddIngressRedirect(realDev, allowedIP, ifb string) error {
 			"protocol", protocol,
 			"prio", "1",
 			"u32",
-			"match", matchType, "src", ipOnly,
+			"match", matchType, "src", ipWithMask,
 			"action", "mirred", "egress", "redirect", "dev", ifb)
 
 		if output, err := filterCmd.CombinedOutput(); err == nil {
@@ -160,14 +163,17 @@ func SetupBasicTCShaping(dev, allowedIP string, rateKbps int64) error {
 	ipOnly := strings.Split(allowedIP, "/")[0]
 	protocol := "ip"
 	matchType := "ip"
+	// Add CIDR mask for exact IP matching
+	ipWithMask := ipOnly + "/32"
 	if strings.Contains(ipOnly, ":") {
 		protocol = "ipv6"
 		matchType = "ip6"
+		ipWithMask = ipOnly + "/128"
 	}
 
 	filterCmd := exec.Command(config.TCPath, "filter", "add", "dev", dev, "parent", "ffff:",
 		"protocol", protocol, "prio", "1", "u32",
-		"match", matchType, "src", allowedIP,
+		"match", matchType, "src", ipWithMask,
 		"police", "rate", fmt.Sprintf("%dbit", rateBits),
 		"burst", fmt.Sprintf("%d", burst),
 		"drop", "flowid", ":1")

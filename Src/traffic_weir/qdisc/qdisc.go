@@ -56,23 +56,25 @@ func EnsureIPv6Support(dev string) error {
 }
 
 // AddDualStackSupport adds both IPv4 and IPv6 filter support to the qdisc
+// NOTE: These are catch-all/fallback filters with LOW priority (high number)
+// Per-IP filters should use priority 1-10 to be evaluated FIRST
 func AddDualStackSupport(dev string) error {
-	// Add IPv4 base filter at priority 1 to establish IPv4 filter chain
+	// Add IPv4 base filter at priority 100 (low priority - catch-all for unmatched traffic)
+	// Per-IP filters at priority 1 will be evaluated first
 	ipv4Cmd := exec.Command(config.TCPath, "filter", "add", "dev", dev,
-		"protocol", "ip", "parent", "1:", "prio", "1",
+		"protocol", "ip", "parent", "1:", "prio", "100",
 		"u32", "match", "u32", "0", "0", "flowid", "1:99")
 	if output, err := ipv4Cmd.CombinedOutput(); err != nil {
 		logger.Logger.Printf("WARNING: Could not add IPv4 base filter: %v, output: %s", err, string(output))
 	}
 	
-	// Add IPv6 base filter at priority 2 (different from IPv4 priority)
-	// IPv6 and IPv4 cannot share the same priority level
-	// Use ip6 src ::/0 to match all IPv6 traffic (correct IPv6 syntax)
+	// Add IPv6 base filter at priority 101 (low priority - catch-all)
+	// Per-IP filters at priority 2 will be evaluated first
 	ipv6Cmd := exec.Command(config.TCPath, "filter", "add", "dev", dev,
-		"protocol", "ipv6", "parent", "1:", "prio", "2",
+		"protocol", "ipv6", "parent", "1:", "prio", "101",
 		"u32", "match", "ip6", "src", "::/0", "flowid", "1:99")
 	if output, err := ipv6Cmd.CombinedOutput(); err != nil {
-		logger.Logger.Printf("WARNING: Could not add IPv6 base filter at priority 2: %v, output: %s", err, string(output))
+		logger.Logger.Printf("WARNING: Could not add IPv6 base filter at priority 101: %v, output: %s", err, string(output))
 		// Don't return error - IPv6 might not be supported on this system
 	}
 	
@@ -236,6 +238,51 @@ func SetupRootQdisc(dev string) error {
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("failed to set up root qdisc on %s: %v\nOutput: %s", dev, err, output)
+	}
+
+	// Create root class 1:1 with maximum bandwidth (required for HTB/HFSC hierarchy)
+	// This is the parent class for all per-peer rate limiting classes
+	maxRate := "10gbit" // 10 Gbps maximum for the interface
+	switch config.SchedulerType {
+	case "hfsc":
+		// Note: Only use "sc rate" without "ul rate" to avoid double-limiting on IFB devices
+		rootClassCmd := exec.Command(config.TCPath, "class", "add", "dev", dev,
+			"parent", "1:", "classid", "1:1",
+			"hfsc", "sc", "rate", maxRate)
+		if output, err := rootClassCmd.CombinedOutput(); err != nil {
+			logger.Logger.Printf("WARNING: Could not create root class 1:1: %v, output: %s", err, string(output))
+		} else {
+			logger.Logger.Printf("Created root class 1:1 on %s with rate %s", dev, maxRate)
+		}
+		// Create default class 1:99 for unclassified traffic
+		defaultClassCmd := exec.Command(config.TCPath, "class", "add", "dev", dev,
+			"parent", "1:1", "classid", "1:99",
+			"hfsc", "sc", "rate", maxRate)
+		if output, err := defaultClassCmd.CombinedOutput(); err != nil {
+			logger.Logger.Printf("WARNING: Could not create default class 1:99: %v, output: %s", err, string(output))
+		} else {
+			logger.Logger.Printf("Created default class 1:99 on %s", dev)
+		}
+	case "htb":
+		fallthrough
+	default:
+		rootClassCmd := exec.Command(config.TCPath, "class", "add", "dev", dev,
+			"parent", "1:", "classid", "1:1",
+			"htb", "rate", maxRate, "ceil", maxRate)
+		if output, err := rootClassCmd.CombinedOutput(); err != nil {
+			logger.Logger.Printf("WARNING: Could not create root class 1:1: %v, output: %s", err, string(output))
+		} else {
+			logger.Logger.Printf("Created root class 1:1 on %s with rate %s", dev, maxRate)
+		}
+		// Create default class 1:99 for unclassified traffic
+		defaultClassCmd := exec.Command(config.TCPath, "class", "add", "dev", dev,
+			"parent", "1:1", "classid", "1:99",
+			"htb", "rate", maxRate, "ceil", maxRate)
+		if output, err := defaultClassCmd.CombinedOutput(); err != nil {
+			logger.Logger.Printf("WARNING: Could not create default class 1:99: %v, output: %s", err, string(output))
+		} else {
+			logger.Logger.Printf("Created default class 1:99 on %s", dev)
+		}
 	}
 
 	// Add dual-stack support immediately after creating the qdisc

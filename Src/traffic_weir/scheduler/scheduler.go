@@ -24,13 +24,12 @@ func CreateClass(dev, classID string, rateKbps int64) error {
 
 	logger.Logger.Printf("Acquired scheduler lock for device %s", dev)
 
-	// Validate rate before creating class
-	rate, err := ValidateRate(rateKbps)
-	if err != nil {
-		return fmt.Errorf("invalid rate for class creation: %v", err)
+	// Rate should already be validated by caller, but ensure it's positive
+	if rateKbps <= 0 {
+		return fmt.Errorf("invalid rate for class creation: rate must be positive, got %d", rateKbps)
 	}
 
-	rateBits := rate * 1000 // Convert Kb/s to bits/s
+	rateBits := rateKbps * 1000 // Convert Kb/s to bits/s
 
 	// Parse just the numeric part after the colon
 	parts := strings.Split(classID, ":")
@@ -45,7 +44,7 @@ func CreateClass(dev, classID string, rateKbps int64) error {
 
 	// Format class ID in proper hexadecimal format (1:xxxx where xxxx is a 4-digit hex number)
 	classIDHex := fmt.Sprintf("1:%04x", classNum)
-	logger.Logger.Printf("Creating class on device %s with classID %s and rate %d Kbps", dev, classIDHex, rate)
+	logger.Logger.Printf("Creating class on device %s with classID %s and rate %d Kbps", dev, classIDHex, rateKbps)
 
 	switch config.SchedulerType {
 	case "cake":
@@ -54,28 +53,29 @@ func CreateClass(dev, classID string, rateKbps int64) error {
 		logger.Logger.Printf("CAKE scheduler doesn't use classes - using filter-based rate limiting")
 		return nil
 	case "hfsc":
+		// Per-peer classes are children of root class 1:1
+		// Note: Only use "sc rate" without "ul rate" to avoid double-limiting on IFB devices
 		modifyCmd := exec.Command(config.TCPath, "class", "change", "dev", dev,
-			"parent", "1:", "classid", classIDHex,
-			"hfsc", "sc", "rate", fmt.Sprintf("%dbit", rateBits),
-			"ul", "rate", fmt.Sprintf("%dbit", rateBits))
+			"parent", "1:1", "classid", classIDHex,
+			"hfsc", "sc", "rate", fmt.Sprintf("%dbit", rateBits))
 		if err := modifyCmd.Run(); err != nil {
 			createCmd := exec.Command(config.TCPath, "class", "add", "dev", dev,
-				"parent", "1:", "classid", classIDHex,
-				"hfsc", "sc", "rate", fmt.Sprintf("%dbit", rateBits),
-				"ul", "rate", fmt.Sprintf("%dbit", rateBits))
+				"parent", "1:1", "classid", classIDHex,
+				"hfsc", "sc", "rate", fmt.Sprintf("%dbit", rateBits))
 			output, err := createCmd.CombinedOutput()
 			if err != nil {
 				return fmt.Errorf("failed to add hfsc traffic class on %s: %v\nOutput: %s", dev, err, output)
 			}
 		}
 	default:
+		// Per-peer classes are children of root class 1:1
 		modifyCmd := exec.Command(config.TCPath, "class", "change", "dev", dev,
-			"parent", "1:", "classid", classIDHex,
+			"parent", "1:1", "classid", classIDHex,
 			"htb", "rate", fmt.Sprintf("%dbit", rateBits),
 			"burst", "15k", "ceil", fmt.Sprintf("%dbit", rateBits))
 		if err := modifyCmd.Run(); err != nil {
 			createCmd := exec.Command(config.TCPath, "class", "add", "dev", dev,
-				"parent", "1:", "classid", classIDHex,
+				"parent", "1:1", "classid", classIDHex,
 				"htb", "rate", fmt.Sprintf("%dbit", rateBits),
 				"burst", "15k", "ceil", fmt.Sprintf("%dbit", rateBits))
 			output, err := createCmd.CombinedOutput()
@@ -99,42 +99,68 @@ func TryAddFiltersForIP(dev, classID, peer string, uploadRate, downloadRate int6
 	ipOnly := strings.Split(peer, "/")[0]
 	protocol := "ip"
 	matchType := "ip"
-	priority := "1" // IPv4 uses priority 1
+	// Use priority 1 for per-IP filters (lower number = higher priority in tc)
+	// The catch-all filter in AddDualStackSupport uses priority 100 (lower priority)
+	priority := "1"
+	
+	// Add /32 mask for exact IP match (required for u32 filter to work correctly)
+	ipWithMask := ipOnly + "/32"
 
 	if strings.Contains(ipOnly, ":") {
 		protocol = "ipv6"
 		matchType = "ip6"
-		priority = "2" // IPv6 uses priority 2 (different from IPv4)
+		priority = "2" // IPv6 uses priority 2
+		ipWithMask = ipOnly + "/128" // IPv6 uses /128 for single host
 	}
 
 	if uploadRate > 0 {
-		logger.Logger.Printf("Adding upload filter for %s on %s", ipOnly, dev)
+		logger.Logger.Printf("Adding upload filter for %s on %s (flowid %s)", ipWithMask, dev, classID)
+		// Try flower classifier first (more reliable with virtual interfaces)
 		filterCmd := exec.CommandContext(ctx, config.TCPath, "filter", "add", "dev", dev,
 			"protocol", protocol, "parent", "1:", "prio", priority,
-			"u32", "match", matchType, "src", ipOnly,
-			"flowid", classID)
-		if output, err := filterCmd.CombinedOutput(); err != nil {
-			logger.Logger.Printf("Failed upload filter command: %s %s", config.TCPath,
-				strings.Join(filterCmd.Args[1:], " "))
-			return fmt.Errorf("failed to add upload filter on %s: %v\nCommand output: %s",
-				dev, err, string(output))
+			"flower", "src_ip", ipWithMask,
+			"classid", classID)
+		output, err := filterCmd.CombinedOutput()
+		if err != nil {
+			// Fallback to u32 if flower is not available
+			logger.Logger.Printf("Flower filter failed, trying u32: %v", err)
+			filterCmd = exec.CommandContext(ctx, config.TCPath, "filter", "add", "dev", dev,
+				"protocol", protocol, "parent", "1:", "prio", priority,
+				"u32", "match", matchType, "src", ipWithMask,
+				"flowid", classID)
+			if output, err = filterCmd.CombinedOutput(); err != nil {
+				logger.Logger.Printf("Failed upload filter command: %s %s", config.TCPath,
+					strings.Join(filterCmd.Args[1:], " "))
+				return fmt.Errorf("failed to add upload filter on %s: %v\nCommand output: %s",
+					dev, err, string(output))
+			}
 		}
-		logger.Logger.Printf("Successfully added upload filter for %s on %s", ipOnly, dev)
+		logger.Logger.Printf("Successfully added upload filter for %s on %s", ipWithMask, dev)
 	}
 
 	if downloadRate > 0 {
-		logger.Logger.Printf("Adding download filter for %s on %s", ipOnly, dev)
+		logger.Logger.Printf("Adding download filter for %s on %s (flowid %s)", ipWithMask, dev, classID)
+		// Try flower classifier first (more reliable with virtual interfaces)
 		filterCmd := exec.CommandContext(ctx, config.TCPath, "filter", "add", "dev", dev,
 			"protocol", protocol, "parent", "1:", "prio", priority,
-			"u32", "match", matchType, "dst", ipOnly,
-			"flowid", classID)
-		if output, err := filterCmd.CombinedOutput(); err != nil {
-			logger.Logger.Printf("Failed download filter command: %s %s", config.TCPath,
-				strings.Join(filterCmd.Args[1:], " "))
-			return fmt.Errorf("failed to add download filter on %s: %v\nCommand output: %s",
-				dev, err, string(output))
+			"flower", "dst_ip", ipWithMask,
+			"classid", classID)
+		output, err := filterCmd.CombinedOutput()
+		if err != nil {
+			// Fallback to u32 if flower is not available
+			logger.Logger.Printf("Flower filter failed, trying u32: %v", err)
+			filterCmd = exec.CommandContext(ctx, config.TCPath, "filter", "add", "dev", dev,
+				"protocol", protocol, "parent", "1:", "prio", priority,
+				"u32", "match", matchType, "dst", ipWithMask,
+				"flowid", classID)
+			if output, err = filterCmd.CombinedOutput(); err != nil {
+				logger.Logger.Printf("Failed download filter command: %s %s", config.TCPath,
+					strings.Join(filterCmd.Args[1:], " "))
+				return fmt.Errorf("failed to add download filter on %s: %v\nCommand output: %s",
+					dev, err, string(output))
+			}
 		}
-		logger.Logger.Printf("Successfully added download filter for %s on %s", ipOnly, dev)
+		logger.Logger.Printf("Successfully added download filter for %s on %s", ipWithMask, dev)
 	}
 
 	if strings.Contains(ipOnly, ":") {

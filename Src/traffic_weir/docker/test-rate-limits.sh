@@ -375,10 +375,41 @@ test_nuke_interface() {
 }
 
 # ============================================================
+# Pre-test Verification
+# ============================================================
+
+# Wait for WireGuard handshake to complete (safety net in addition to healthchecks)
+wait_for_handshake() {
+    log_info "Waiting for WireGuard handshake to complete..."
+    local timeout=60
+    local elapsed=0
+    
+    while [ $elapsed -lt $timeout ]; do
+        local handshake
+        handshake=$(run_on_client "wg show ${WG_INTERFACE} latest-handshakes 2>/dev/null | awk '{print \$2}' | head -1")
+        
+        if [ -n "$handshake" ] && [ "$handshake" != "0" ]; then
+            log_info "WireGuard handshake complete (${handshake}s ago)"
+            return 0
+        fi
+        
+        sleep 2
+        elapsed=$((elapsed + 2))
+        log_info "Still waiting for handshake... (${elapsed}s/${timeout}s)"
+    done
+    
+    log_warn "Timeout waiting for handshake after ${timeout}s, proceeding anyway..."
+    return 1
+}
+
+# ============================================================
 # Run All Tests
 # ============================================================
 
 log_info "Starting rate limiting tests..."
+
+# Wait for WireGuard handshake before running tests
+wait_for_handshake
 
 # Run tests
 test_connectivity || true

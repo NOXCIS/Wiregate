@@ -34,14 +34,16 @@ func main() {
 	}()
 
 	var (
-		peerKey      string
-		uploadRate   int64
-		downloadRate int64
-		protocol     string
-		remove       bool
-		nuke         bool
-		allowedIPs   string // New flag for directly specifying allowed IPs
-		err          error
+		peerKey            string
+		uploadRate         int64
+		downloadRate       int64
+		uploadRateOriginal int64 // Track original values to detect "unlimited" (0)
+		downloadRateOriginal int64
+		protocol           string
+		remove             bool
+		nuke               bool
+		allowedIPs         string // New flag for directly specifying allowed IPs
+		err                error
 	)
 
 	flag.StringVar(&iface, "interface", "", "Interface name")
@@ -51,9 +53,13 @@ func main() {
 	flag.StringVar(&protocol, "protocol", "wg", "Protocol (wg or awg)")
 	flag.BoolVar(&remove, "remove", false, "Remove rate limits")
 	flag.BoolVar(&nuke, "nuke", false, "Remove all traffic control qdiscs from interface")
-	flag.StringVar(&config.SchedulerType, "scheduler", "htb", "Traffic scheduler type (htb, hfsc, or cake)")
+	flag.StringVar(&config.SchedulerType, "scheduler", "hfsc", "Traffic scheduler type (htb, hfsc, or cake)")
 	flag.StringVar(&allowedIPs, "allowed-ips", "", "Comma-separated list of allowed IPs (required)")
 	flag.Parse()
+
+	// Save original values before validation (0 means "no limit")
+	uploadRateOriginal = uploadRate
+	downloadRateOriginal = downloadRate
 
 	// Add nuke handling early in the execution
 	if nuke {
@@ -197,7 +203,9 @@ func main() {
 	}
 
 	// Download shaping (remains on main interface) - for HTB/HFSC only
-	if downloadRate > 0 {
+	// Use original value to check if user wants rate limiting (0 means no limit)
+	if downloadRateOriginal > 0 {
+		logger.Logger.Printf("Setting up download rate limit: %d Kbps", downloadRate)
 		if err := scheduler.CreateClass(iface, downloadClassID, downloadRate); err != nil {
 			logger.Logger.Printf("ERROR: Error creating download rate limit class: %v", err)
 			os.Exit(1)
@@ -206,15 +214,16 @@ func main() {
 			logger.Logger.Printf("ERROR: Error setting up download rate limits for peer %s: %v", peerKey, err)
 			os.Exit(1)
 		}
-	} else if downloadRate == 0 {
-		if err := scheduler.RemoveFilter(iface, allowedIP); err != nil {
-			logger.Logger.Printf("ERROR: Error removing download filter: %v", err)
-			os.Exit(1)
-		}
+	} else if downloadRateOriginal == 0 {
+		logger.Logger.Printf("No download rate limit requested (unlimited)")
+		// Only try to remove filter if it might exist
+		_ = scheduler.RemoveFilter(iface, allowedIP)
 	}
 
 	// Upload shaping section - for HTB/HFSC only (CAKE is handled above)
-	if uploadRate > 0 {
+	// Use original value to check if user wants rate limiting (0 means no limit)
+	if uploadRateOriginal > 0 {
+		logger.Logger.Printf("Setting up upload rate limit: %d Kbps", uploadRate)
 		ifbDev := fmt.Sprintf(config.IFBFormat, iface)
 		err := ifb.SetupIFB(iface)
 		if err != nil && err.Error() == "IFB is not supported on this system" {
@@ -247,15 +256,26 @@ func main() {
 				os.Exit(1)
 			}
 		}
-	} else if uploadRate == 0 {
-		// Remove upload filter from IFB device if needed.
-		if err := scheduler.RemoveFilter(fmt.Sprintf(config.IFBFormat, iface), allowedIP); err != nil {
-			logger.Logger.Printf("ERROR: Error removing upload filter from IFB device: %v", err)
-			os.Exit(1)
-		}
+	} else if uploadRateOriginal == 0 {
+		logger.Logger.Printf("No upload rate limit requested (unlimited)")
+		// Only try to remove filter if it might exist
+		_ = scheduler.RemoveFilter(fmt.Sprintf(config.IFBFormat, iface), allowedIP)
 	}
 
 	logger.Logger.Printf("Successfully configured rate limiting for peer %s on interface %s", peerKey, iface)
+	
+	// Debug: dump tc configuration
+	logger.Logger.Printf("=== TC DEBUG: Current configuration on %s ===", iface)
+	if output, err := exec.Command(config.TCPath, "qdisc", "show", "dev", iface).CombinedOutput(); err == nil {
+		logger.Logger.Printf("Qdisc:\n%s", string(output))
+	}
+	if output, err := exec.Command(config.TCPath, "class", "show", "dev", iface).CombinedOutput(); err == nil {
+		logger.Logger.Printf("Classes:\n%s", string(output))
+	}
+	if output, err := exec.Command(config.TCPath, "filter", "show", "dev", iface).CombinedOutput(); err == nil {
+		logger.Logger.Printf("Filters:\n%s", string(output))
+	}
+	logger.Logger.Printf("=== End TC DEBUG ===")
 }
 
 // cleanupOnError performs emergency cleanup on the specified interface.
