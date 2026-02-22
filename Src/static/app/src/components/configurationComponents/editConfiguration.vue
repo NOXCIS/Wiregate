@@ -107,23 +107,26 @@ const closeCodeEditor = () => {
 }
 
 const saveCodeEditorContent = () => {
-    if (codeEditor.scriptType && codeEditor.scriptPath) {
-        codeEditor.saving = true
-        fetchPost(`/api/updateConfigTables${codeEditor.scriptType}`, {
-            configurationName: props.configurationInfo.Name,
-            content: codeEditor.content
-        }, (res) => {
-            codeEditor.saving = false
-            if (res.status) {
-                store.newMessage("Server", `${codeEditor.scriptType} script updated successfully`, "success")
-                // Reload script contents
+    if (!codeEditor.scriptType) return
+    codeEditor.saving = true
+    fetchPost(`/api/updateConfigTables${codeEditor.scriptType}`, {
+        configurationName: props.configurationInfo.Name,
+        content: codeEditor.content
+    }, (res) => {
+        codeEditor.saving = false
+        if (res.status) {
+            store.newMessage("Server", res.message || `${codeEditor.scriptType} script updated successfully`, "success")
+            if (res.data && res.data.path) {
+                data[codeEditor.scriptType] = res.data.path
                 loadScriptContents(codeEditor.scriptType)
-                closeCodeEditor()
             } else {
-                store.newMessage("Server", res.message || `Failed to update ${codeEditor.scriptType} script`, "danger")
+                loadScriptContents(codeEditor.scriptType)
             }
-        })
-    }
+            closeCodeEditor()
+        } else {
+            store.newMessage("Server", res.message || `Failed to update ${codeEditor.scriptType} script`, "danger")
+        }
+    })
 }
 
 // Add click handler for script viewing
@@ -133,6 +136,12 @@ const viewScript = (type) => {
     }
     // Toggle visibility of script content
     scriptContents[type] = scriptContents[type] ? null : {}
+}
+
+// Open code editor to create a new script when none exists (empty PreUp/PostDown etc.)
+const DEFAULT_SCRIPT_CONTENT = '#!/bin/bash\n\n'
+const openCodeEditorForNew = (type) => {
+    openCodeEditor(type, '(new)', DEFAULT_SCRIPT_CONTENT)
 }
 
 const wgStore = WireguardConfigurationsStore()
@@ -489,10 +498,10 @@ watch(data, () => {
 									<button
 										:class="scriptContents[key] ? 'btn-warning' : 'bg-primary-subtle border-primary-subtle btn-outline-secondary'"
 										class="btn btn-sm text-primary-subtle"
-										@click="viewScript(key)"
-										v-if="data[key]"
+										:title="data[key] ? (scriptContents[key] ? 'Close' : 'View script') : 'Add script'"
+										@click="data[key] ? viewScript(key) : openCodeEditorForNew(key)"
 									>
-										<i class="bi" :class="scriptContents[key] ? 'bi-x-lg' : 'bi-file-text'"></i>
+										<i class="bi" :class="scriptContents[key] ? 'bi-x-lg' : (data[key] ? 'bi-file-text' : 'bi-plus-lg')"></i>
 									</button>
 									</div>
 									<!-- Script content viewer/editor -->
@@ -638,7 +647,12 @@ watch(data, () => {
 					<div class="card rounded-3 shadow flex-grow-1">
 						<div class="card-header bg-transparent d-flex align-items-center gap-2 border-0 p-4 pb-0">
 							<h5 class="mb-0">
-								<LocaleText t="Edit Script"></LocaleText> - {{ codeEditor.scriptPath }}
+								<template v-if="codeEditor.scriptPath === '(new)'">
+									<LocaleText t="Add script"></LocaleText> - {{ codeEditor.scriptType }}
+								</template>
+								<template v-else>
+									<LocaleText t="Edit Script"></LocaleText> - {{ codeEditor.scriptPath }}
+								</template>
 							</h5>
 							<button type="button" class="btn-close ms-auto" @click="closeCodeEditor"></button>
 						</div>

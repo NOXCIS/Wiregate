@@ -5,6 +5,11 @@
 TEST_APP_URL="${TEST_APP_URL:-http://localhost:8090}"
 COOKIE_FILE="${COOKIE_FILE:-/tmp/wiregate_test_cookies.txt}"
 CSRF_TOKEN_FILE="${CSRF_TOKEN_FILE:-/tmp/wiregate_test_csrf_token.txt}"
+# Use -k for HTTPS with self-signed cert (e.g. localhost:6060)
+CURL_EXTRA_OPTS="${CURL_EXTRA_OPTS:-}"
+if [ "${CURL_INSECURE:-0}" = "1" ]; then
+    CURL_EXTRA_OPTS="-k ${CURL_EXTRA_OPTS}"
+fi
 
 # Test results tracking
 declare -a TEST_RESULTS
@@ -21,7 +26,7 @@ get_csrf_token() {
         cat "$CSRF_TOKEN_FILE" 2>/dev/null || echo ""
     else
         # Try to get CSRF token from API
-        local csrf_resp=$(curl -s -c "$COOKIE_FILE" -b "$COOKIE_FILE" \
+        local csrf_resp=$(curl $CURL_EXTRA_OPTS -s -c "$COOKIE_FILE" -b "$COOKIE_FILE" \
             -H "Content-Type: application/json" \
             "${TEST_APP_URL}/api/csrf-token" 2>&1)
         local csrf_token=$(echo "$csrf_resp" | jq -r '.data.csrf_token // .data.token // empty' 2>/dev/null)
@@ -54,11 +59,11 @@ test_request() {
     fi
     
     if [ "$method" = "GET" ]; then
-        response=$(curl "${curl_opts[@]}" "$url" 2>&1)
+        response=$(curl $CURL_EXTRA_OPTS "${curl_opts[@]}" "$url" 2>&1)
     elif [ "$method" = "POST" ]; then
-        response=$(curl "${curl_opts[@]}" -X POST -d "$data" "$url" 2>&1)
+        response=$(curl $CURL_EXTRA_OPTS "${curl_opts[@]}" -X POST -d "$data" "$url" 2>&1)
     elif [ "$method" = "DELETE" ]; then
-        response=$(curl "${curl_opts[@]}" -X DELETE "$url" 2>&1)
+        response=$(curl $CURL_EXTRA_OPTS "${curl_opts[@]}" -X DELETE "$url" 2>&1)
     else
         echo "Error: Unsupported method $method" >&2
         return 1
@@ -144,7 +149,7 @@ check_session() {
     fi
     
     # Try to validate the session by checking authentication status
-    local validate_resp=$(curl -s -b "$COOKIE_FILE" \
+    local validate_resp=$(curl $CURL_EXTRA_OPTS -s -b "$COOKIE_FILE" \
         -H "Content-Type: application/json" \
         "${TEST_APP_URL}/api/validateAuthentication" 2>&1)
     
@@ -155,7 +160,7 @@ check_session() {
         # Session is valid, ensure CSRF token is available
         if [ ! -f "$CSRF_TOKEN_FILE" ] || [ ! -s "$CSRF_TOKEN_FILE" ]; then
             # Get CSRF token if we don't have it
-            local csrf_resp=$(curl -s -c "$COOKIE_FILE" -b "$COOKIE_FILE" \
+            local csrf_resp=$(curl $CURL_EXTRA_OPTS -s -c "$COOKIE_FILE" -b "$COOKIE_FILE" \
                 -H "Content-Type: application/json" \
                 "${TEST_APP_URL}/api/csrf-token" 2>&1)
             
@@ -191,7 +196,7 @@ authenticate() {
     local attempt=0
     
     while [ $attempt -lt $max_retries ]; do
-        local auth_resp=$(curl -s -c "$COOKIE_FILE" -b "$COOKIE_FILE" \
+        local auth_resp=$(curl $CURL_EXTRA_OPTS -s -c "$COOKIE_FILE" -b "$COOKIE_FILE" \
             -X POST \
             -H "Content-Type: application/json" \
             -d "{\"username\":\"$username\",\"password\":\"$password\"}" \
@@ -228,7 +233,7 @@ authenticate() {
     fi
     
     # Now get CSRF token (requires authentication)
-    local csrf_resp=$(curl -s -c "$COOKIE_FILE" -b "$COOKIE_FILE" \
+    local csrf_resp=$(curl $CURL_EXTRA_OPTS -s -c "$COOKIE_FILE" -b "$COOKIE_FILE" \
         -H "Content-Type: application/json" \
         "${TEST_APP_URL}/api/csrf-token" 2>&1)
     

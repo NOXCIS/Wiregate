@@ -228,6 +228,11 @@ RUN mkdir -p /build/ccache
 # Set up Nuitka cache directory for incremental builds
 ENV NUITKA_CACHE_DIR=/build/nuitka-cache
 
+# Python pyconfig.h defines _XOPEN_SOURCE 700 while Nuitka passes 1 from sysconfig.
+# Align to 700 and suppress redefinition warning (root cause is in Python headers).
+ENV CFLAGS="-D_XOPEN_SOURCE=700 -Wno-macro-redefined"
+ENV CPPFLAGS="-D_XOPEN_SOURCE=700 -Wno-macro-redefined"
+
 # nuitka_wiregate: Build wiregate binary (parallel stage 1)
 ##########################################################
 FROM nuitka_base AS nuitka_wiregate

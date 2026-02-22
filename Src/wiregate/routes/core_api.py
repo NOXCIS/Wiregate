@@ -1482,6 +1482,49 @@ async def get_dashboard_proto():
 # IPTables Script Management
 # ============================================================================
 
+# Map config hook key to script filename (for create-when-empty)
+_SCRIPT_TYPE_TO_FILENAME = {
+    'PreUp': 'preup.sh',
+    'PostUp': 'postup.sh',
+    'PreDown': 'predown.sh',
+    'PostDown': 'postdown.sh',
+}
+
+
+async def _create_and_persist_hook_script(
+    config: Configuration,
+    script_type: str,
+    script_content: str,
+) -> tuple[bool, str, Optional[str]]:
+    """Create a new hook script file when none exists, set config attribute, and persist to .conf.
+    Returns (success, message, path_or_none)."""
+    script_filename = _SCRIPT_TYPE_TO_FILENAME.get(script_type)
+    if not script_filename:
+        return False, f"Unknown script type: {script_type}", None
+    iptables_dir = DashboardConfig.GetConfig("Server", "iptable_rules_path")[1]
+    config_script_dir = os.path.join(iptables_dir, config.Name)
+    try:
+        os.makedirs(config_script_dir, exist_ok=True)
+    except OSError as e:
+        return False, f"Failed to create script directory: {str(e)}", None
+    script_path = os.path.join(config_script_dir, script_filename)
+    try:
+        async with aiofiles.open(script_path, 'w') as f:
+            content = script_content if script_content.strip() else "#!/bin/bash\n\n"
+            await f.write(content)
+        os.chmod(script_path, 0o755)
+    except (OSError, IOError) as e:
+        return False, f"Failed to write script file: {str(e)}", None
+    setattr(config, script_type, script_path)
+    success, msg = await asyncio.to_thread(
+        config.updateConfigurationSettings,
+        {script_type: script_path},
+    )
+    if not success:
+        return False, msg or "Failed to persist configuration", None
+    return True, "", script_path
+
+
 @router.post('/getConfigTablesPreUp', response_model=StandardResponse)
 async def get_config_tables_preup(
     script_data: Dict[str, str],
@@ -1665,19 +1708,20 @@ async def update_config_tables_preup(
     
     config = Configurations[configurationName]
     script_paths = config.getPreUp()
-    
+
     if not script_paths:
+        success, msg, path = await _create_and_persist_hook_script(config, 'PreUp', script_content)
         return StandardResponse(
-            status=False,
-            message="No PreUp script path found"
+            status=success,
+            message=msg or "PreUp script created successfully",
+            data={"path": path} if path else None,
         )
-    
+
     try:
         for path in script_paths:
             async with aiofiles.open(path, 'w') as f:
                 await f.write(script_content)
             os.chmod(path, 0o755)
-        
         return StandardResponse(
             status=True,
             message="PreUp script updated successfully"
@@ -1712,19 +1756,20 @@ async def update_config_tables_postup(
     
     config = Configurations[configurationName]
     script_paths = config.getPostUp()
-    
+
     if not script_paths:
+        success, msg, path = await _create_and_persist_hook_script(config, 'PostUp', script_content)
         return StandardResponse(
-            status=False,
-            message="No PostUp script path found"
+            status=success,
+            message=msg or "PostUp script created successfully",
+            data={"path": path} if path else None,
         )
-    
+
     try:
         for path in script_paths:
             async with aiofiles.open(path, 'w') as f:
                 await f.write(script_content)
             os.chmod(path, 0o755)
-        
         return StandardResponse(
             status=True,
             message="PostUp script updated successfully"
@@ -1759,19 +1804,20 @@ async def update_config_tables_predown(
     
     config = Configurations[configurationName]
     script_paths = config.getPreDown()
-    
+
     if not script_paths:
+        success, msg, path = await _create_and_persist_hook_script(config, 'PreDown', script_content)
         return StandardResponse(
-            status=False,
-            message="No PreDown script path found"
+            status=success,
+            message=msg or "PreDown script created successfully",
+            data={"path": path} if path else None,
         )
-    
+
     try:
         for path in script_paths:
             async with aiofiles.open(path, 'w') as f:
                 await f.write(script_content)
             os.chmod(path, 0o755)
-        
         return StandardResponse(
             status=True,
             message="PreDown script updated successfully"
@@ -1806,19 +1852,20 @@ async def update_config_tables_postdown(
     
     config = Configurations[configurationName]
     script_paths = config.getPostDown()
-    
+
     if not script_paths:
+        success, msg, path = await _create_and_persist_hook_script(config, 'PostDown', script_content)
         return StandardResponse(
-            status=False,
-            message="No PostDown script path found"
+            status=success,
+            message=msg or "PostDown script created successfully",
+            data={"path": path} if path else None,
         )
-    
+
     try:
         for path in script_paths:
             async with aiofiles.open(path, 'w') as f:
                 await f.write(script_content)
             os.chmod(path, 0o755)
-        
         return StandardResponse(
             status=True,
             message="PostDown script updated successfully"

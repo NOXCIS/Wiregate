@@ -318,7 +318,7 @@ fi
 # Test: Upload external config (requires multipart/form-data)
 test_name="Upload external config"
 # Create a temporary test config file
-temp_config_file=$(mktemp /tmp/test_config_XXXXXX.conf)
+temp_config_file=$(mktemp /tmp/wiregate_test_mesh_XXXXXX.conf)
 cat > "$temp_config_file" << 'EOF'
 [Interface]
 PrivateKey = kJm+5Ui4XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX=
@@ -334,7 +334,7 @@ EOF
 csrf_token=$(get_csrf_token)
 
 # Use curl directly with multipart form data
-upload_response=$(curl -s -c "$COOKIE_FILE" -b "$COOKIE_FILE" \
+upload_response=$(curl $CURL_EXTRA_OPTS -s -c "$COOKIE_FILE" -b "$COOKIE_FILE" \
     -H "X-CSRF-Token: $csrf_token" \
     -F "file=@${temp_config_file}" \
     "${TEST_APP_URL}/api/mesh/upload" 2>&1)

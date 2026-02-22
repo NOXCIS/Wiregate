@@ -130,7 +130,7 @@ if [ -n "$backup_file" ] && [ "$backup_file" != "null" ]; then
     endpoint="/api/downloadConfigurationBackup?configurationName=${test_config_name}&backupFileName=${backup_file}"
     # Download endpoint returns binary (7z archive), not JSON
     # Check for successful download (200 status and non-empty response)
-    download_response=$(curl -s -w "\n%{http_code}" \
+    download_response=$(curl $CURL_EXTRA_OPTS -s -w "\n%{http_code}" \
         -c "$COOKIE_FILE" -b "$COOKIE_FILE" \
         -H "Content-Type: application/json" \
         "${TEST_APP_URL}${endpoint}" 2>&1)
@@ -256,7 +256,7 @@ if [ -n "$backup_file" ] && [ "$backup_file" != "null" ]; then
                7za a -t7z "$temp_archive" /tmp/test_backup_content.txt > /dev/null 2>&1; then
                 # Upload the test archive
                 csrf_token=$(get_csrf_token)
-                upload_response=$(curl -s -w "\n%{http_code}" \
+                upload_response=$(curl $CURL_EXTRA_OPTS -s -w "\n%{http_code}" \
                     -c "$COOKIE_FILE" -b "$COOKIE_FILE" \
                     -H "X-CSRF-Token: $csrf_token" \
                     -F "files=@$temp_archive;filename=$archive_name" \

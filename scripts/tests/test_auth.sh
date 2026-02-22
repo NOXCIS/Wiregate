@@ -137,13 +137,13 @@ rm -f "$temp_cookie"
 touch "$temp_cookie"
 
 # Get CSRF token
-csrf_resp=$(curl -s -c "$temp_cookie" -b "$temp_cookie" \
+csrf_resp=$(curl $CURL_EXTRA_OPTS -s -c "$temp_cookie" -b "$temp_cookie" \
     -H "Content-Type: application/json" \
     "${TEST_APP_URL}/api/csrf-token")
 temp_csrf=$(echo "$csrf_resp" | jq -r '.data.token // empty')
 
 # Try to authenticate with wrong password
-auth_resp=$(curl -s -c "$temp_cookie" -b "$temp_cookie" \
+auth_resp=$(curl $CURL_EXTRA_OPTS -s -c "$temp_cookie" -b "$temp_cookie" \
     -X POST \
     -H "Content-Type: application/json" \
     -H "X-CSRF-Token: $temp_csrf" \
@@ -163,7 +163,7 @@ rm -f "$temp_cookie"
 test_name="Validate authentication (unauthenticated)"
 # Make request without authentication (don't send any cookies)
 # Endpoint is public and returns status=false when not authenticated
-unauth_response=$(curl -s \
+unauth_response=$(curl $CURL_EXTRA_OPTS -s \
     -H "Content-Type: application/json" \
     "${TEST_APP_URL}/api/validateAuthentication" 2>&1)
 unauth_status=$(echo "$unauth_response" | jq -r '.status // false')

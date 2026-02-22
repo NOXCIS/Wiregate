@@ -753,7 +753,7 @@ class Configuration:
                     await self.db.insert_peer(peer_data)
 
             # Handle wg commands and config file updates (these still need to be sequential)
-            config_path = f"/etc/wireguard/{self.Name}.conf"
+            config_path = os.path.join(DashboardConfig.GetConfig("Server", "wg_conf_path")[1], f'{self.Name}.conf')
             for i, p in enumerate(peers):
                 logger.debug(f"Adding peer {i+1}/{len(peers)}: {p['id'][:8]}...")
                 presharedKeyExist = len(p['preshared_key']) > 0
@@ -2193,6 +2193,25 @@ class Configuration:
                 # Insert the new lines
                 for idx, new_line in enumerate(new_lines):
                     original.insert(insert_index + idx, new_line)
+
+            # Third pass: add new hook fields (PreUp, PostUp, PreDown, PostDown) if they don't exist and are provided
+            hook_fields = ["PreUp", "PostUp", "PreDown", "PostDown"]
+            new_hook_lines = []
+            for field in hook_fields:
+                if field in newData and newData.get(field) and field not in existing_fields:
+                    new_hook_lines.append(f"{field} = {newData[field]}")
+                    setattr(self, field, str(newData[field]))
+                    dataChanged = True
+
+            if new_hook_lines:
+                # Re-find [Peer] index after any I1-I5 inserts
+                interface_end = len(original)
+                for i in range(start + 1, len(original)):
+                    if original[i] == "[Peer]":
+                        interface_end = i
+                        break
+                for idx, new_line in enumerate(new_hook_lines):
+                    original.insert(interface_end + idx, new_line)
         if dataChanged:
 
             if not os.path.exists(
