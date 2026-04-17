@@ -299,16 +299,15 @@ class SecurityManager:
             elif is_rate_limited:
                 limit_type = 'rate'
             
-            # Record request metrics (async, don't wait for completion)
             try:
                 rate_limit_metrics.record_request(
                     identifier=identifier,
-                    endpoint=getattr(request, 'path', 'unknown'),
+                    endpoint='unknown',
                     is_limited=is_limited,
                     limit_type=limit_type
                 )
             except Exception:
-                pass  # Don't fail rate limiting if metrics fail
+                pass
             
             return is_limited, {
                 'current_requests': current_requests,

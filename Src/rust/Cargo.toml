@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+members = [
+    "healthcheck",
+    "torflux",
+    "traffic-weir",
+    "parity",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.82"
+license = "Apache-2.0"
+authors = ["NOXCIS <https://github.com/NOXCIS>"]
+repository = "https://github.com/NOXCIS/Wiregate"
+
+[workspace.dependencies]
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+regex = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+fnv = "1"
+serde_json = "1"
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+overflow-checks = false
+debug = false
+
+[profile.release-dev]
+inherits = "release"
+lto = "thin"
+codegen-units = 16

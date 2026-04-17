@@ -1,0 +1,17 @@
+[package]
+name = "healthcheck"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "WireGate service health probe (Rust port of Src/healthcheck)"
+
+[[bin]]
+name = "healthcheck"
+path = "src/main.rs"
+
+[dependencies]
+ureq = { workspace = true }
+serde_json = { workspace = true }

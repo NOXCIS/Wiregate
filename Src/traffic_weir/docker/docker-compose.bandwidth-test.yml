@@ -24,8 +24,8 @@ services:
   # ============================================================
   server:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile.bandwidth-server
+      context: ../..
+      dockerfile: traffic_weir/docker/Dockerfile.bandwidth-server
     container_name: traffic-weir-bw-server
     hostname: server
     privileged: true
@@ -73,8 +73,8 @@ services:
   # ============================================================
   client-wg-1:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile.bandwidth-client
+      context: ../..
+      dockerfile: traffic_weir/docker/Dockerfile.bandwidth-client
     container_name: traffic-weir-client-wg-1
     hostname: client-wg-1
     privileged: true
@@ -103,8 +103,8 @@ services:
 
   client-wg-2:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile.bandwidth-client
+      context: ../..
+      dockerfile: traffic_weir/docker/Dockerfile.bandwidth-client
     container_name: traffic-weir-client-wg-2
     hostname: client-wg-2
     privileged: true
@@ -133,8 +133,8 @@ services:
 
   client-wg-3:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile.bandwidth-client
+      context: ../..
+      dockerfile: traffic_weir/docker/Dockerfile.bandwidth-client
     container_name: traffic-weir-client-wg-3
     hostname: client-wg-3
     privileged: true
@@ -163,8 +163,8 @@ services:
 
   client-wg-4:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile.bandwidth-client
+      context: ../..
+      dockerfile: traffic_weir/docker/Dockerfile.bandwidth-client
     container_name: traffic-weir-client-wg-4
     hostname: client-wg-4
     privileged: true
@@ -196,8 +196,8 @@ services:
   # ============================================================
   client-awg-1:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile.bandwidth-client
+      context: ../..
+      dockerfile: traffic_weir/docker/Dockerfile.bandwidth-client
     container_name: traffic-weir-client-awg-1
     hostname: client-awg-1
     privileged: true
@@ -231,8 +231,8 @@ services:
 
   client-awg-2:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile.bandwidth-client
+      context: ../..
+      dockerfile: traffic_weir/docker/Dockerfile.bandwidth-client
     container_name: traffic-weir-client-awg-2
     hostname: client-awg-2
     privileged: true
@@ -271,8 +271,8 @@ services:
   # Full bandwidth test suite
   tester-bandwidth:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile.bandwidth-tester
+      context: ../..
+      dockerfile: traffic_weir/docker/Dockerfile.bandwidth-tester
     container_name: traffic-weir-tester-bandwidth
     environment:
       - SERVER_CONTAINER=traffic-weir-bw-server
@@ -303,8 +303,8 @@ services:
   # Rate limiting accuracy tests
   tester-rate-limits:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile.bandwidth-tester
+      context: ../..
+      dockerfile: traffic_weir/docker/Dockerfile.bandwidth-tester
     container_name: traffic-weir-tester-rate-limits
     environment:
       - SERVER_CONTAINER=traffic-weir-bw-server
@@ -331,8 +331,8 @@ services:
   # Multi-peer isolation tests
   tester-multi-peer:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile.bandwidth-tester
+      context: ../..
+      dockerfile: traffic_weir/docker/Dockerfile.bandwidth-tester
     container_name: traffic-weir-tester-multi-peer
     environment:
       - SERVER_CONTAINER=traffic-weir-bw-server
@@ -360,8 +360,8 @@ services:
   # Scheduler comparison tests
   tester-schedulers:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile.bandwidth-tester
+      context: ../..
+      dockerfile: traffic_weir/docker/Dockerfile.bandwidth-tester
     container_name: traffic-weir-tester-schedulers
     environment:
       - SERVER_CONTAINER=traffic-weir-bw-server
@@ -388,8 +388,8 @@ services:
   # Interactive shell for debugging
   shell:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile.bandwidth-tester
+      context: ../..
+      dockerfile: traffic_weir/docker/Dockerfile.bandwidth-tester
     container_name: traffic-weir-shell
     environment:
       - SERVER_CONTAINER=traffic-weir-bw-server

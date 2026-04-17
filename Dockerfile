@@ -1,7 +1,7 @@
 # node: FRONTEND - Vite + Vue3 Builder with pnpm (Enhanced Security)
 ##########################################################
 FROM --platform=${BUILDPLATFORM} node:iron-alpine3.20 AS node
-ARG DASHBOARD_MODE=development
+ARG DASHBOARD_MODE=production
 WORKDIR /static/app
 
 # Install pnpm, copy source, and build in single layer
@@ -52,7 +52,8 @@ RUN /bin/echo "root:x:0:0:root:/root:/bin/sh" > /etc/passwd && \
     /bin/echo "tor:x:1000:" >> /etc/group && \
     /bin/mkdir -p /tmp /var /var/tmp /var/log /var/lib /etc /dev /proc /sys /run && \
     /bin/chmod 1777 /tmp /var/tmp && \
-    /bin/chmod 755 /etc
+    /bin/chmod 755 /etc && \
+    /bin/chmod 640 /etc/shadow
 
 # bedrock: Security-hardened minimal base (BusyBox-free)
 ##########################################################
@@ -128,70 +129,30 @@ RUN set -eo pipefail && cd /build/wg-tcp-tunnel && \
         exit 1; \
     fi
 
-# builder: WGDashboard & Vanguards Python Binary Build stage
+# rust-builder: Rust build of healthcheck/torflux/traffic-weir.
+# These were ported from Go (see Src/rust/). Static musl binaries produced
+# here ship directly to the final image in place of the old Go artefacts.
 ##########################################################
-FROM alpine:latest AS builder
+FROM rust:1.90-alpine AS rust-builder
 ARG TARGETPLATFORM
-ARG GO_VERSION
 
-# Copy and run mirror selection script, then install packages and download Go
 COPY scripts/select-mirror.sh /tmp/select-mirror.sh
 RUN chmod +x /tmp/select-mirror.sh && /tmp/select-mirror.sh && \
-    apk add --no-cache wget curl gcc musl-dev && \
-    set -eux; \
-    case "${TARGETPLATFORM}" in \
-        "linux/amd64") GO_ARCH="amd64" ;; \
-        "linux/arm64") GO_ARCH="arm64" ;; \
-        "linux/arm/v6" | "linux/arm/v7") GO_ARCH="armv6l" ;; \
-        *) echo "unsupported platform: ${TARGETPLATFORM}" && exit 1 ;; \
-    esac; \
-    echo "Fetching latest Go version to determine minimum..."; \
-    GO_VERSION_LATEST=$(curl -s "https://go.dev/VERSION?m=text" | head -n1 | sed 's/go//' | tr -d '\n\r'); \
-    if [ -z "${GO_VERSION_LATEST}" ]; then \
-        echo "ERROR: Failed to fetch latest Go version"; \
-        exit 1; \
-    fi; \
-    GO_VERSION_MIN="${GO_VERSION_LATEST}"; \
-    echo "Latest Go version (used as minimum): ${GO_VERSION_MIN}"; \
-    if [ -z "${GO_VERSION:-}" ]; then \
-        GO_VERSION="${GO_VERSION_MIN}"; \
-        echo "Using latest Go version: ${GO_VERSION}"; \
-    else \
-        echo "Using specified Go version: ${GO_VERSION}"; \
-        if [ "$(printf '%s\n' "${GO_VERSION_MIN}" "${GO_VERSION}" | sort -V | head -n1)" != "${GO_VERSION_MIN}" ]; then \
-            echo "ERROR: Specified Go version ${GO_VERSION} is older than minimum required ${GO_VERSION_MIN}"; \
-            exit 1; \
-        fi; \
-    fi; \
-    echo "Downloading Go ${GO_VERSION} for ${GO_ARCH}"; \
-    wget -q https://golang.org/dl/go${GO_VERSION}.linux-${GO_ARCH}.tar.gz; \
-    tar -C /usr/local -xzf go${GO_VERSION}.linux-${GO_ARCH}.tar.gz; \
-    rm go${GO_VERSION}.linux-${GO_ARCH}.tar.gz
+    apk add --no-cache musl-dev build-base pkgconfig
 
-ENV PATH="/usr/local/go/bin:${PATH}"
-WORKDIR /build
+WORKDIR /src
+COPY ./Src/rust /src
 
-# Copy source files and build binaries in single layer
-COPY ./Src/torflux/torflux.go ./Src/torflux/go.mod /build/torflux-build/
-COPY ./Src/traffic_weir/ /build/traffic_weir/
-COPY ./Src/healthcheck/ /build/healthcheck/
-
-RUN mkdir -p /build/torflux-build /build/traffic_weir /build/healthcheck && \
-    cd /build/torflux-build && \
-    go get -u ./... && go mod tidy && \
-    GOOS=linux GOARCH=$GO_ARCH CGO_ENABLED=0 go build \
-    -ldflags="-X main.version=v1.0.0 -s -w" \
-    -o /build/torflux && \
-    cd /build/traffic_weir && \
-    go get -u ./... && go mod tidy && \
-    GOOS=linux GOARCH=$GO_ARCH CGO_ENABLED=0 go build \
-    -ldflags="-X main.version=v1.0.0 -s -w" \
-    -o /build/traffic-weir && \
-    cd /build/healthcheck && \
-    go get -u ./... && go mod tidy && \
-    GOOS=linux GOARCH=$GO_ARCH CGO_ENABLED=0 go build \
-    -ldflags="-X main.version=v1.0.0 -s -w" \
-    -o /build/healthcheck-bin
+# Native musl build; the target triple is already the host's musl target
+# because rust:*-alpine is musl-native. Release profile in the workspace
+# manifest pins lto=fat, codegen-units=1, strip=symbols to match the old
+# Go `-s -w` binary sizes.
+RUN cargo build --release \
+        --bin healthcheck --bin torflux --bin traffic-weir && \
+    mkdir -p /out && \
+    cp target/release/healthcheck  /out/healthcheck && \
+    cp target/release/torflux      /out/torflux && \
+    cp target/release/traffic-weir /out/traffic-weir
 
 # pybuilder: Python binary builder
 ##########################################################
@@ -329,18 +290,15 @@ COPY --from=noxcis/awg-bins:latest /amneziawg-go /awg /awg-quick /usr/bin/
 
 # Copy built binaries and set permissions
 COPY --from=pybuilder /build/dist/wiregate /build/dist/vanguards /WireGate/
-COPY --from=builder /build/torflux /WireGate/torflux
-COPY --from=builder /build/traffic-weir /WireGate/traffic-weir
-COPY --from=builder /build/healthcheck-bin /WireGate/healthcheck
+COPY --from=rust-builder /out/torflux      /WireGate/torflux
+COPY --from=rust-builder /out/traffic-weir /WireGate/traffic-weir
+COPY --from=rust-builder /out/healthcheck  /WireGate/healthcheck
 COPY --from=wgtcptunnel-builder /build/wg-tcp-tunnel-bin /WireGate/wg-tcp-tunnel
 
 RUN chmod +x /WireGate/wiregate /WireGate/vanguards /WireGate/torflux /WireGate/traffic-weir /WireGate/healthcheck /WireGate/wg-tcp-tunnel
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 CMD \
     /WireGate/healthcheck --dashboard || exit 1
-
-# Set shorter stop timeout for faster container shutdown
-ENV DOCKER_STOP_TIMEOUT=10
 
 ENTRYPOINT ["/WireGate/entrypoint.sh"]
 STOPSIGNAL SIGTERM

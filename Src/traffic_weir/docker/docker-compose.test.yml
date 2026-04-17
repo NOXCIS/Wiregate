@@ -7,8 +7,8 @@ services:
   # ============================================================
   server:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile.server
+      context: ../..
+      dockerfile: traffic_weir/docker/Dockerfile.server
     container_name: traffic-weir-server
     hostname: server
     expose:
@@ -45,8 +45,8 @@ services:
   # ============================================================
   client-1:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile.client
+      context: ../..
+      dockerfile: traffic_weir/docker/Dockerfile.client
     container_name: traffic-weir-client-1
     hostname: client-1
     environment:
@@ -80,8 +80,8 @@ services:
 
   client-2:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile.client
+      context: ../..
+      dockerfile: traffic_weir/docker/Dockerfile.client
     container_name: traffic-weir-client-2
     hostname: client-2
     environment:
@@ -115,8 +115,8 @@ services:
 
   client-3:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile.client
+      context: ../..
+      dockerfile: traffic_weir/docker/Dockerfile.client
     container_name: traffic-weir-client-3
     hostname: client-3
     environment:
@@ -153,8 +153,8 @@ services:
   # ============================================================
   server-wg1:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile.server
+      context: ../..
+      dockerfile: traffic_weir/docker/Dockerfile.server
     container_name: traffic-weir-server-wg1
     hostname: server-wg1
     expose:
@@ -192,8 +192,8 @@ services:
   # Client for wg1 interface (CLIENT_ID=1 for this interface's peer numbering)
   client-4:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile.client
+      context: ../..
+      dockerfile: traffic_weir/docker/Dockerfile.client
     container_name: traffic-weir-client-4
     hostname: client-4
     environment:
@@ -235,8 +235,8 @@ services:
   # Basic rate limiting tests
   tester-rate-limits:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile.tester
+      context: ../..
+      dockerfile: traffic_weir/docker/Dockerfile.tester
     container_name: traffic-weir-tester-rate-limits
     environment:
       - SERVER_CONTAINER=traffic-weir-server
@@ -264,8 +264,8 @@ services:
   # Multi-interface tests (requires multi-interface profile)
   tester-multi-interface:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile.tester
+      context: ../..
+      dockerfile: traffic_weir/docker/Dockerfile.tester
     container_name: traffic-weir-tester-multi-interface
     environment:
       - SERVER_CONTAINER=traffic-weir-server
@@ -296,8 +296,8 @@ services:
   # Multi-peer tests
   tester-multi-peer:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile.tester
+      context: ../..
+      dockerfile: traffic_weir/docker/Dockerfile.tester
     container_name: traffic-weir-tester-multi-peer
     environment:
       - SERVER_CONTAINER=traffic-weir-server
@@ -327,8 +327,8 @@ services:
   # Scheduler tests
   tester-schedulers:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile.tester
+      context: ../..
+      dockerfile: traffic_weir/docker/Dockerfile.tester
     container_name: traffic-weir-tester-schedulers
     environment:
       - SERVER_CONTAINER=traffic-weir-server
@@ -356,8 +356,8 @@ services:
   # All tests runner
   tester-all:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile.tester
+      context: ../..
+      dockerfile: traffic_weir/docker/Dockerfile.tester
     container_name: traffic-weir-tester-all
     environment:
       - SERVER_CONTAINER=traffic-weir-server
@@ -389,8 +389,8 @@ services:
   # Interactive shell for debugging
   shell:
     build:
-      context: ..
-      dockerfile: docker/Dockerfile.tester
+      context: ../..
+      dockerfile: traffic_weir/docker/Dockerfile.tester
     container_name: traffic-weir-shell
     environment:
       - SERVER_CONTAINER=traffic-weir-server

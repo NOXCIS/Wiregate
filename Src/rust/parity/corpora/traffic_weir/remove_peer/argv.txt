@@ -1,0 +1,13 @@
+-interface
+wg0
+-peer
+basic_peer_htb
+-upload-rate
+4194303
+-download-rate
+4194303
+-scheduler
+htb
+-allowed-ips
+10.0.0.2/32
+-remove

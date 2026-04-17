@@ -326,7 +326,8 @@ fi
 
 # Test: Rate limit workflows for each scheduler type
 if [ -n "$peer_id" ] && [ "$peer_id" != "null" ]; then
-    declare -a schedulers=("htb" "hfsc" "cake")
+    # traffic-weir supports htb and hfsc only (CAKE is not implemented)
+    declare -a schedulers=("htb" "hfsc")
     for scheduler in "${schedulers[@]}"; do
         test_name="Set peer rate limit (${scheduler})"
         rate_limit_data=$(jq -n \
@@ -378,7 +379,7 @@ if [ -n "$peer_id" ] && [ "$peer_id" != "null" ]; then
         fi
 
         # Verify via tc in container if possible
-        # Note: On macOS host, htb is available but hfsc/cake are not
+        # Note: On macOS host, htb is available but hfsc may fall back to htb
         # The API tests above already verify the rate limits are set correctly
         if check_container; then
             tc_test_name="tc verification (${scheduler})"
@@ -410,7 +411,7 @@ if [ -n "$peer_id" ] && [ "$peer_id" != "null" ]; then
                     test_pass "$tc_test_name"
                 else
                     # Scheduler not found - this could be because:
-                    # 1. Scheduler not available in container (hfsc/cake on macOS)
+                    # 1. Scheduler not available in container (e.g. hfsc on some setups)
                     # 2. Timing issue (scheduler not applied yet)
                     # 3. System fell back to another scheduler
                     # Since API tests passed, we skip rather than fail

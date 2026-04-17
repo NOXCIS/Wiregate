@@ -158,9 +158,9 @@ private:
 			auto do_tcp_send_handler(const boost::system::error_code & ec, size_t length) -> void;
 
 			asio::streambuf m_buffer_send;
-			std::array<char, 4096> m_buffer_recv;
+			std::array<char, 65536> m_buffer_recv;
 			// Buffer for async UDP send (must persist during async op)
-			std::array<char, 4096> m_buffer_udp_send;
+			std::array<char, 65536> m_buffer_udp_send;
 			size_t m_buffer_udp_send_length = 0;
 			// Header buffer for async TCP send (must persist during async op)
 			utils::ip::udp::header m_tcp_send_header{ 0, 0, 0 };
@@ -198,9 +198,9 @@ private:
 			ws::stream<asio::ip::tcp::socket &> m_ws;
 			utils::http::headers & m_ws_headers;
 			beast::flat_buffer m_buffer_send;
-			std::array<char, 4096> m_buffer_recv;
+			std::array<char, 65536> m_buffer_recv;
 			// Buffer for async UDP send (must persist during async op)
-			std::array<char, 4096> m_buffer_udp_send;
+			std::array<char, 65536> m_buffer_udp_send;
 			size_t m_buffer_udp_send_length = 0;
 			size_t m_ws_recv_length = 0;
 			// Buffer for 2-byte routing identifier
@@ -265,8 +265,8 @@ private:
 			bool m_routing_enabled;
 			bool m_udp_connected;
 			asio::streambuf m_buffer_send;
-			std::array<char, 4096> m_buffer_recv;
-			std::array<char, 4096> m_buffer_udp_send;
+			std::array<char, 65536> m_buffer_recv;
+			std::array<char, 65536> m_buffer_udp_send;
 			size_t m_buffer_udp_send_length = 0;
 			utils::ip::udp::header m_tcp_send_header{ 0, 0, 0 };
 			size_t m_tcp_recv_length = 0;
@@ -337,8 +337,8 @@ private:
 			bool m_routing_enabled;
 			bool m_udp_connected;
 			beast::flat_buffer m_buffer_send;
-			std::array<char, 4096> m_buffer_recv;
-			std::array<char, 4096> m_buffer_udp_send;
+			std::array<char, 65536> m_buffer_recv;
+			std::array<char, 65536> m_buffer_udp_send;
 			size_t m_buffer_udp_send_length = 0;
 			size_t m_ws_recv_length = 0;
 			// Buffer for 2-byte routing identifier

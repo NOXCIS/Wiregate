@@ -1,0 +1,12 @@
+-interface
+wg0
+-peer
+some_peer
+-upload-rate
+1000
+-download-rate
+2000
+-scheduler
+cake
+-allowed-ips
+10.0.0.5/32

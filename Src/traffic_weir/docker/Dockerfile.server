@@ -1,29 +1,21 @@
-# traffic-weir - WireGuard Server Dockerfile
-# WireGuard server with traffic-weir for rate limiting tests
+# traffic-weir - WireGuard Server Dockerfile (Rust-built traffic-weir)
+# Expects docker-compose context to be `Src/` so that Src/rust/ is visible.
 
-FROM golang:1.22-bookworm AS builder
+FROM rust:1.90-alpine AS builder
 
-WORKDIR /build
+RUN apk add --no-cache musl-dev build-base pkgconfig
 
-# Copy go.mod first for better cache utilization
-COPY go.mod ./
+WORKDIR /src
+COPY rust/ /src/
 
-# Download dependencies
-RUN go mod download || true
-
-# Copy source code
-COPY . .
-
-# Build the binary
-RUN CGO_ENABLED=0 GOOS=linux go build -o traffic-weir -ldflags="-s -w" .
+RUN cargo build --release --bin traffic-weir && \
+    cp target/release/traffic-weir /traffic-weir
 
 # Runtime stage
 FROM ubuntu:22.04
 
-# Prevent interactive prompts during package installation
 ENV DEBIAN_FRONTEND=noninteractive
 
-# Install runtime dependencies
 RUN apt-get update && apt-get install -y \
     iproute2 \
     iptables \
@@ -39,20 +31,15 @@ RUN apt-get update && apt-get install -y \
     bc \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy the binary from builder
-COPY --from=builder /build/traffic-weir /usr/local/bin/traffic-weir
+COPY --from=builder /traffic-weir /usr/local/bin/traffic-weir
 RUN chmod +x /usr/local/bin/traffic-weir
 
-# Copy scripts
-COPY docker/wg-setup-server.sh /wg-setup-server.sh
-COPY docker/entrypoint-server.sh /entrypoint.sh
+COPY traffic_weir/docker/wg-setup-server.sh /wg-setup-server.sh
+COPY traffic_weir/docker/entrypoint-server.sh /entrypoint.sh
 RUN chmod +x /wg-setup-server.sh /entrypoint.sh
 
-# Create directories
 RUN mkdir -p /etc/wireguard /wg-keys /results /logs
 
-# Expose WireGuard UDP port
 EXPOSE 51820/udp
 
-# Entry point
 ENTRYPOINT ["/entrypoint.sh"]

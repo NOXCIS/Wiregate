@@ -1,29 +1,20 @@
-# traffic-weir - Bandwidth Test Server Dockerfile
-# WireGuard + AmneziaWG server with traffic-weir for rate limiting tests
+# traffic-weir - Bandwidth Test Server Dockerfile (Rust-built traffic-weir)
+# WireGuard + AmneziaWG server with traffic-weir for rate limiting tests.
+# Expects docker-compose context to be `Src/` so that Src/rust/ is visible.
 
-# Build stage for traffic-weir
-FROM golang:1.22-alpine AS builder
+FROM rust:1.90-alpine AS builder
 
-RUN apk add --no-cache git
+RUN apk add --no-cache musl-dev build-base pkgconfig
 
-WORKDIR /build
+WORKDIR /src
+COPY rust/ /src/
 
-# Copy go.mod first for better cache utilization
-COPY go.mod ./
-
-# Download dependencies
-RUN go mod download || true
-
-# Copy source code
-COPY . .
-
-# Build the binary
-RUN CGO_ENABLED=0 GOOS=linux go build -o traffic-weir -ldflags="-s -w" .
+RUN cargo build --release --bin traffic-weir && \
+    cp target/release/traffic-weir /traffic-weir
 
 # Runtime stage
 FROM alpine:latest
 
-# Install runtime dependencies
 RUN apk add --no-cache \
     bash \
     iproute2 \
@@ -42,24 +33,18 @@ RUN apk add --no-cache \
     python3 \
     py3-pip
 
-# Copy AmneziaWG binaries from pre-built image
 COPY --from=noxcis/awg-bins:latest /amneziawg-go /awg /awg-quick /usr/bin/
 
-# Copy the traffic-weir binary from builder
-COPY --from=builder /build/traffic-weir /usr/local/bin/traffic-weir
+COPY --from=builder /traffic-weir /usr/local/bin/traffic-weir
 RUN chmod +x /usr/local/bin/traffic-weir
 
-# Create directories
 RUN mkdir -p /etc/wireguard /wg-keys /results /logs /scripts/server /scripts/client /scripts/common
 
-# Copy scripts
-COPY docker/scripts/server/* /scripts/server/
-COPY docker/scripts/common/* /scripts/common/
+COPY traffic_weir/docker/scripts/server/* /scripts/server/
+COPY traffic_weir/docker/scripts/common/* /scripts/common/
 
-# Make scripts executable
 RUN chmod +x /scripts/server/*.sh /scripts/common/*.sh /scripts/common/*.py 2>/dev/null || true
 
-# Expose ports
 # WireGuard
 EXPOSE 51820/udp
 # AmneziaWG
@@ -67,5 +52,4 @@ EXPOSE 51830/udp
 # iperf3
 EXPOSE 5201/tcp
 
-# Entry point
 ENTRYPOINT ["/scripts/server/entrypoint.sh"]

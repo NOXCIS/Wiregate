@@ -15,7 +15,8 @@ from starlette.responses import Response, JSONResponse
 from starlette.middleware.cors import CORSMiddleware
 
 from ..Config import (
-    DASHBOARD_MODE, ALLOWED_ORIGINS, SESSION_TIMEOUT
+    DASHBOARD_MODE, ALLOWED_ORIGINS, SESSION_TIMEOUT,
+    wgd_app_prefix as APP_PREFIX
 )
 from ..Logger import log_with_context
 
@@ -29,12 +30,13 @@ class CSRFProtectionMiddleware(BaseHTTPMiddleware):
         # Only validate CSRF for state-changing methods
         if request.method in ["POST", "PUT", "DELETE", "PATCH"]:
             # Exceptions: endpoints that don't need CSRF (no authenticated session)
+            api_prefix = f"{APP_PREFIX}/api/" if APP_PREFIX else "/api/"
             csrf_exempt_paths = [
-                '/api/authenticate',
-                '/api/validate-csrf',
-                '/api/handshake'
+                f"{api_prefix}authenticate",
+                f"{api_prefix}validate-csrf",
+                f"{api_prefix}handshake",
             ]
-            
+
             if not any(request.url.path.startswith(path) for path in csrf_exempt_paths):
                 # Get session data
                 session_data = getattr(request.state, 'session', {})
@@ -443,7 +445,8 @@ class RequestLoggingMiddleware(BaseHTTPMiddleware):
     
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         # Log API requests in background task to avoid blocking
-        if "/api/" in request.url.path:
+        api_path = f"{APP_PREFIX}/api/" if APP_PREFIX else "/api/"
+        if api_path in request.url.path:
             from ..Logger import AllDashboardLogger
             
             client_ip = request.client.host if request.client else "unknown"
@@ -501,16 +504,19 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if request.url.path.startswith('/static/'):
             return await call_next(request)
         
+        # Build the API path prefix accounting for APP_PREFIX
+        api_prefix = f"{APP_PREFIX}/api/" if APP_PREFIX else "/api/"
+        
         # Only rate limit API endpoints
-        if not request.url.path.startswith('/api/'):
+        if not request.url.path.startswith(api_prefix):
             return await call_next(request)
         
         # Skip rate limiting for public endpoints
         public_endpoints = [
-            '/api/handshake',
-            '/api/getDashboardTheme',
-            '/api/sharePeer/get',
-            '/api/locale'
+            f'{api_prefix}handshake',
+            f'{api_prefix}getDashboardTheme',
+            f'{api_prefix}sharePeer/get',
+            f'{api_prefix}locale'
         ]
         
         if any(request.url.path.startswith(endpoint) for endpoint in public_endpoints):
@@ -527,7 +533,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if not is_authenticated:
             identifier = request.client.host if request.client else "unknown"
             
-            if request.url.path.startswith('/api/authenticate'):
+            if request.url.path.startswith(f'{api_prefix}authenticate'):
                 # Rate limit login attempts to prevent brute force
                 if self.security_manager:
                     has_recent_expiration = self.security_manager.has_recent_session_expiration(identifier)
@@ -561,7 +567,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                             }
                         }
                     )
-            elif request.url.path.startswith('/api/validateAuthentication'):
+            elif request.url.path.startswith(f'{api_prefix}validateAuthentication'):
                 # Light rate limiting for auth check endpoint to prevent abuse
                 # But lenient enough for normal frontend polling (60 requests per minute)
                 if self.security_manager:

@@ -8,7 +8,7 @@ from fastapi import Depends, HTTPException, Header, Request, status
 from fastapi.security import APIKeyHeader
 from datetime import datetime
 
-from ..Config import SESSION_TIMEOUT
+from ..Config import SESSION_TIMEOUT, wgd_app_prefix as APP_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -176,19 +176,20 @@ async def validate_csrf_token(
     Returns True if valid, raises HTTPException if invalid for protected methods
     
     Endpoints that don't require CSRF (should be minimal):
-    - /api/authenticate (no session exists yet)
-    - /api/validate-csrf (CSRF validation endpoint itself)
+    - authenticate (under the configured API prefix, including WGD_APP_PREFIX)
+    - validate-csrf (CSRF validation endpoint itself)
     - Health checks and public endpoints
     """
     # Only validate CSRF for state-changing methods
     if request.method not in ["POST", "PUT", "DELETE", "PATCH"]:
         return True
-    
+
+    api_prefix = f"{APP_PREFIX}/api/" if APP_PREFIX else "/api/"
     # Exceptions: endpoints that don't need CSRF (no authenticated session)
     csrf_exempt_paths = [
-        '/api/authenticate',
-        '/api/validate-csrf',
-        '/api/handshake'
+        f"{api_prefix}authenticate",
+        f"{api_prefix}validate-csrf",
+        f"{api_prefix}handshake",
     ]
     
     if any(request.url.path.startswith(path) for path in csrf_exempt_paths):

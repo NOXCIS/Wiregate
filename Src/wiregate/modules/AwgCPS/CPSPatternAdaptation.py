@@ -212,7 +212,8 @@ class CPSPatternMetrics:
             
             table_name = f"{self.config_name}_cps_metrics"
             
-            # Get patterns with minimum attempts threshold (at least 3 attempts)
+            limit = max(1, min(int(limit), 100))
+            
             query = f"""
                 SELECT * FROM "{table_name}"
                 WHERE connection_attempts >= 3
@@ -233,6 +234,9 @@ class CPSPatternMetrics:
                 return []
             
             table_name = f"{self.config_name}_cps_metrics"
+            
+            threshold = max(0.0, min(float(threshold), 1.0))
+            min_attempts = max(1, min(int(min_attempts), 10000))
             
             query = f"""
                 SELECT * FROM "{table_name}"

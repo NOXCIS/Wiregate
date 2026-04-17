@@ -1,46 +1,28 @@
-# traffic-weir - Builder Dockerfile
-# Builds the traffic-weir binary for use in test containers
+# traffic-weir - Builder Dockerfile (Rust)
+# Builds the traffic-weir binary for use in test containers. Expects the
+# docker-compose context to be `Src/` (one level above traffic_weir/) so
+# that Src/rust/ is visible.
 
-FROM golang:1.22-bookworm AS builder
+FROM rust:1.90-alpine AS builder
 
-# Install build dependencies
-RUN apt-get update && apt-get install -y \
-    git \
-    && rm -rf /var/lib/apt/lists/*
+RUN apk add --no-cache musl-dev build-base pkgconfig
 
-# Set working directory
-WORKDIR /build
+WORKDIR /src
+COPY rust/ /src/
 
-# Copy go.mod first for better cache utilization
-COPY go.mod ./
-
-# Download dependencies
-RUN go mod download || true
-
-# Copy source code
-COPY . .
-
-# Build the binary
-RUN CGO_ENABLED=0 GOOS=linux go build -o traffic-weir -ldflags="-s -w" .
-
-# Verify binary was built
-RUN ls -la traffic-weir && ./traffic-weir --help || true
+RUN cargo build --release --bin traffic-weir && \
+    cp target/release/traffic-weir /traffic-weir
 
 # Runtime stage - minimal image for the binary
 FROM debian:bookworm-slim
 
-# Install runtime dependencies
 RUN apt-get update && apt-get install -y \
     iproute2 \
     iptables \
     wireguard-tools \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy the binary from builder
-COPY --from=builder /build/traffic-weir /usr/local/bin/traffic-weir
-
-# Make binary executable
+COPY --from=builder /traffic-weir /usr/local/bin/traffic-weir
 RUN chmod +x /usr/local/bin/traffic-weir
 
-# Default command shows help
 CMD ["traffic-weir", "--help"]

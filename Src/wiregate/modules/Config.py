@@ -1,9 +1,12 @@
 import os
+import sys
 import socket
+import logging
 
+_config_logger = logging.getLogger('wiregate.config')
 
 # Import Enviorment
-DASHBOARD_VERSION = 'blowfish-beta-v3.2.0'
+DASHBOARD_VERSION = 'blowfish-beta-v4.0.0'
 DASHBOARD_MODE = None
 CONFIGURATION_PATH = os.getenv('CONFIGURATION_PATH', '.')
 DB_PATH = os.path.join(CONFIGURATION_PATH, 'db')
@@ -69,3 +72,28 @@ SECURE_SESSION = os.getenv('SECURE_SESSION', 'true').lower() == 'true'
 
 # Database Type Settings
 DASHBOARD_TYPE = os.getenv('DASHBOARD_TYPE', 'simple')  # simple (SQLite), scale (PostgreSQL + Redis)
+
+
+# Security warnings for default credentials
+def _warn_default_credentials():
+    warnings = []
+    if not os.environ.get('WGD_USER') and not os.environ.get('WGD_PASS'):
+        warnings.append(
+            "SECURITY WARNING: Using default admin credentials (admin/admin). "
+            "Set WGD_USER and WGD_PASS environment variables for production."
+        )
+    elif not os.environ.get('WGD_PASS'):
+        warnings.append(
+            "SECURITY WARNING: Using default admin password. "
+            "Set WGD_PASS environment variable for production."
+        )
+    if not os.environ.get('POSTGRES_PASSWORD') and DASHBOARD_TYPE.lower() == 'scale':
+        warnings.append(
+            "SECURITY WARNING: Using default PostgreSQL password. "
+            "Set POSTGRES_PASSWORD environment variable for production."
+        )
+    for w in warnings:
+        _config_logger.warning(w)
+        print(f"\033[93m{w}\033[0m", file=sys.stderr)
+
+_warn_default_credentials()

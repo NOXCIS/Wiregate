@@ -1,0 +1,30 @@
+[package]
+name = "traffic-weir"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "WireGuard/AmneziaWG peer rate limiter over Linux tc (Rust port of Src/traffic_weir)"
+
+[lib]
+name = "traffic_weir"
+path = "src/lib.rs"
+
+[[bin]]
+name = "traffic-weir"
+path = "src/main.rs"
+
+[dependencies]
+regex = { workspace = true }
+chrono = { workspace = true }
+fnv = { workspace = true }
+libc = { workspace = true }
+
+[features]
+default = []
+linux-tc = []
+
+[dev-dependencies]
+tempfile = "3"

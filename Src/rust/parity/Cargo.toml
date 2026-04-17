@@ -1,0 +1,23 @@
+[package]
+name = "parity"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Go/Rust byte-parity harness for healthcheck, torflux, traffic-weir"
+publish = false
+
+[[bin]]
+name = "tc_shim"
+path = "src/bin/tc_shim.rs"
+
+[[bin]]
+name = "diff_runner"
+path = "src/bin/diff_runner.rs"
+
+[dependencies]
+
+[dev-dependencies]
+tempfile = "3"

@@ -25,10 +25,10 @@ RUN apt-get update && apt-get install -y \
     docker.io \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy test scripts
-COPY docker/test-rate-limits.sh /test-rate-limits.sh
-COPY docker/test-multi-peer.sh /test-multi-peer.sh
-COPY docker/test-schedulers.sh /test-schedulers.sh
+# Copy test scripts (compose context is Src/, scripts live under traffic_weir/docker/)
+COPY traffic_weir/docker/test-rate-limits.sh /test-rate-limits.sh
+COPY traffic_weir/docker/test-multi-peer.sh /test-multi-peer.sh
+COPY traffic_weir/docker/test-schedulers.sh /test-schedulers.sh
 RUN chmod +x /test-rate-limits.sh /test-multi-peer.sh /test-schedulers.sh
 
 # Create directories

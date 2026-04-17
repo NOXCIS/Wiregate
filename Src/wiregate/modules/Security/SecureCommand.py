@@ -119,7 +119,7 @@ class SecureCommandExecutor:
             'max_args': 15
         },
         'torflux': {
-            'allowed_args': ['-config', '-action', '--help', '-h'],
+            'allowed_args': ['-config', '-action', '-get-bridges', '--get-bridges', '--help', '-h'],
             'max_args': 5
         }
     }
@@ -214,9 +214,9 @@ class SecureCommandExecutor:
         if not allowed_args:
             return self._is_safe_string(arg)
         
-        # Check if argument matches allowed patterns
+        # Check if argument exactly matches an allowed value
         for allowed_arg in allowed_args:
-            if arg.startswith(allowed_arg) or arg == allowed_arg:
+            if arg == allowed_arg:
                 return True
         
         # Allow file paths and basic values for specific commands
@@ -507,8 +507,7 @@ class SecureCommandExecutor:
     
     def execute_awk_command(self, script: str, input_data: str = None) -> Dict[str, Any]:
         """Execute awk commands safely"""
-        # Validate awk script for dangerous patterns
-        dangerous_patterns = ['system', 'exec', 'getline', 'print', 'printf']
+        dangerous_patterns = ['system', 'exec', 'getline', '|', '>']
         for pattern in dangerous_patterns:
             if pattern in script.lower():
                 return {'success': False, 'error': f'Dangerous awk pattern detected: {pattern}'}
@@ -661,8 +660,8 @@ def execute_awg_command(action: str, interface: str = None, **kwargs) -> Dict[st
     if 'temp_file' in locals() and temp_file:
         try:
             os.unlink(temp_file)
-        except:
-            pass
+        except OSError as e:
+            logger.warning(f"Failed to remove temporary file {temp_file}: {e}")
     
     return result
 

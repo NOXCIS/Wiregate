@@ -1,24 +1,32 @@
 #!/bin/bash
+# Build script for traffic-weir (Rust).
+#
+# The Go implementation was removed after the parity harness went green.
+# The production source now lives in Src/rust/traffic-weir/; this script is
+# a thin wrapper that invokes cargo for the caller's convenience so that
+# existing make/CI targets keep working.
 
-# Build script for modular traffic-weir
+set -euo pipefail
 
-echo "Building modular traffic-weir..."
+echo "Building traffic-weir (rust)..."
 
-# Clean previous builds
-rm -f traffic-weir
+# Locate the workspace root relative to this script.
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+rust_root="$(cd "$here/../rust" && pwd)"
 
-# Build the application
-go build -o traffic-weir .
+(cd "$rust_root" && cargo build --release --bin traffic-weir)
 
-if [ $? -eq 0 ]; then
-    echo "✅ Build successful!"
-    echo "Binary: ./traffic-weir"
-    echo ""
+out="$rust_root/target/release/traffic-weir"
+
+if [[ -x "$out" ]]; then
+    cp -f "$out" "$here/traffic-weir"
+    echo "Build successful: $here/traffic-weir"
+    echo
     echo "Usage examples:"
     echo "  ./traffic-weir -interface wg0 -peer <peer-key> -upload-rate 1000 -download-rate 2000"
     echo "  ./traffic-weir -interface wg0 -peer <peer-key> -remove"
     echo "  ./traffic-weir -interface wg0 -nuke"
 else
-    echo "❌ Build failed!"
+    echo "Build failed"
     exit 1
 fi
