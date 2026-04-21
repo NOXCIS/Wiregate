@@ -136,6 +136,7 @@ services:
         - ./configs/ssl:/WireGate/SSL_CERT
         - ./configs/dnscrypt:/WireGate/dnscrypt
         - ./configs/tor:/etc/tor/
+        - ./configs/tor-staging:/WireGate/tor
         - ./configs/logs:/WireGate/log/
         - ./configs/master-key:/WireGate/master-key
       env_file:

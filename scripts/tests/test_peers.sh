@@ -151,45 +151,19 @@ else
 fi
 
 # Get the peer ID for subsequent tests
-# Get the most recently added peer from the config file (last [Peer] section)
+# Prefer getting the peer ID from the API since download/update endpoints
+# are keyed by the DB peer id, which can differ from raw PublicKey parsing.
 peer_id=""
 
-if check_container; then
-    # Get the last peer's public key from the config file
-    config_content=$(container_exec "cat /etc/wireguard/${test_config_name}.conf" 2>/dev/null || echo "")
-    if [ -n "$config_content" ]; then
-        # Extract the last [Peer] section's PublicKey
-        peer_id=$(echo "$config_content" | awk '/^\[Peer\]/ {peer_section=1; next} peer_section && /^PublicKey = / {print $3; peer_section=0}' | tail -1)
+# Try API endpoint with retries (authoritative source for peer IDs).
+for i in {1..5}; do
+    sleep 1
+    config_detail_resp=$(test_request "GET" "/api/getWireguardConfigurationInfo?configurationName=${test_config_name}" "" 200 "Get config details" 2>/dev/null || echo '{}')
+    peer_id=$(echo "$config_detail_resp" | jq -r '.data.configurationPeers[-1].id // empty' 2>/dev/null || echo "")
+    if [ -n "$peer_id" ] && [ "$peer_id" != "null" ] && [ "$peer_id" != "" ]; then
+        break
     fi
-fi
-
-# If we didn't get it from config file, try wg show
-if [ -z "$peer_id" ] || [ "$peer_id" = "null" ] || [ "$peer_id" = "" ]; then
-    if check_container; then
-        # Get the last peer's public key from wg show dump (last line is the most recent peer)
-        wg_output=$(container_exec "wg show ${test_config_name} dump" 2>/dev/null || echo "")
-        if [ -n "$wg_output" ]; then
-            # wg show dump: first line is interface, rest are peers
-            # Get the last peer's public key (last line, first field)
-            peer_id=$(echo "$wg_output" | tail -1 | awk '{print $1}' 2>/dev/null || echo "")
-        fi
-    fi
-fi
-
-# If still not found, try API endpoints with retries
-if [ -z "$peer_id" ] || [ "$peer_id" = "null" ] || [ "$peer_id" = "" ]; then
-    for i in {1..3}; do
-        sleep 2
-        # Try getWireguardConfigurationInfo which should have reloaded peers after our API fix
-        config_detail_resp=$(test_request "GET" "/api/getWireguardConfigurationInfo?configurationName=${test_config_name}" "" 200 "Get config details" 2>/dev/null || echo '{}')
-        # Get the last peer (most recently added)
-        peer_id=$(echo "$config_detail_resp" | jq -r '.data.configurationPeers[-1].id // empty' 2>/dev/null || echo "")
-        
-        if [ -n "$peer_id" ] && [ "$peer_id" != "null" ] && [ "$peer_id" != "" ]; then
-            break
-        fi
-    done
-fi
+done
 
 # Debug output
 if [ -n "$peer_id" ] && [ "$peer_id" != "null" ] && [ "$peer_id" != "" ]; then
@@ -201,39 +175,31 @@ fi
 # Test: Download peer (do this BEFORE restricting, as restricted peers are in a different table)
 test_name="Download peer"
 if [ -n "$peer_id" ] && [ "$peer_id" != "null" ]; then
-    # Wait a moment and reload config to ensure peer is available
-    sleep 1
-    # Try to refresh the configuration to ensure peer is loaded
-    test_request "GET" "/api/getWireguardConfigurationInfo?configurationName=${test_config_name}" "" 200 "Refresh config for download" > /dev/null 2>&1
-    
-    endpoint="/api/downloadPeer/${test_config_name}?id=${peer_id}"
-    if response=$(test_request "GET" "$endpoint" "" 200 "$test_name"); then
-        if assert_json_status "$response" "$test_name"; then
-            assert_json_field_exists "$response" ".data" "$test_name"
-            test_pass "$test_name"
+    # The peer can take a moment to be committed/visible for download.
+    # Retry a few times, always refreshing config and using the latest API peer id.
+    download_ok=false
+    for attempt in {1..6}; do
+        sleep 1
+        config_detail_resp=$(test_request "GET" "/api/getWireguardConfigurationInfo?configurationName=${test_config_name}" "" 200 "Refresh config for download" 2>/dev/null || echo '{}')
+        api_peer_id=$(echo "$config_detail_resp" | jq -r '.data.configurationPeers[-1].id // empty' 2>/dev/null || echo "")
+        if [ -n "$api_peer_id" ] && [ "$api_peer_id" != "null" ] && [ "$api_peer_id" != "" ]; then
+            endpoint="/api/downloadPeer/${test_config_name}?id=${api_peer_id}"
         else
-            # If peer not found, it might be because the peer_id from config file doesn't match database
-            # Try to get the peer ID from the API instead
-            config_detail_resp=$(test_request "GET" "/api/getWireguardConfigurationInfo?configurationName=${test_config_name}" "" 200 "Get peer from API" 2>/dev/null || echo '{}')
-            api_peer_id=$(echo "$config_detail_resp" | jq -r '.data.configurationPeers[-1].id // empty' 2>/dev/null || echo "")
-            if [ -n "$api_peer_id" ] && [ "$api_peer_id" != "null" ] && [ "$api_peer_id" != "" ]; then
-                # Try again with the API peer ID
-                endpoint="/api/downloadPeer/${test_config_name}?id=${api_peer_id}"
-                if response=$(test_request "GET" "$endpoint" "" 200 "$test_name (retry)"); then
-                    if assert_json_status "$response" "$test_name"; then
-                        test_pass "$test_name"
-                    else
-                        test_fail "$test_name" "Response status invalid (retry)"
-                    fi
-                else
-                    test_fail "$test_name" "Request failed (retry)"
-                fi
-            else
-                test_fail "$test_name" "Response status invalid"
+            endpoint="/api/downloadPeer/${test_config_name}?id=${peer_id}"
+        fi
+
+        if response=$(test_request "GET" "$endpoint" "" 200 "$test_name (attempt $attempt)" 2>/dev/null); then
+            if assert_json_status "$response" "$test_name"; then
+                assert_json_field_exists "$response" ".data" "$test_name"
+                test_pass "$test_name"
+                download_ok=true
+                break
             fi
         fi
-    else
-        test_fail "$test_name" "Request failed"
+    done
+
+    if [ "$download_ok" != "true" ]; then
+        test_fail "$test_name" "Peer did not become downloadable after retries"
     fi
 else
     test_skip "$test_name" "No peer available"
@@ -329,6 +295,21 @@ if [ -n "$peer_id" ] && [ "$peer_id" != "null" ]; then
     # traffic-weir supports htb and hfsc only (CAKE is not implemented)
     declare -a schedulers=("htb" "hfsc")
     for scheduler in "${schedulers[@]}"; do
+        # Ensure we start each scheduler test from a clean slate. Mixing schedulers
+        # (HTB vs HFSC) on the same interface without nuking can legitimately fail
+        # and isn't what this API test suite intends to validate.
+        if [ "$scheduler" = "hfsc" ]; then
+            # Remove any existing limits via API so traffic-weir won't preserve HTB.
+            rm_ep="/api/remove_peer_rate_limit"
+            rm_data=$(jq -n --arg interface "$test_config_name" --arg peer "$peer_id" '{interface: $interface, peer_key: $peer}')
+            test_request "POST" "$rm_ep" "$rm_data" 200 "Pre-clean remove rate limit" > /dev/null 2>&1 || true
+            # Best-effort nuke of tc state inside the container (if available).
+            if check_container; then
+                container_exec "/WireGate/traffic-weir -interface ${test_config_name} -nuke >/dev/null 2>&1" || true
+            fi
+            sleep 1
+        fi
+
         test_name="Set peer rate limit (${scheduler})"
         rate_limit_data=$(jq -n \
             --arg interface "$test_config_name" \

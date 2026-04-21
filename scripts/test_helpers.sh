@@ -69,8 +69,8 @@ test_request() {
         return 1
     fi
     
-    # Extract HTTP status code (last line)
-    http_code=$(echo "$response" | tail -1)
+    # Extract HTTP status code (last line) without using `tail`
+    http_code=$(echo "$response" | sed -n '$p')
     # Extract response body (all but last line)
     body=$(echo "$response" | sed '$d')
     

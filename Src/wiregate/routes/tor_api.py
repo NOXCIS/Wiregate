@@ -16,13 +16,42 @@ from typing import Dict, Any
 
 from ..models.responses import StandardResponse
 from ..models.requests import TorConfigUpdate, TorPluginUpdate, TorProcessControl
-from ..modules.Config import TORRC_PATH, DNS_TORRC_PATH
+from ..modules.Config import (
+    TORRC_PATH,
+    DNS_TORRC_PATH,
+    TORRC_STAGE_PATH,
+    DNS_TORRC_STAGE_PATH,
+    PUBLISH_TOR_CONFIG_SCRIPT,
+)
 from ..modules.Security.fastapi_dependencies import require_authentication
 
 logger = logging.getLogger('wiregate')
 
 # Create router
 router = APIRouter()
+
+
+def _stage_path_for(config_type: str) -> str:
+    return TORRC_STAGE_PATH if config_type == 'main' else DNS_TORRC_STAGE_PATH
+
+
+def _published_path_for(config_type: str) -> str:
+    return TORRC_PATH if config_type == 'main' else DNS_TORRC_PATH
+
+
+def _publish_tor_config(config_type: str) -> None:
+    if config_type not in ('main', 'dns'):
+        raise ValueError("config_type must be 'main' or 'dns'")
+    if not os.path.isfile(PUBLISH_TOR_CONFIG_SCRIPT):
+        raise FileNotFoundError(f"Missing publish helper: {PUBLISH_TOR_CONFIG_SCRIPT}")
+    if not os.access(PUBLISH_TOR_CONFIG_SCRIPT, os.X_OK):
+        raise PermissionError(f"Publish helper not executable: {PUBLISH_TOR_CONFIG_SCRIPT}")
+    cmd = ['/WireGate/restricted_shell.sh', PUBLISH_TOR_CONFIG_SCRIPT, config_type]
+    try:
+        subprocess.run(cmd, check=True, capture_output=True, cwd='/WireGate')
+    except subprocess.CalledProcessError as e:
+        err = (e.stderr or b'').decode(errors='replace').strip()
+        raise RuntimeError(err or f"publish helper failed with exit code {e.returncode}") from e
 
 
 @router.get('/tor/config', response_model=StandardResponse)
@@ -33,17 +62,20 @@ async def get_tor_config(
     logger.debug("Entering get_tor_config()")
     try:
         configs = {}
-        logger.debug(f"Checking for torrc at {TORRC_PATH}")
-        if os.path.exists(TORRC_PATH):
+        main_src = TORRC_STAGE_PATH if os.path.exists(TORRC_STAGE_PATH) else TORRC_PATH
+        dns_src = DNS_TORRC_STAGE_PATH if os.path.exists(DNS_TORRC_STAGE_PATH) else DNS_TORRC_PATH
+
+        logger.debug(f"Reading main torrc from {main_src}")
+        if os.path.exists(main_src):
             logger.debug("Found main torrc file")
-            with open(TORRC_PATH, 'r') as f:
+            with open(main_src, 'r') as f:
                 configs['main'] = f.read()
                 logger.debug(f"Read {len(configs['main'])} bytes from main config")
         
-        logger.debug(f"Checking for DNS torrc at {DNS_TORRC_PATH}")
-        if os.path.exists(DNS_TORRC_PATH):
+        logger.debug(f"Reading DNS torrc from {dns_src}")
+        if os.path.exists(dns_src):
             logger.debug("Found DNS torrc file")
-            with open(DNS_TORRC_PATH, 'r') as f:
+            with open(dns_src, 'r') as f:
                 configs['dns'] = f.read()
                 logger.debug(f"Read {len(configs['dns'])} bytes from DNS config")
         
@@ -143,25 +175,34 @@ async def update_tor_config(
                 message="No configuration content provided"
             )
             
-        config_path = TORRC_PATH if config_update.type == 'main' else DNS_TORRC_PATH
+        config_type = 'main' if config_update.type == 'main' else 'dns'
+        stage_path = _stage_path_for(config_type)
         
         # Backup existing config
-        if os.path.exists(config_path):
-            shutil.copy2(config_path, f"{config_path}.bak")
+        if os.path.exists(stage_path):
+            shutil.copy2(stage_path, f"{stage_path}.bak")
             
         # Write new config
-        with open(config_path, 'w') as f:
+        os.makedirs(os.path.dirname(stage_path), mode=0o755, exist_ok=True)
+        with open(stage_path, 'w') as f:
             f.write(config_update.content)
+
+        try:
+            _publish_tor_config(config_type)
+        except Exception as e:
+            return StandardResponse(
+                status=False,
+                message=f"Failed to publish Tor configuration: {str(e)}"
+            )
             
         # Send HUP signal via torflux
-        config_type = 'main' if config_path == TORRC_PATH else 'dns'
         try:
             subprocess.run(
                 ['./torflux', '-config', config_type],
                 check=True,
                 capture_output=True
             )
-            logger.debug(f"Sent HUP signal to Tor config: {config_path}")
+            logger.debug(f"Sent HUP signal to Tor config: {config_type}")
         except subprocess.CalledProcessError as e:
             return StandardResponse(
                 status=False,
@@ -186,10 +227,13 @@ async def update_tor_plugin(
 ):
     """Update Tor plugin"""
     try:
-        config_path = TORRC_PATH if plugin_update.configType == 'main' else DNS_TORRC_PATH
-        
+        config_type = 'main' if plugin_update.configType == 'main' else 'dns'
+        stage_path = _stage_path_for(config_type)
+        published_path = _published_path_for(config_type)
+        read_path = stage_path if os.path.exists(stage_path) else published_path
+
         # Read current config
-        with open(config_path, 'r') as f:
+        with open(read_path, 'r') as f:
             config_lines = f.readlines()
             
         # Keep all lines except UseBridges, Bridge, and ClientTransportPlugin
@@ -213,9 +257,18 @@ async def update_tor_plugin(
                     "Bridge snowflake 192.0.2.4:80 8838024498816A039FCBBAB14E6F40A0843051FA fingerprint=8838024498816A039FCBBAB14E6F40A0843051FA url=https://1098762253.rsc.cdn77.org/ fronts=www.cdn77.com,www.phpmyadmin.net ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478 utls-imitate=hellorandomizedalpn\n"
                 ])
         
-        # Write updated config
-        with open(config_path, 'w') as f:
+        # Write updated config to staging and publish
+        os.makedirs(os.path.dirname(stage_path), mode=0o755, exist_ok=True)
+        with open(stage_path, 'w') as f:
             f.writelines(new_config)
+
+        try:
+            _publish_tor_config(config_type)
+        except Exception as e:
+            return StandardResponse(
+                status=False,
+                message=f"Failed to publish Tor configuration: {str(e)}"
+            )
             
         return StandardResponse(
             status=True,
@@ -245,7 +298,9 @@ async def refresh_tor_bridges(
                 message="No plugin specified"
             )
             
-        config_path = TORRC_PATH if config_type == 'main' else DNS_TORRC_PATH
+        stage_path = _stage_path_for(config_type)
+        published_path = _published_path_for(config_type)
+        read_path = stage_path if os.path.exists(stage_path) else published_path
         
         # Get new bridges based on plugin type
         if plugin == 'webtunnel':
@@ -270,7 +325,7 @@ async def refresh_tor_bridges(
             )
         
         # Read current config
-        with open(config_path, 'r') as f:
+        with open(read_path, 'r') as f:
             config_lines = f.readlines()
             
         # Remove old bridge lines and add new ones
@@ -285,8 +340,17 @@ async def refresh_tor_bridges(
             new_config.append(f'Bridge {bridge}\n')
             
         # Write updated config
-        with open(config_path, 'w') as f:
+        os.makedirs(os.path.dirname(stage_path), mode=0o755, exist_ok=True)
+        with open(stage_path, 'w') as f:
             f.writelines(new_config)
+
+        try:
+            _publish_tor_config(config_type)
+        except Exception as e:
+            return StandardResponse(
+                status=False,
+                message=f"Failed to publish Tor configuration: {str(e)}"
+            )
             
         return StandardResponse(
             status=True,

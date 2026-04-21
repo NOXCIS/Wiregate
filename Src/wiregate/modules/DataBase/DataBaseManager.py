@@ -385,7 +385,9 @@ class SQLiteDatabaseManager:
                     else:
                         values.append(f"'{record[col]}'")
                 
-                sql = f"INSERT INTO \"{table_name}\" ({', '.join([f'\"{col}\"' for col in columns])}) VALUES ({', '.join(values)});"
+                columns_quoted = ", ".join([f"\"{col}\"" for col in columns])
+                values_joined = ", ".join(values)
+                sql = f"INSERT INTO \"{table_name}\" ({columns_quoted}) VALUES ({values_joined});"
                 sql_statements.append(sql)
             
             return sql_statements
@@ -1510,7 +1512,9 @@ class DatabaseManager:
                     else:
                         values.append(f"'{record[col]}'")
                 
-                sql = f"INSERT INTO \"{table_name}\" ({', '.join([f'\"{col}\"' for col in columns])}) VALUES ({', '.join(values)});"
+                columns_quoted = ", ".join([f"\"{col}\"" for col in columns])
+                values_joined = ", ".join(values)
+                sql = f"INSERT INTO \"{table_name}\" ({columns_quoted}) VALUES ({values_joined});"
                 sql_statements.append(sql)
             
             return sql_statements

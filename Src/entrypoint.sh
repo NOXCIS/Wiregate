@@ -91,7 +91,10 @@ if [ "$(id -u)" != "0" ]; then
     sudo mkdir -p /var/lib/tor 2>/dev/null || true
     sudo mkdir -p /var/log/tor 2>/dev/null || true
     sudo mkdir -p /var/lib/tor/vanguards 2>/dev/null || true
-    sudo chown -R tor:tor /var/lib/tor /var/log/tor /etc/tor 2>/dev/null || true
+    sudo mkdir -p /WireGate/tor /etc/tor 2>/dev/null || true
+    sudo chown -R wiregate:wiregate /WireGate/tor 2>/dev/null || true
+    sudo chmod 755 /WireGate/tor 2>/dev/null || true
+    sudo chown -R tor:tor /var/lib/tor /var/log/tor 2>/dev/null || true
     sudo chmod 750 /var/lib/tor 2>/dev/null || true
     sudo chown -R tor:tor /var/lib/tor/vanguards 2>/dev/null || true
     sudo chmod 700 /var/lib/tor/vanguards 2>/dev/null || true

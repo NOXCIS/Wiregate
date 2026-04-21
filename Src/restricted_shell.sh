@@ -49,6 +49,7 @@ ALLOWED_COMMANDS() {
         "seq") echo "" ;;
         "tor") echo "-f|--hash-password|--help|-h" ;;
         "torflux") echo "-config|-action|--help|-h" ;;
+        "publish-tor-config.sh") echo "main|dns" ;;
         "vanguards") echo "--one_shot_vanguards|--help|-h" ;;
         "traffic-weir") echo "-interface|-peer|-upload-rate|-download-rate|-protocol|-scheduler|-allowed-ips|-remove|-nuke|--help|-h" ;;
         "sh") echo "-c" ;;
@@ -120,6 +121,7 @@ declare -a ALLOWED_COMMANDS_ARRAY=(
     # Tor and custom binaries
     ["tor"]="-f|--hash-password"
     ["torflux"]="-config|-action"
+    ["publish-tor-config.sh"]="main|dns"
     ["vanguards"]="--one_shot_vanguards"
     ["traffic-weir"]="-interface|-peer|-upload-rate|-download-rate|-protocol|-scheduler|-allowed-ips|-remove|-nuke"
     
@@ -187,6 +189,7 @@ PRIVILEGED_COMMANDS=(
     "chmod"
     "traffic-weir"
     "torflux"
+    "publish-tor-config.sh"
 )
 
 # Check if a command requires privileges

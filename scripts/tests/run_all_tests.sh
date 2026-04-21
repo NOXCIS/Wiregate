@@ -27,6 +27,19 @@ echo ""
 # Delay between test suites (reduced since we're using shared session)
 TEST_DELAY="${TEST_DELAY:-5}"
 
+# Print the last N lines of stdin without using `tail`.
+last_n_lines() {
+    local n="${1:-10}"
+    awk -v n="$n" '
+        { buf[NR % n] = $0 }
+        END {
+            start = NR - n + 1
+            if (start < 1) start = 1
+            for (i = start; i <= NR; i++) print buf[i % n]
+        }
+    '
+}
+
 # Track overall results
 TOTAL_PASSED=0
 TOTAL_FAILED=0
@@ -63,13 +76,13 @@ for test_script in scripts/tests/test_*.sh; do
         fi
         
         # Show summary
-        echo "$output" | grep -A 4 "Test Summary" || echo "$output" | tail -5
+        echo "$output" | grep -A 4 "Test Summary" || echo "$output" | last_n_lines 5
     else
         # Test suite failed to run (no summary found)
         echo "Test suite failed to run (exit code: $exit_code)"
         FAILED_SUITES+=("$test_name")
         TOTAL_FAILED=$((TOTAL_FAILED + 1))
-        echo "$output" | tail -10
+        echo "$output" | last_n_lines 10
     fi
     
     echo ""
@@ -81,7 +94,7 @@ for test_script in scripts/tests/test_*.sh; do
     fi
     
     # Wait between tests to avoid rate limiting (except after last test)
-    if [ "$test_script" != "$(ls -t scripts/tests/test_*.sh | tail -1)" ]; then
+    if [ "$test_script" != "$(ls -t scripts/tests/test_*.sh | awk 'END{print}')" ]; then
         echo "Waiting ${TEST_DELAY}s before next test suite..."
         sleep "$TEST_DELAY"
         echo ""

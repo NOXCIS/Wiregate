@@ -4,8 +4,14 @@ FROM --platform=${BUILDPLATFORM} node:iron-alpine3.20 AS node
 ARG DASHBOARD_MODE=production
 WORKDIR /static/app
 
-# Install pnpm, copy source, and build in single layer
-RUN npm install -g pnpm
+# Install pnpm (retry: build-time DNS can transiently fail with EAI_AGAIN)
+RUN i=1; \
+    until npm install -g pnpm; do \
+      if [ "$i" -ge 5 ]; then echo "npm install -g pnpm failed after 5 attempts"; exit 1; fi; \
+      echo "pnpm global install attempt $i failed, retrying in 15s..."; \
+      i=$((i + 1)); \
+      sleep 15; \
+    done
 COPY ./Src/static /static
 ENV CI=true
 ENV DASHBOARD_MODE=${DASHBOARD_MODE}
@@ -16,10 +22,10 @@ RUN pnpm install --frozen-lockfile && pnpm run build
 FROM alpine:latest AS utils_extractor
 
 # Copy and run mirror selection script
-COPY scripts/select-mirror.sh /tmp/select-mirror.sh
-RUN chmod +x /tmp/select-mirror.sh && /tmp/select-mirror.sh
+COPY scripts/select-mirror.sh scripts/apk-with-retry.sh /tmp/
+RUN chmod +x /tmp/select-mirror.sh /tmp/apk-with-retry.sh && /tmp/select-mirror.sh
 
-RUN apk add --no-cache coreutils findutils gawk util-linux grep sed
+RUN /tmp/apk-with-retry.sh add --no-cache coreutils findutils gawk util-linux grep sed
 
 FROM scratch AS minimal-base
 
@@ -75,9 +81,9 @@ WORKDIR /build
 COPY ./Src/requirements.txt .
 
 # Copy and run mirror selection script, then install packages
-COPY scripts/select-mirror.sh /tmp/select-mirror.sh
-RUN chmod +x /tmp/select-mirror.sh && /tmp/select-mirror.sh && \
-    apk add --no-cache \
+COPY scripts/select-mirror.sh scripts/apk-with-retry.sh /tmp/
+RUN chmod +x /tmp/select-mirror.sh /tmp/apk-with-retry.sh && /tmp/select-mirror.sh && \
+    /tmp/apk-with-retry.sh add --no-cache \
         py3-virtualenv py3-pip musl-dev build-base zlib-dev libffi-dev openssl-dev \
         linux-headers rust cargo upx wget openldap-dev ccache && \
     python3 -m venv venv && \
@@ -91,9 +97,9 @@ RUN chmod +x /tmp/select-mirror.sh && /tmp/select-mirror.sh && \
 FROM rust:1.90-alpine AS rust-builder
 ARG TARGETPLATFORM
 
-COPY scripts/select-mirror.sh /tmp/select-mirror.sh
-RUN chmod +x /tmp/select-mirror.sh && /tmp/select-mirror.sh && \
-    apk add --no-cache musl-dev build-base pkgconfig
+COPY scripts/select-mirror.sh scripts/apk-with-retry.sh /tmp/
+RUN chmod +x /tmp/select-mirror.sh /tmp/apk-with-retry.sh && /tmp/select-mirror.sh && \
+    /tmp/apk-with-retry.sh add --no-cache musl-dev build-base pkgconfig
 
 WORKDIR /src
 COPY ./Src/rust /src
@@ -113,7 +119,7 @@ WORKDIR /build
 RUN venv/bin/pip install nuitka ordered-set zstandard
 
 # Install C compiler and build tools for Nuitka
-RUN apk add --no-cache gcc g++ ccache patchelf clang
+RUN /tmp/apk-with-retry.sh add --no-cache gcc g++ ccache patchelf clang
 
 # Set up ccache for faster rebuilds
 ENV CCACHE_DIR=/build/ccache
@@ -161,9 +167,9 @@ RUN --mount=type=cache,target=/build/nuitka-cache \
 FROM alpine:latest AS runtime-deps
 
 # Copy and run mirror selection script, then install packages and create directories
-COPY scripts/select-mirror.sh /tmp/select-mirror.sh
-RUN chmod +x /tmp/select-mirror.sh && /tmp/select-mirror.sh && \
-    apk add --no-cache \
+COPY scripts/select-mirror.sh scripts/apk-with-retry.sh /tmp/
+RUN chmod +x /tmp/select-mirror.sh /tmp/apk-with-retry.sh && /tmp/select-mirror.sh && \
+    /tmp/apk-with-retry.sh add --no-cache \
         wireguard-tools iptables ip6tables iproute2 tzdata sudo tor ca-certificates \
         net-tools bash readline ncurses-libs && \
     mkdir -p /runtime-files/bin /runtime-files/sbin /runtime-files/usr/bin /runtime-files/usr/sbin \
@@ -261,13 +267,14 @@ COPY --from=nuitka_builder /usr/lib/libgomp.so.1 /usr/lib/
 # Copy application files and set permissions in single layer
 COPY ./Src/iptable-rules /WireGate/iptable-rules
 COPY ./Src/wiregate.sh ./Src/entrypoint.sh /WireGate/
+COPY ./Src/sbin/publish-tor-config.sh /WireGate/sbin/publish-tor-config.sh
 COPY ./Src/dnscrypt /WireGate/dnscrypt
 COPY ./Src/restricted_shell.sh /WireGate/restricted_shell.sh
 
 # Copy CPS pattern library into container
 COPY ./configs/cps_patterns /WireGate/configs/cps_patterns
 
-RUN chmod +x /WireGate/wiregate.sh /WireGate/entrypoint.sh /WireGate/restricted_shell.sh
+RUN chmod +x /WireGate/wiregate.sh /WireGate/entrypoint.sh /WireGate/restricted_shell.sh /WireGate/sbin/publish-tor-config.sh
 
 # Copy frontend assets
 COPY --from=node /static/app/dist /WireGate/static/app/dist

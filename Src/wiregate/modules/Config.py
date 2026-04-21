@@ -17,8 +17,17 @@ WG_CONF_PATH = None
 UPDATE = None
 
 
+# Tor configuration paths
+#
+# Security model:
+# - Authoritative editable copies live under /WireGate/tor (owned by wiregate)
+# - Published copies live under /etc/tor (owned by tor, not writable by wiregate)
+TORRC_STAGE_PATH = "/WireGate/tor/torrc"
+DNS_TORRC_STAGE_PATH = "/WireGate/tor/dnstorrc"
+
 TORRC_PATH = "/etc/tor/torrc"
 DNS_TORRC_PATH = "/etc/tor/dnstorrc"
+PUBLISH_TOR_CONFIG_SCRIPT = "/WireGate/sbin/publish-tor-config.sh"
 
 
 

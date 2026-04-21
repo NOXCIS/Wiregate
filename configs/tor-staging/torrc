@@ -1,0 +1,21 @@
+AutomapHostsOnResolve 1 
+
+VirtualAddrNetwork 10.192.0.0/10 
+
+MaxMemInQueues 128 MB 
+
+ControlPort 9051 
+
+HashedControlPassword 16:BE5063A72709A7EE6030EFE5570FD12AE628B6860E8C7AA13B88263692
+
+Log notice file /var/log/tor/log 
+
+DataDirectory /var/lib/tor 
+
+TransPort 10.2.0.3:59040 IsolateClientAddr IsolateClientProtocol IsolateDestAddr IsolateDestPort 
+
+ClientTransportPlugin webtunnel exec /usr/local/bin/webtunnel 
+
+ExitNodes {ch}} 
+
+Bridge 

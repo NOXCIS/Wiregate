@@ -69,7 +69,7 @@ services:
   wiregate:
       build:
         context: .
-        dockerfile: Dockerfile.nonroot
+        dockerfile: Dockerfile.nonroot.Nuitka
       #image: noxcis/wiregate:blowfish-beta-v3.1.0
       container_name: wiregate
       hostname: wiregate
@@ -92,6 +92,7 @@ services:
         - ./configs/ssl:/WireGate/SSL_CERT
         - ./configs/dnscrypt:/WireGate/dnscrypt
         - ./configs/tor:/etc/tor/
+        - ./configs/tor-staging:/WireGate/tor
         - ./configs/logs:/WireGate/log/
         - ./configs/master-key:/WireGate/master-key
       env_file:

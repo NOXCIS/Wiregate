@@ -144,8 +144,21 @@ cleanup_and_exit() {
 heavy_checkmark=$(printf "\xE2\x9C\x94")
 heavy_crossmark=$(printf "\xE2\x9C\x97")
 PID_FILE=./dashboard.pid
+# Authoritative editable configs (wiregate-owned); published copies live under /etc/tor (tor-owned).
+TORRC_STAGE_PATH="/WireGate/tor/torrc"
+DNS_TORRC_STAGE_PATH="/WireGate/tor/dnstorrc"
 TORRC_PATH="/etc/tor/torrc"
 DNS_TORRC_PATH="/etc/tor/dnstorrc"
+PUBLISH_TOR_CONFIG_SCRIPT="/WireGate/sbin/publish-tor-config.sh"
+
+publish_tor_configs() {
+    if [ ! -x "$PUBLISH_TOR_CONFIG_SCRIPT" ]; then
+        echo "[TOR] ERROR: publish helper missing or not executable: $PUBLISH_TOR_CONFIG_SCRIPT" >&2
+        return 1
+    fi
+    secure_exec "$PUBLISH_TOR_CONFIG_SCRIPT" main
+    secure_exec "$PUBLISH_TOR_CONFIG_SCRIPT" dns
+}
 # Get IPv4 address instead of IPv6
 INET_ADDR="$(ip addr show eth0 | grep 'inet ' | awk '{print $2}' | cut -d'/' -f1)"
 dashes='------------------------------------------------------------'
@@ -339,9 +352,9 @@ get_webtunnel_bridges() {
 }
 make_torrc() {
     printf "%s\n" "$dashes"
-    printf "[TOR] Generating torrc to $TORRC_PATH...\n"
-    if [ -f "$TORRC_PATH" ]; then
-    secure_exec rm "$TORRC_PATH" 
+    printf "[TOR] Generating torrc to $TORRC_STAGE_PATH...\n"
+    if [ -f "$TORRC_STAGE_PATH" ]; then
+    secure_exec rm "$TORRC_STAGE_PATH" 
     fi
 
     if [[ "$WGD_TOR_PLUGIN" == "webtunnel" ]]; then
@@ -351,52 +364,52 @@ make_torrc() {
     fi
     
     if [[ "$WGD_TOR_BRIDGES" == "true" ]]; then
-    echo -e "UseBridges 1\n" >> "$TORRC_PATH"
-    printf "[TOR] Adding bridges to $TORRC_PATH...\n"
-    printf "[TOR] Bridges added to $TORRC_PATH successfully!\n"
+    echo -e "UseBridges 1\n" >> "$TORRC_STAGE_PATH"
+    printf "[TOR] Adding bridges to $TORRC_STAGE_PATH...\n"
+    printf "[TOR] Bridges added to $TORRC_STAGE_PATH successfully!\n"
     fi
 
-    echo -e "AutomapHostsOnResolve 1 \n" >> "$TORRC_PATH"
-    echo -e "VirtualAddrNetwork 10.192.0.0/10 \n" >> "$TORRC_PATH"
-    echo -e "MaxMemInQueues 128 MB \n" >> "$TORRC_PATH"
+    echo -e "AutomapHostsOnResolve 1 \n" >> "$TORRC_STAGE_PATH"
+    echo -e "VirtualAddrNetwork 10.192.0.0/10 \n" >> "$TORRC_STAGE_PATH"
+    echo -e "MaxMemInQueues 128 MB \n" >> "$TORRC_STAGE_PATH"
 
-    echo -e "ControlPort 9051 \n" >> "$TORRC_PATH"
-    echo -e "HashedControlPassword $CTRL_P_PASS\n" >> "$TORRC_PATH"
+    echo -e "ControlPort 9051 \n" >> "$TORRC_STAGE_PATH"
+    echo -e "HashedControlPassword $CTRL_P_PASS\n" >> "$TORRC_STAGE_PATH"
     # Only add User directive when running as root (not when using sudo -u tor)
     # When running as non-root with sudo -u tor, Tor is already the tor user
     if test -w /root 2>/dev/null; then
-        echo -e "User tor \n" >> "$TORRC_PATH"
+        echo -e "User tor \n" >> "$TORRC_STAGE_PATH"
     fi
-    echo -e "Log notice file /var/log/tor/log \n" >> "$TORRC_PATH"
-    echo -e "DataDirectory /var/lib/tor \n" >> "$TORRC_PATH"
-    echo -e "TransPort ${INET_ADDR}:59040 IsolateClientAddr IsolateClientProtocol IsolateDestAddr IsolateDestPort \n" >> "$TORRC_PATH"
+    echo -e "Log notice file /var/log/tor/log \n" >> "$TORRC_STAGE_PATH"
+    echo -e "DataDirectory /var/lib/tor \n" >> "$TORRC_STAGE_PATH"
+    echo -e "TransPort ${INET_ADDR}:59040 IsolateClientAddr IsolateClientProtocol IsolateDestAddr IsolateDestPort \n" >> "$TORRC_STAGE_PATH"
 
-    echo -e "ClientTransportPlugin ${WGD_TOR_PLUGIN} exec /usr/local/bin/${WGD_TOR_PLUGIN} \n" >> "$TORRC_PATH"
+    echo -e "ClientTransportPlugin ${WGD_TOR_PLUGIN} exec /usr/local/bin/${WGD_TOR_PLUGIN} \n" >> "$TORRC_STAGE_PATH"
     
     if [[ "$WGD_TOR_EXIT_NODES" == "default" ]]; then
     echo "Using Default"
     elif [[ -n "$WGD_TOR_EXIT_NODES" ]]; then
-    echo -e "ExitNodes $WGD_TOR_EXIT_NODES \n" >> "$TORRC_PATH"
+    echo -e "ExitNodes $WGD_TOR_EXIT_NODES \n" >> "$TORRC_STAGE_PATH"
     else
     echo "Invalid input. Please use the correct format: {US},{GB},{AU}, etc."
     fi
 
     if [[ "$WGD_TOR_PLUGIN" == "snowflake" ]]; then
-    echo -e "Bridge snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 url=https://1098762253.rsc.cdn77.org/ fronts=www.cdn77.com,www.phpmyadmin.net ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478,stun:stun.dus.net:3478,stun:stun.epygi.com:3478,stun:stun.sonetel.com:3478,stun:stun.uls.co.za:3478,stun:stun.voipgate.com:3478,stun:stun.voys.nl:3478 utls-imitate=hellorandomizedalpn \n" >> "$TORRC_PATH"
-    echo -e "Bridge snowflake 192.0.2.4:80 8838024498816A039FCBBAB14E6F40A0843051FA fingerprint=8838024498816A039FCBBAB14E6F40A0843051FA url=https://1098762253.rsc.cdn77.org/ fronts=www.cdn77.com,www.phpmyadmin.net ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478,stun:stun.dus.net:3478,stun:stun.epygi.com:3478,stun:stun.sonetel.net:3478,stun:stun.uls.co.za:3478,stun:stun.voipgate.com:3478,stun:stun.voys.nl:3478 utls-imitate=hellorandomizedalpn \n" >> "$TORRC_PATH"
+    echo -e "Bridge snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 url=https://1098762253.rsc.cdn77.org/ fronts=www.cdn77.com,www.phpmyadmin.net ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478,stun:stun.dus.net:3478,stun:stun.epygi.com:3478,stun:stun.sonetel.com:3478,stun:stun.uls.co.za:3478,stun:stun.voipgate.com:3478,stun:stun.voys.nl:3478 utls-imitate=hellorandomizedalpn \n" >> "$TORRC_STAGE_PATH"
+    echo -e "Bridge snowflake 192.0.2.4:80 8838024498816A039FCBBAB14E6F40A0843051FA fingerprint=8838024498816A039FCBBAB14E6F40A0843051FA url=https://1098762253.rsc.cdn77.org/ fronts=www.cdn77.com,www.phpmyadmin.net ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478,stun:stun.dus.net:3478,stun:stun.epygi.com:3478,stun:stun.sonetel.net:3478,stun:stun.uls.co.za:3478,stun:stun.voipgate.com:3478,stun:stun.voys.nl:3478 utls-imitate=hellorandomizedalpn \n" >> "$TORRC_STAGE_PATH"
   
     else
     echo "$bridges" | while read -r bridge; do
-        echo "Bridge $bridge" >> "$TORRC_PATH"
+        echo "Bridge $bridge" >> "$TORRC_STAGE_PATH"
     done
     fi
     printf "%s\n" "$dashes"
 }
 make_dns_torrc() {
     printf "%s\n" "$dashes"
-    printf "[TOR-DNS] Generating DNS-torrc to $DNS_TORRC_PATH...\n"
-    if [ -f "$DNS_TORRC_PATH" ]; then
-    secure_exec rm "$DNS_TORRC_PATH" 
+    printf "[TOR-DNS] Generating DNS-torrc to $DNS_TORRC_STAGE_PATH...\n"
+    if [ -f "$DNS_TORRC_STAGE_PATH" ]; then
+    secure_exec rm "$DNS_TORRC_STAGE_PATH" 
     fi
 
     if [[ "$WGD_TOR_PLUGIN" == "webtunnel" ]]; then
@@ -406,43 +419,43 @@ make_dns_torrc() {
     fi
 
     if [[ "$WGD_TOR_BRIDGES" == "true" ]]; then
-    echo -e "UseBridges 1\n" >> "$DNS_TORRC_PATH"
-    printf "[TOR-DNS] Adding bridges to $DNS_TORRC_PATH...\n"
-    printf "[TOR-DNS] Bridges added to $DNS_TORRC_PATH successfully!\n"
+    echo -e "UseBridges 1\n" >> "$DNS_TORRC_STAGE_PATH"
+    printf "[TOR-DNS] Adding bridges to $DNS_TORRC_STAGE_PATH...\n"
+    printf "[TOR-DNS] Bridges added to $DNS_TORRC_STAGE_PATH successfully!\n"
     fi
 
-    echo -e "AutomapHostsOnResolve 1 \n" >> "$DNS_TORRC_PATH"
-    echo -e "VirtualAddrNetwork 10.193.0.0/10 \n" >> "$DNS_TORRC_PATH"
-    echo -e "MaxMemInQueues 128 MB \n" >> "$DNS_TORRC_PATH"
-    echo -e "ControlPort 9054 \n" >> "$DNS_TORRC_PATH"
-    echo -e "HashedControlPassword $CTRL_P_PASS\n" >> "$DNS_TORRC_PATH"
+    echo -e "AutomapHostsOnResolve 1 \n" >> "$DNS_TORRC_STAGE_PATH"
+    echo -e "VirtualAddrNetwork 10.193.0.0/10 \n" >> "$DNS_TORRC_STAGE_PATH"
+    echo -e "MaxMemInQueues 128 MB \n" >> "$DNS_TORRC_STAGE_PATH"
+    echo -e "ControlPort 9054 \n" >> "$DNS_TORRC_STAGE_PATH"
+    echo -e "HashedControlPassword $CTRL_P_PASS\n" >> "$DNS_TORRC_STAGE_PATH"
     # Only add User directive when running as root (not when using sudo -u tor)
     # When running as non-root with sudo -u tor, Tor is already the tor user
     if test -w /root 2>/dev/null; then
-        echo -e "User tor \n" >> "$DNS_TORRC_PATH"
+        echo -e "User tor \n" >> "$DNS_TORRC_STAGE_PATH"
     fi
-    echo -e "Log notice file /var/log/tor/dnslog \n" >> "$DNS_TORRC_PATH"
-    echo -e "DataDirectory /var/lib/tor/dns \n" >> "$DNS_TORRC_PATH"
-    echo -e "ClientTransportPlugin ${WGD_TOR_PLUGIN} exec /usr/local/bin/${WGD_TOR_PLUGIN} \n" >> "$DNS_TORRC_PATH"
+    echo -e "Log notice file /var/log/tor/dnslog \n" >> "$DNS_TORRC_STAGE_PATH"
+    echo -e "DataDirectory /var/lib/tor/dns \n" >> "$DNS_TORRC_STAGE_PATH"
+    echo -e "ClientTransportPlugin ${WGD_TOR_PLUGIN} exec /usr/local/bin/${WGD_TOR_PLUGIN} \n" >> "$DNS_TORRC_STAGE_PATH"
     if [[ "$WGD_TOR_DNS_EXIT_NODES" == "default" ]]; then
     echo "Using Default"
     elif [[ -n "$WGD_TOR_DNS_EXIT_NODES" ]]; then
-    echo -e "ExitNodes $WGD_TOR_DNS_EXIT_NODES \n" >> "$DNS_TORRC_PATH"
+    echo -e "ExitNodes $WGD_TOR_DNS_EXIT_NODES \n" >> "$DNS_TORRC_STAGE_PATH"
     else
     echo "Invalid input. Please use the correct format: {US},{GB},{AU}, etc."
     fi
 
-    echo -e "SocksPort ${INET_ADDR}:9053 \n" >> "$DNS_TORRC_PATH"
+    echo -e "SocksPort ${INET_ADDR}:9053 \n" >> "$DNS_TORRC_STAGE_PATH"
 
     if [[ "$WGD_TOR_PLUGIN" == "snowflake" ]]; then
-    echo -e "Bridge snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 url=https://1098762253.rsc.cdn77.org/ fronts=www.cdn77.com,www.phpmyadmin.net ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478,stun:stun.dus.net:3478,stun:stun.epygi.com:3478,stun:stun.sonetel.com:3478,stun:stun.uls.co.za:3478,stun:stun.voipgate.com:3478,stun:stun.voys.nl:3478 utls-imitate=hellorandomizedalpn \n" >> "$DNS_TORRC_PATH"
-    echo -e "Bridge snowflake 192.0.2.4:80 8838024498816A039FCBBAB14E6F40A0843051FA fingerprint=8838024498816A039FCBBAB14E6F40A0843051FA url=https://1098762253.rsc.cdn77.org/ fronts=www.cdn77.com,www.phpmyadmin.net ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478,stun:stun.dus.net:3478,stun:stun.epygi.com:3478,stun:stun.sonetel.net:3478,stun:stun.uls.co.za:3478,stun:stun.voipgate.com:3478,stun:stun.voys.nl:3478 utls-imitate=hellorandomizedalpn \n" >> "$DNS_TORRC_PATH"
+    echo -e "Bridge snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 url=https://1098762253.rsc.cdn77.org/ fronts=www.cdn77.com,www.phpmyadmin.net ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478,stun:stun.dus.net:3478,stun:stun.epygi.com:3478,stun:stun.sonetel.com:3478,stun:stun.uls.co.za:3478,stun:stun.voipgate.com:3478,stun:stun.voys.nl:3478 utls-imitate=hellorandomizedalpn \n" >> "$DNS_TORRC_STAGE_PATH"
+    echo -e "Bridge snowflake 192.0.2.4:80 8838024498816A039FCBBAB14E6F40A0843051FA fingerprint=8838024498816A039FCBBAB14E6F40A0843051FA url=https://1098762253.rsc.cdn77.org/ fronts=www.cdn77.com,www.phpmyadmin.net ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478,stun:stun.bluesip.net:3478,stun:stun.dus.net:3478,stun:stun.epygi.com:3478,stun:stun.sonetel.net:3478,stun:stun.uls.co.za:3478,stun:stun.voipgate.com:3478,stun:stun.voys.nl:3478 utls-imitate=hellorandomizedalpn \n" >> "$DNS_TORRC_STAGE_PATH"
   
 
     
     else
     echo "$bridges" | while read -r bridge; do
-        echo "Bridge $bridge" >> "$DNS_TORRC_PATH"
+        echo "Bridge $bridge" >> "$DNS_TORRC_STAGE_PATH"
     done
     fi
 
@@ -1040,7 +1053,6 @@ init_tor_vanguards() {
     printf "%s\n" "$dashes"
     printf "[TOR-VANGUARDS] Both Tor instances are fully booted. Starting TOR Vanguards\n"
     printf "%s\n" "$dashes"
-    sudo chown -R tor /etc/tor
     while true; do
         printf "%s\n" "$dashes"
         echo "[TOR-VANGUARDS] Updating Tor Vanguards..."
@@ -1450,6 +1462,13 @@ run_pre_start_setup() {
 	# Clean up old log files before starting
 	cleanup_old_logs
 
+	# Tor configuration layout:
+	# - /WireGate/tor/* is authored by wiregate (generators + dashboard)
+	# - /etc/tor/* is published for tor (root + publish helper), typically not writable by wiregate
+	sudo mkdir -p /WireGate/tor /etc/tor 2>/dev/null || true
+	sudo chown -R wiregate:wiregate /WireGate/tor 2>/dev/null || true
+	sudo chmod 755 /WireGate/tor /etc/tor 2>/dev/null || true
+
 	# Create and set ownership for Tor directories
 	# Use sudo for creating system directories that require elevated privileges
 	sudo mkdir -p /var/lib/tor /var/log/tor /var/lib/tor/vanguards 2>/dev/null || true
@@ -1472,6 +1491,7 @@ run_pre_start_setup() {
     sleep 3
     make_torrc
     make_dns_torrc
+    publish_tor_configs
     run_tor_flux &
     init_tor_vanguards
 

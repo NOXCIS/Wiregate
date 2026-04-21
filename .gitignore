@@ -73,5 +73,4 @@ scripts/add_raw_captures.py
 Src/static/app/public/img/logoo.png
 /test-results
 amneziawg-apple/
-/Src/wg-tcp-tunnel/docker/results
 /configs/ssl/wgtcptunnel

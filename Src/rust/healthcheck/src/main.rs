@@ -14,6 +14,9 @@ use std::time::Duration;
 
 const DASHBOARD_HTTP_PORT: u16 = 80;
 const DASHBOARD_HTTPS_PORT: u16 = 443;
+// WireGate's dashboard commonly runs on 6060 inside the container (SSL enabled).
+// Keep 80/443 for compatibility, but probe this port as well.
+const DASHBOARD_HTTPS_ALT_PORT: u16 = 6060;
 const TOR_CONTROL_PORT_1: u16 = 9051;
 const TOR_CONTROL_PORT_2: u16 = 9054;
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(5);
@@ -31,11 +34,19 @@ fn check_port(host: &str, port: u16, timeout: Duration) -> bool {
     tor_proto::dial(host, port, timeout).is_ok()
 }
 
-fn check_http(url: &str, timeout: Duration) -> (bool, String) {
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(timeout))
-        .build()
-        .new_agent();
+fn check_http(url: &str, timeout: Duration, insecure_local_tls: bool) -> (bool, String) {
+    let mut cfg = ureq::Agent::config_builder().timeout_global(Some(timeout));
+
+    // The dashboard often uses a self-signed cert inside the container; for a localhost-only
+    // health probe this is acceptable. We intentionally scope this to the caller.
+    if insecure_local_tls {
+        let tls = ureq::tls::TlsConfig::builder()
+            .disable_verification(true)
+            .build();
+        cfg = cfg.tls_config(tls);
+    }
+
+    let agent = cfg.build().new_agent();
 
     match agent.get(url).call() {
         Ok(resp) => {
@@ -154,7 +165,7 @@ fn check_wireguard_interfaces() -> (bool, String) {
 
 fn check_dashboard() -> HealthCheckResult {
     let http_url = format!("http://127.0.0.1:{DASHBOARD_HTTP_PORT}/");
-    let (ok, msg) = check_http(&http_url, HTTP_TIMEOUT);
+    let (ok, msg) = check_http(&http_url, HTTP_TIMEOUT, false);
     if ok {
         return HealthCheckResult {
             service: "Dashboard (HTTP)".to_string(),
@@ -165,12 +176,23 @@ fn check_dashboard() -> HealthCheckResult {
     }
 
     let https_url = format!("https://127.0.0.1:{DASHBOARD_HTTPS_PORT}/");
-    let (ok, msg) = check_http(&https_url, HTTP_TIMEOUT);
+    let (ok, msg) = check_http(&https_url, HTTP_TIMEOUT, true);
     if ok {
         return HealthCheckResult {
             service: "Dashboard (HTTPS)".to_string(),
             status: "healthy".to_string(),
             message: msg,
+            healthy: true,
+        };
+    }
+
+    let https_alt_url = format!("https://127.0.0.1:{DASHBOARD_HTTPS_ALT_PORT}/");
+    let (ok, msg) = check_http(&https_alt_url, HTTP_TIMEOUT, true);
+    if ok {
+        return HealthCheckResult {
+            service: "Dashboard (HTTPS)".to_string(),
+            status: "healthy".to_string(),
+            message: format!("{msg} (port {DASHBOARD_HTTPS_ALT_PORT})"),
             healthy: true,
         };
     }
@@ -191,11 +213,23 @@ fn check_dashboard() -> HealthCheckResult {
             healthy: false,
         };
     }
+    if check_port("127.0.0.1", DASHBOARD_HTTPS_ALT_PORT, SOCKET_TIMEOUT) {
+        return HealthCheckResult {
+            service: "Dashboard".to_string(),
+            status: "warning".to_string(),
+            message: format!(
+                "Port {DASHBOARD_HTTPS_ALT_PORT} listening but HTTPS check failed"
+            ),
+            healthy: false,
+        };
+    }
 
     HealthCheckResult {
         service: "Dashboard".to_string(),
         status: "unhealthy".to_string(),
-        message: "Not responding on ports 80 or 443".to_string(),
+        message: format!(
+            "Not responding on ports {DASHBOARD_HTTP_PORT}, {DASHBOARD_HTTPS_PORT} or {DASHBOARD_HTTPS_ALT_PORT}"
+        ),
         healthy: false,
     }
 }
