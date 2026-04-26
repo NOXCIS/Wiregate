@@ -156,8 +156,19 @@ publish_tor_configs() {
         echo "[TOR] ERROR: publish helper missing or not executable: $PUBLISH_TOR_CONFIG_SCRIPT" >&2
         return 1
     fi
-    secure_exec "$PUBLISH_TOR_CONFIG_SCRIPT" main
-    secure_exec "$PUBLISH_TOR_CONFIG_SCRIPT" dns
+    # The publish helper itself verifies that the auth-config lines
+    # (CookieAuthentication 1 + CookieAuthFile <path>) landed in
+    # /etc/tor/{torrc,dnstorrc}. If the verify step fails, the helper exits
+    # non-zero and we surface that here so the caller can decide whether to
+    # abort the Tor bring-up.
+    if ! secure_exec "$PUBLISH_TOR_CONFIG_SCRIPT" main; then
+        echo "[TOR] ERROR: failed to publish/verify $TORRC_PATH from $TORRC_STAGE_PATH" >&2
+        return 1
+    fi
+    if ! secure_exec "$PUBLISH_TOR_CONFIG_SCRIPT" dns; then
+        echo "[TOR] ERROR: failed to publish/verify $DNS_TORRC_PATH from $DNS_TORRC_STAGE_PATH" >&2
+        return 1
+    fi
 }
 # Get IPv4 address instead of IPv6
 INET_ADDR="$(ip addr show eth0 | grep 'inet ' | awk '{print $2}' | cut -d'/' -f1)"
@@ -172,9 +183,62 @@ WGD_TOR_PROXY="${WGD_TOR_PROXY:-false}"
 WGD_CONF_PATH="${WGD_CONF_PATH:-/etc/wireguard}"
 WGD_TOR_PLUGIN="${WGD_TOR_PLUGIN:-obfs4}"
 WGD_TOR_BRIDGES="${WGD_TOR_BRIDGES:-false}"
-WGD_TOR_EXIT_NODES="${WGD_TOR_EXIT_NODES:-{US}}"
+# Bash parameter expansion of the form `${VAR:-{US}}` is a footgun: when VAR is
+# *unset* bash brace-counts and yields `{US}`, but when VAR is *set* (e.g. to
+# `{ch}` from .env) bash terminates the `${...}` at the first `}` and the
+# trailing `}` from `}}` becomes literal — so the value silently expands to
+# `{ch}}`. Tor is permissive enough to still parse `ExitNodes {ch}}` as Switzerland
+# but Tor 0.4.10+ is being tightened, and the corrupted value also leaks into
+# the dashboard / API responses where it confuses operators. Use a separate
+# variable for the default so the literal `}` never sits inside `${...:-...}`.
+__WGD_TOR_EXIT_NODES_DEFAULT='{US}'
+WGD_TOR_EXIT_NODES="${WGD_TOR_EXIT_NODES:-$__WGD_TOR_EXIT_NODES_DEFAULT}"
+unset __WGD_TOR_EXIT_NODES_DEFAULT
+# Defence-in-depth: if a `.env` author re-introduces the typo (e.g. literally
+# `WGD_TOR_EXIT_NODES={ch}}`) strip the stray closing brace(s) so the value
+# remains a valid CountryCode list. We only touch trailing `}` characters that
+# are not balanced by a preceding `{` — `{ch},{de}` stays untouched, `{ch}}`
+# becomes `{ch}`.
+while :; do
+    case "$WGD_TOR_EXIT_NODES" in
+        *'}}')
+            WGD_TOR_EXIT_NODES="${WGD_TOR_EXIT_NODES%\}}"
+            printf '[WIREGATE] Normalised stray trailing `}` in WGD_TOR_EXIT_NODES -> %s\n' "$WGD_TOR_EXIT_NODES" >&2
+            ;;
+        *) break ;;
+    esac
+done
 
+__WGD_TOR_DNS_EXIT_NODES_DEFAULT='{US}'
+WGD_TOR_DNS_EXIT_NODES="${WGD_TOR_DNS_EXIT_NODES:-$__WGD_TOR_DNS_EXIT_NODES_DEFAULT}"
+unset __WGD_TOR_DNS_EXIT_NODES_DEFAULT
+while :; do
+    case "$WGD_TOR_DNS_EXIT_NODES" in
+        *'}}')
+            WGD_TOR_DNS_EXIT_NODES="${WGD_TOR_DNS_EXIT_NODES%\}}"
+            printf '[WIREGATE] Normalised stray trailing `}` in WGD_TOR_DNS_EXIT_NODES -> %s\n' "$WGD_TOR_DNS_EXIT_NODES" >&2
+            ;;
+        *) break ;;
+    esac
+done
 
+# Strip newlines and validate country-code format to prevent torrc injection.
+validate_exit_nodes() {
+    local varname="$1" value="$2"
+    value="$(printf '%s' "$value" | tr -d '\r\n')"
+    if [[ "$value" == "default" ]]; then
+        printf '%s' "$value"
+        return 0
+    fi
+    if [[ "$value" =~ ^\{[A-Za-z]{2}\}(,\{[A-Za-z]{2}\})*$ ]]; then
+        printf '%s' "$value"
+        return 0
+    fi
+    printf '[WIREGATE] WARNING: %s has invalid format (%s), falling back to {US}\n' "$varname" "$value" >&2
+    printf '{US}'
+}
+WGD_TOR_EXIT_NODES="$(validate_exit_nodes WGD_TOR_EXIT_NODES "$WGD_TOR_EXIT_NODES")"
+WGD_TOR_DNS_EXIT_NODES="$(validate_exit_nodes WGD_TOR_DNS_EXIT_NODES "$WGD_TOR_DNS_EXIT_NODES")"
 
 if [[ "$AMNEZIA_WG" == "true" ]]; then
     VPN_PROTO_TYPE="AmneziaWG"
@@ -223,16 +287,9 @@ rotate_logs() {
     return 0
 }
 
-# Helper function to read Tor log files (uses sudo if running as non-root)
 read_tor_log() {
     local log_file="$1"
-    if test -w /root 2>/dev/null; then
-        # Running as root, read directly
-        cat "$log_file" 2>/dev/null
-    else
-        # Running as non-root, use sudo to read
-        sudo cat "$log_file" 2>/dev/null
-    fi
+    cat "$log_file" 2>/dev/null
 }
 
 # Clean up old startup logs
@@ -297,7 +354,8 @@ get_obfs4_bridges() {
         return 1
     fi
     
-    bridges_count=$(echo "$fetched_bridges" | grep -c "obfs4" 2>/dev/null || echo "0")
+    bridges_count=$(printf '%s\n' "$fetched_bridges" | grep -c "obfs4" 2>/dev/null)
+    bridges_count=${bridges_count:-0}
     printf "[TOR-DEBUG] Extracted bridges count: $bridges_count\n"
     
     if [ "$bridges_count" -gt 0 ]; then
@@ -334,7 +392,8 @@ get_webtunnel_bridges() {
         return 1
     fi
     
-    bridges_count=$(echo "$fetched_bridges" | grep -c "webtunnel" 2>/dev/null || echo "0")
+    bridges_count=$(printf '%s\n' "$fetched_bridges" | grep -c "webtunnel" 2>/dev/null)
+    bridges_count=${bridges_count:-0}
     printf "[TOR-DEBUG] Extracted bridges count: $bridges_count\n"
     
     if [ "$bridges_count" -gt 0 ]; then
@@ -374,7 +433,25 @@ make_torrc() {
     echo -e "MaxMemInQueues 128 MB \n" >> "$TORRC_STAGE_PATH"
 
     echo -e "ControlPort 9051 \n" >> "$TORRC_STAGE_PATH"
-    echo -e "HashedControlPassword $CTRL_P_PASS\n" >> "$TORRC_STAGE_PATH"
+    # All Tor control-port consumers (vanguards, torflux, healthcheck) run as
+    # the `tor` user and authenticate via the cookie file. There is no
+    # HashedControlPassword line and no cleartext password anywhere in env or
+    # argv. The cookie path is also reported by Tor over PROTOCOLINFO, so
+    # clients don't need to know it ahead of time.
+    #
+    # `CookieAuthFileGroupReadable 1` makes the 0640 cookie file readable by
+    # members of the `tor` group. The wiregate user is added to that group at
+    # image build time, which lets `./healthcheck --tor` (invoked unprivileged
+    # by Docker HEALTHCHECK and the dashboard /health endpoint) authenticate
+    # without sudo while keeping the cookie unreadable to other accounts.
+    echo -e "CookieAuthentication 1\n" >> "$TORRC_STAGE_PATH"
+    echo -e "CookieAuthFile /var/lib/tor/control_auth_cookie\n" >> "$TORRC_STAGE_PATH"
+    echo -e "CookieAuthFileGroupReadable 1\n" >> "$TORRC_STAGE_PATH"
+    # Without DataDirectoryGroupReadable Tor chmods DataDirectory to 0700,
+    # which blocks the wiregate user (in group tor) from traversing into
+    # /var/lib/tor to reach the cookie file even though the file itself is
+    # 0640. Setting this to 1 chmods the dir to 0750 so group `tor` can `cd`.
+    echo -e "DataDirectoryGroupReadable 1\n" >> "$TORRC_STAGE_PATH"
     # Only add User directive when running as root (not when using sudo -u tor)
     # When running as non-root with sudo -u tor, Tor is already the tor user
     if test -w /root 2>/dev/null; then
@@ -428,7 +505,15 @@ make_dns_torrc() {
     echo -e "VirtualAddrNetwork 10.193.0.0/10 \n" >> "$DNS_TORRC_STAGE_PATH"
     echo -e "MaxMemInQueues 128 MB \n" >> "$DNS_TORRC_STAGE_PATH"
     echo -e "ControlPort 9054 \n" >> "$DNS_TORRC_STAGE_PATH"
-    echo -e "HashedControlPassword $CTRL_P_PASS\n" >> "$DNS_TORRC_STAGE_PATH"
+    # See make_torrc for the rationale: cookie auth only, no password.
+    # GroupReadable lets the wiregate user (member of group `tor`) read the
+    # cookie so unprivileged healthcheck invocations succeed.
+    echo -e "CookieAuthentication 1\n" >> "$DNS_TORRC_STAGE_PATH"
+    echo -e "CookieAuthFile /var/lib/tor/dns/control_auth_cookie\n" >> "$DNS_TORRC_STAGE_PATH"
+    echo -e "CookieAuthFileGroupReadable 1\n" >> "$DNS_TORRC_STAGE_PATH"
+    # See make_torrc: required so group `tor` can traverse into the data dir
+    # to reach the cookie file.
+    echo -e "DataDirectoryGroupReadable 1\n" >> "$DNS_TORRC_STAGE_PATH"
     # Only add User directive when running as root (not when using sudo -u tor)
     # When running as non-root with sudo -u tor, Tor is already the tor user
     if test -w /root 2>/dev/null; then
@@ -461,16 +546,15 @@ make_dns_torrc() {
 
     printf "%s\n" "$dashes"
 }
-generate_vanguard_tor_ctrl_pass() {
-  # Generate a 42-character long random password using /dev/urandom and base64
-  PASSWORD=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 42)
-  # Generate the Tor password hash while suppressing the warning message if running as root
-  TOR_HASH=$(tor --hash-password "$PASSWORD" 2>&1 | sed -n '/^16/p')
-  # Assign the Tor hash to VANGUARD
-  export CTRL_P_PASS="$TOR_HASH"
-  export VANGUARD="$PASSWORD"
-  echo "[TOR] Generated Tor Hash: $CTRL_P_PASS"
-  #echo "[TOR] Generated Tor Password: $VANGUARD"
+# _run_oneshot_vanguards: launch a one-shot vanguards run as the tor user.
+# Authenticates to Tor's control port via CookieAuthentication (configured in
+# make_torrc / make_dns_torrc); no cleartext password is passed on argv.
+# Sudoers grants `wiregate ALL=(tor) NOPASSWD: /WireGate/vanguards`.
+_run_oneshot_vanguards() {
+    local vg_port=$1
+    local vg_state=$2
+    sudo -u tor /WireGate/vanguards --one_shot_vanguards --state "${vg_state}" \
+        --control_port "${vg_port}" &
 }
 run_tor_flux() {
     # Start both Tor processes as tor user (required for non-root operation)
@@ -1053,6 +1137,10 @@ init_tor_vanguards() {
     printf "%s\n" "$dashes"
     printf "[TOR-VANGUARDS] Both Tor instances are fully booted. Starting TOR Vanguards\n"
     printf "%s\n" "$dashes"
+    # Vanguards auth: relies on Tor's CookieAuthentication (configured in make_torrc /
+    # make_dns_torrc). Running as the tor user, vanguards' stem.controller.authenticate()
+    # discovers the cookie via PROTOCOLINFO and authenticates without the cleartext password
+    # ever appearing on argv. See _run_oneshot_vanguards (top-level helper).
     while true; do
         printf "%s\n" "$dashes"
         echo "[TOR-VANGUARDS] Updating Tor Vanguards..."
@@ -1062,7 +1150,7 @@ init_tor_vanguards() {
         # Run vanguards for the first control port (9051) as tor user
         echo "[TOR-VANGUARDS] Running vanguards for control port 9051..."
         printf "%s\n" "$dashes"
-        sudo -u tor sh -c "VANGUARD_CTRL_PORT=9051 VANGUARD='$VANGUARD' exec ./vanguards --one_shot_vanguards --state /var/lib/tor/vanguards/vanguards_9051.state" &
+        _run_oneshot_vanguards 9051 /var/lib/tor/vanguards/vanguards_9051.state
         local vanguards_pid1=$!
         CHILD_PIDS+=("$vanguards_pid1")
         sleep 5  # Short delay between runs
@@ -1070,7 +1158,7 @@ init_tor_vanguards() {
         # Run vanguards for the second control port (9054) as tor user
         echo "[TOR-VANGUARDS] Running vanguards for control port 9054..."
         printf "%s\n" "$dashes"
-        sudo -u tor sh -c "VANGUARD_CTRL_PORT=9054 VANGUARD='$VANGUARD' exec ./vanguards --one_shot_vanguards --state /var/lib/tor/vanguards/vanguards_9054.state" &
+        _run_oneshot_vanguards 9054 /var/lib/tor/vanguards/vanguards_9054.state
         local vanguards_pid2=$!
         CHILD_PIDS+=("$vanguards_pid2")
         
@@ -1483,7 +1571,6 @@ run_pre_start_setup() {
 	sudo chmod 755 /var/log/tor/ 2>/dev/null || true
 
     start_core
-    generate_vanguard_tor_ctrl_pass
     dashboard_start
     printf "%s\n" "$equals"
     printf "[WIREGATE] %s Dashboard Starting\n" "$heavy_checkmark"

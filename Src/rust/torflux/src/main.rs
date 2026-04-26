@@ -3,10 +3,11 @@
 // CLI:
 //   -config main|dns       (selects control port + torrc path for -action)
 //   -action start|stop|hup|newnym
-//   -get-bridges obfs4|webtunnel   (short-circuits before VANGUARD check)
+//   -get-bridges obfs4|webtunnel
 //
-// Exit codes and log-file contents match the Go binary. VANGUARD env is
-// required for every action except -get-bridges.
+// Exit codes and log-file contents match the Go binary. Authentication to
+// the Tor control port happens via Tor's CookieAuthentication (configured
+// in wiregate.sh / make_torrc); no password ever transits argv or env.
 
 mod bridges;
 mod control;
@@ -50,8 +51,8 @@ fn start_tor(config_path: &str) -> bool {
     }
 }
 
-fn refresh_circuit(port: u16, password: &str) {
-    match send_newnym(port, password) {
+fn refresh_circuit(port: u16) {
+    match send_newnym(port) {
         Ok(status) => {
             log_message("[TOR-FLUX] Current Circuit Status:", false, false);
             log_message(&status, false, false);
@@ -106,16 +107,6 @@ fn run() -> i32 {
         };
     }
 
-    let password = std::env::var("VANGUARD").unwrap_or_default();
-    if password.is_empty() {
-        log_message(
-            "[TOR-FLUX] [ERROR] Tor control port password (VANGUARD) is not set or empty.",
-            false,
-            true,
-        );
-        return 1;
-    }
-
     let action = fs.get_string("action");
     if !action.is_empty() {
         let cfg = fs.get_string("config");
@@ -139,7 +130,7 @@ fn run() -> i32 {
                     1
                 }
             }
-            "stop" => match send_halt(port, &password) {
+            "stop" => match send_halt(port) {
                 Ok(()) => {
                     log_message(
                         &format!(
@@ -155,7 +146,7 @@ fn run() -> i32 {
                     1
                 }
             },
-            "hup" => match send_hup(port, &password) {
+            "hup" => match send_hup(port) {
                 Ok(()) => {
                     log_message("[TOR-FLUX] HUP signal sent successfully", false, true);
                     0
@@ -166,7 +157,7 @@ fn run() -> i32 {
                 }
             },
             "newnym" => {
-                refresh_circuit(port, &password);
+                refresh_circuit(port);
                 0
             }
             _ => {
@@ -182,8 +173,8 @@ fn run() -> i32 {
 
     // Default behaviour: refresh circuits on both control ports.
     log_message("[TOR-FLUX] Starting Tor circuit refresh...", false, true);
-    refresh_circuit(CONTROL_PORT_MAIN, &password);
-    refresh_circuit(CONTROL_PORT_DNS, &password);
+    refresh_circuit(CONTROL_PORT_MAIN);
+    refresh_circuit(CONTROL_PORT_DNS);
     log_message("[TOR-FLUX] Tor circuit refresh completed.", true, true);
     0
 }

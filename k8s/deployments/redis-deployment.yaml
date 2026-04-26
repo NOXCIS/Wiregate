@@ -41,10 +41,9 @@ spec:
         livenessProbe:
           exec:
             command:
-            - redis-cli
-            - -a
-            - $(REDIS_PASSWORD)
-            - ping
+            - /bin/sh
+            - -c
+            - redis-cli --no-auth-warning -a "$REDIS_PASSWORD" ping | grep PONG
           initialDelaySeconds: 10
           periodSeconds: 10
           timeoutSeconds: 5
@@ -52,10 +51,9 @@ spec:
         readinessProbe:
           exec:
             command:
-            - redis-cli
-            - -a
-            - $(REDIS_PASSWORD)
-            - ping
+            - /bin/sh
+            - -c
+            - redis-cli --no-auth-warning -a "$REDIS_PASSWORD" ping | grep PONG
           initialDelaySeconds: 10
           periodSeconds: 10
           timeoutSeconds: 5

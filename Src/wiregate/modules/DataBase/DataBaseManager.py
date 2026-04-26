@@ -77,6 +77,21 @@ def validate_table_name(table_name: str) -> str:
     
     return table_name
 
+
+COLUMN_NAME_PATTERN = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
+MAX_COLUMN_NAME_LENGTH = 128
+
+def validate_column_name(column_name: str) -> str:
+    """Validate a column name to prevent SQL injection in dynamic WHERE clauses."""
+    if not column_name:
+        raise ValueError("Column name cannot be empty")
+    if not COLUMN_NAME_PATTERN.match(column_name):
+        raise ValueError(f"Invalid column name format: {column_name}")
+    if len(column_name) > MAX_COLUMN_NAME_LENGTH:
+        raise ValueError(f"Column name too long (max {MAX_COLUMN_NAME_LENGTH}): {column_name}")
+    return column_name
+
+
 class SQLiteDatabaseManager:
     """
     Async SQLite database manager for simple deployments
@@ -841,15 +856,86 @@ class DatabaseManager:
         self.cache_ttl = 300  # 5 minutes default TTL
         self.cache_enabled = True
         
+    _MAX_RECONNECT_ATTEMPTS = 3
+    _RECONNECT_BACKOFF_SECS = 1          # base; doubles each retry
+    _MAX_STARTUP_ATTEMPTS = 10
+    _STARTUP_BACKOFF_BASE = 1            # base; doubles each retry
+    _STARTUP_BACKOFF_CAP = 30            # max seconds between retries
+
     def _init_postgres(self):
-        """Initialize PostgreSQL connection"""
-        try:
-            self.postgres_conn = psycopg2.connect(**self.postgres_config)
-            self.postgres_conn.autocommit = True
-            logger.info("Successfully connected to PostgreSQL")
-        except Exception as e:
-            logger.error(f"Failed to connect to PostgreSQL: {e}")
-            raise
+        """Initialize PostgreSQL connection with retry for startup race conditions.
+
+        Docker's depends_on/service_healthy guarantees the Postgres *container*
+        is up, but the overlay network route may not be ready by the time
+        Python's module-level imports trigger the first connection attempt.
+        Retrying here avoids a permanent NoOpManager fallback.
+        """
+        import time as _time
+        last_err = None
+        for attempt in range(1, self._MAX_STARTUP_ATTEMPTS + 1):
+            try:
+                self.postgres_conn = psycopg2.connect(**self.postgres_config)
+                self.postgres_conn.autocommit = True
+                if attempt > 1:
+                    logger.info("Successfully connected to PostgreSQL (attempt %d/%d)",
+                                attempt, self._MAX_STARTUP_ATTEMPTS)
+                else:
+                    logger.info("Successfully connected to PostgreSQL")
+                return
+            except Exception as e:
+                last_err = e
+                if attempt < self._MAX_STARTUP_ATTEMPTS:
+                    backoff = min(
+                        self._STARTUP_BACKOFF_BASE * (2 ** (attempt - 1)),
+                        self._STARTUP_BACKOFF_CAP,
+                    )
+                    logger.warning(
+                        "PostgreSQL not ready (attempt %d/%d): %s — retrying in %ds",
+                        attempt, self._MAX_STARTUP_ATTEMPTS, e, backoff,
+                    )
+                    _time.sleep(backoff)
+                else:
+                    logger.error(
+                        "Failed to connect to PostgreSQL after %d attempts: %s",
+                        self._MAX_STARTUP_ATTEMPTS, e,
+                    )
+        raise last_err
+
+    def _ensure_postgres_conn(self):
+        """Re-establish the PostgreSQL connection if it has been lost.
+
+        psycopg2 exposes `.closed` (0 = open, >0 = broken / closed) and
+        `.status` (STATUS_READY / STATUS_IN_TRANSACTION / …). A brief
+        network blip between containers (e.g. Docker DNS hiccup) sets
+        `closed != 0` and every subsequent query fails with
+        ``OperationalError: connection already closed`` until the process
+        is restarted.  This method detects that state and reconnects
+        in-place so the next query succeeds transparently.
+        """
+        import time as _time
+        if self.postgres_conn is not None and self.postgres_conn.closed == 0:
+            return  # healthy
+
+        for attempt in range(1, self._MAX_RECONNECT_ATTEMPTS + 1):
+            try:
+                logger.warning(
+                    "PostgreSQL connection lost (closed=%s); reconnecting (attempt %d/%d)…",
+                    getattr(self.postgres_conn, 'closed', '?'),
+                    attempt,
+                    self._MAX_RECONNECT_ATTEMPTS,
+                )
+                self.postgres_conn = psycopg2.connect(**self.postgres_config)
+                self.postgres_conn.autocommit = True
+                logger.info("PostgreSQL reconnected successfully")
+                return
+            except psycopg2.OperationalError as e:
+                if attempt < self._MAX_RECONNECT_ATTEMPTS:
+                    backoff = self._RECONNECT_BACKOFF_SECS * (2 ** (attempt - 1))
+                    logger.warning("Reconnect attempt %d failed: %s; retrying in %ss", attempt, e, backoff)
+                    _time.sleep(backoff)
+                else:
+                    logger.error("All %d PostgreSQL reconnect attempts failed", self._MAX_RECONNECT_ATTEMPTS)
+                    raise
     
     def _init_redis(self):
         """Initialize Redis connection"""
@@ -945,6 +1031,7 @@ class DatabaseManager:
     def get_all_keys(self) -> List[str]:
         """Get all table names from PostgreSQL"""
         try:
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 cursor.execute("""
                     SELECT table_name 
@@ -964,6 +1051,7 @@ class DatabaseManager:
             return 0
         try:
             deleted_count = 0
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 for table_name in keys:
                     # Validate table name to prevent SQL injection
@@ -984,6 +1072,7 @@ class DatabaseManager:
             # Validate table name to prevent SQL injection
             safe_table_name = validate_table_name(table_name)
             
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 cursor.execute(f'SELECT id FROM "{safe_table_name}"')
                 return [row[0] for row in cursor.fetchall()]
@@ -1000,6 +1089,7 @@ class DatabaseManager:
             # Validate table name to prevent SQL injection
             safe_table_name = validate_table_name(table_name)
             
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 # Build CREATE TABLE statement
                 columns = []
@@ -1075,6 +1165,7 @@ class DatabaseManager:
     def record_brute_force_attempt(self, identifier: str, max_attempts: int, lockout_time: int) -> bool:
         """Record a brute force attempt"""
         try:
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 # Check if record exists
                 cursor.execute("SELECT attempts FROM brute_force_attempts WHERE identifier = %s", (identifier,))
@@ -1112,6 +1203,7 @@ class DatabaseManager:
     def clear_brute_force_attempts(self, identifier: str) -> bool:
         """Clear brute force attempts for successful authentication"""
         try:
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 cursor.execute("DELETE FROM brute_force_attempts WHERE identifier = %s", (identifier,))
                 return True
@@ -1122,6 +1214,7 @@ class DatabaseManager:
     def cleanup_expired_brute_force(self) -> int:
         """Clean up expired brute force records"""
         try:
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 cursor.execute("""
                     DELETE FROM brute_force_attempts 
@@ -1138,6 +1231,7 @@ class DatabaseManager:
             # Validate table name to prevent SQL injection
             safe_table_name = validate_table_name(table_name)
             
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 cursor.execute("""
                     SELECT EXISTS (
@@ -1160,6 +1254,7 @@ class DatabaseManager:
             # Validate table name to prevent SQL injection
             safe_table_name = validate_table_name(table_name)
             
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 cursor.execute(f'DROP TABLE IF EXISTS "{safe_table_name}" CASCADE')
                 
@@ -1181,6 +1276,7 @@ class DatabaseManager:
             # Validate table name to prevent SQL injection
             safe_table_name = validate_table_name(table_name)
             
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 # Serialize data for database storage
                 serialized_data = self._serialize_data_for_db(data)
@@ -1217,6 +1313,7 @@ class DatabaseManager:
             # Validate table name to prevent SQL injection
             safe_table_name = validate_table_name(table_name)
             
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 # Serialize data for database storage
                 serialized_data = self._serialize_data_for_db(data)
@@ -1254,6 +1351,7 @@ class DatabaseManager:
             # Validate table name to prevent SQL injection
             safe_table_name = validate_table_name(table_name)
             
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 delete_sql = f'DELETE FROM "{safe_table_name}" WHERE "id" = %s'
                 cursor.execute(delete_sql, (record_id,))
@@ -1281,7 +1379,7 @@ class DatabaseManager:
             if cached_data:
                 return cached_data
             
-            # If not in cache, get from PostgreSQL
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cursor:
                 cursor.execute(f'SELECT * FROM "{safe_table_name}" WHERE "id" = %s', (record_id,))
                 row = cursor.fetchone()
@@ -1307,6 +1405,7 @@ class DatabaseManager:
             # Validate table name to prevent SQL injection
             safe_table_name = validate_table_name(table_name)
             
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cursor:
                 cursor.execute(f'SELECT * FROM "{safe_table_name}"')
                 rows = cursor.fetchall()
@@ -1317,7 +1416,6 @@ class DatabaseManager:
                     deserialized_data = self._deserialize_data_from_db(data)
                     records.append(deserialized_data)
                     
-                    # Cache individual records
                     record_id = deserialized_data.get('id')
                     if record_id:
                         cache_key = self.get_cache_key(safe_table_name, record_id)
@@ -1337,12 +1435,13 @@ class DatabaseManager:
             # Validate table name to prevent SQL injection
             safe_table_name = validate_table_name(table_name)
             
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cursor:
-                # Build WHERE clause
                 where_clauses = []
                 values = []
                 for field, value in conditions.items():
-                    where_clauses.append(f'"{field}" = %s')
+                    safe_field = validate_column_name(field)
+                    where_clauses.append(f'"{safe_field}" = %s')
                     values.append(value)
                 
                 where_sql = ' AND '.join(where_clauses) if where_clauses else '1=1'
@@ -1388,6 +1487,7 @@ class DatabaseManager:
     def _ensure_migrations_table(self):
         """Ensure migrations tracking table exists"""
         try:
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 cursor.execute("""
                     CREATE TABLE IF NOT EXISTS wiregate_migrations (
@@ -1408,6 +1508,7 @@ class DatabaseManager:
             # Ensure migrations table exists
             self._ensure_migrations_table()
             
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 migration_data = {
                     'migration_type': migration_type,
@@ -1436,6 +1537,7 @@ class DatabaseManager:
     def is_migration_completed(self, migration_type: str) -> bool:
         """Check if migration has been completed in PostgreSQL"""
         try:
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 cursor.execute("""
                     SELECT completed FROM wiregate_migrations 
@@ -1464,6 +1566,7 @@ class DatabaseManager:
     def reset_migration_flag(self, migration_type: str) -> bool:
         """Reset migration flag to allow re-migration in PostgreSQL"""
         try:
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 cursor.execute("""
                     DELETE FROM wiregate_migrations 
@@ -1483,6 +1586,7 @@ class DatabaseManager:
     def list_migration_flags(self) -> List[str]:
         """List all migration flags from PostgreSQL"""
         try:
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 cursor.execute("""
                     SELECT migration_type FROM wiregate_migrations
@@ -1525,6 +1629,7 @@ class DatabaseManager:
     def import_sql_statements(self, sql_statements: List[str]) -> bool:
         """Import SQL statements into PostgreSQL"""
         try:
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 for sql in sql_statements:
                     if sql.strip().startswith('INSERT INTO'):
@@ -1598,6 +1703,7 @@ class DatabaseManager:
         """Ensure tlspipe_routes table exists for shared TLS pipe persistence"""
         try:
             # Check if table exists and has proper primary key
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 cursor.execute("""
                     SELECT EXISTS (
@@ -1657,6 +1763,7 @@ class DatabaseManager:
             self._ensure_tlspipe_routes_table()
             
             # Upsert: insert or update on conflict
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 cursor.execute("""
                     INSERT INTO tlspipe_routes 
@@ -1711,6 +1818,7 @@ class DatabaseManager:
         """Delete a TLS pipe route"""
         try:
             self._ensure_tlspipe_routes_table()
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 cursor.execute("DELETE FROM tlspipe_routes WHERE config_name = %s", (config_name,))
                 self.postgres_conn.commit()
@@ -1728,6 +1836,7 @@ class DatabaseManager:
     def _ensure_wgtcptunnel_routes_table(self) -> bool:
         """Ensure wgtcptunnel_routes table exists for TCP tunnel persistence"""
         try:
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 cursor.execute("""
                     SELECT EXISTS (
@@ -1793,6 +1902,7 @@ class DatabaseManager:
             self._ensure_wgtcptunnel_routes_table()
             
             # Upsert: insert or update on conflict
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 cursor.execute("""
                     INSERT INTO wgtcptunnel_routes 
@@ -1857,6 +1967,7 @@ class DatabaseManager:
         """Delete a wg-tcp-tunnel route"""
         try:
             self._ensure_wgtcptunnel_routes_table()
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 cursor.execute("DELETE FROM wgtcptunnel_routes WHERE config_name = %s", (config_name,))
                 self.postgres_conn.commit()
@@ -1876,16 +1987,52 @@ class DatabaseManager:
             self.redis_client.close()
             logger.info("Redis connection closed")
 
+class NoOpManager:
+    """Stub returned when the real DatabaseManager cannot be created.
+
+    Every attribute access returns a callable that produces a safe default
+    (empty list, None, True, etc.) so callers don't crash — but all DB
+    operations silently do nothing.  ``get_redis_manager()`` checks for
+    this type and re-attempts a real connection on the next call.
+    """
+    def __getattr__(self, name):
+        if name in ['get_restricted_peers', 'get_peers', 'get_all_records']:
+            return lambda *args, **kwargs: []
+        elif name in ['search_peer', 'get_peer']:
+            return lambda *args, **kwargs: None
+        elif name in ['insert_peer', 'update_peer', 'delete_peer',
+                       'create_database', 'drop_database', 'migrate_database']:
+            return lambda *args, **kwargs: True
+        elif name == 'postgres_conn':
+            raise AttributeError(
+                f"'{self.__class__.__name__}' has no attribute 'postgres_conn' "
+                "(database manager initialization failed)"
+            )
+        else:
+            return lambda *args, **kwargs: None
+
+
 # Global database manager instance
 _db_manager = None
 _db_manager_init_lock = asyncio.Lock()
 
+
+def _needs_real_manager() -> bool:
+    """True when _db_manager is absent or is the NoOp stub."""
+    return _db_manager is None or isinstance(_db_manager, NoOpManager)
+
+
 async def get_redis_manager():
-    """Get or create global database manager instance based on DASHBOARD_TYPE (async)"""
+    """Get or create global database manager instance based on DASHBOARD_TYPE (async).
+
+    If a previous attempt failed and installed a ``NoOpManager``, this
+    function treats it as uninitialized and retries — so a transient
+    startup failure does not permanently disable the database layer.
+    """
     global _db_manager
-    if _db_manager is None:
+    if _needs_real_manager():
         async with _db_manager_init_lock:
-            if _db_manager is None:  # Double-check after acquiring lock
+            if _needs_real_manager():
                 if DASHBOARD_TYPE.lower() == 'simple':
                     logger.info("Using async SQLite database manager (simple mode)")
                     _db_manager = SQLiteDatabaseManager()
@@ -3056,7 +3203,12 @@ class DatabaseAPI:
                 'message': f'Failed to clear cache: {str(e)}'
             }
 
-# Initialize database manager on module import
+# Attempt early database init at module import time.  If Postgres is already
+# reachable this warms the singleton so the first request is fast.  If it is
+# *not* reachable (startup race, network not yet routed) we intentionally
+# leave _db_manager as None so that get_redis_manager() will retry on the
+# next call — typically from the FastAPI lifespan or the first request handler,
+# by which time Docker networking is stable.
 try:
     manager = get_redis_manager_sync()
     if isinstance(manager, SQLiteDatabaseManager):
@@ -3064,25 +3216,7 @@ try:
     else:
         logger.info("PostgreSQL + Redis database manager initialized successfully")
 except Exception as e:
-    logger.error(f"Failed to initialize database manager: {e}")
-    # Fallback to a no-op implementation
-    class NoOpManager:
-        def __getattr__(self, name):
-            # Return appropriate defaults for common methods
-            if name in ['get_restricted_peers', 'get_peers', 'get_all_records']:
-                return lambda *args, **kwargs: []
-            elif name in ['search_peer', 'get_peer']:
-                return lambda *args, **kwargs: None
-            elif name in ['insert_peer', 'update_peer', 'delete_peer', 'create_database', 'drop_database', 'migrate_database']:
-                return lambda *args, **kwargs: True
-            elif name == 'postgres_conn':
-                # Return None for postgres_conn to avoid function object errors
-                # This will cause proper AttributeError if accessed
-                raise AttributeError(f"'{self.__class__.__name__}' object has no attribute 'postgres_conn' (database manager initialization failed)")
-            else:
-                return lambda *args, **kwargs: None
-    
-    _db_manager = NoOpManager()
+    logger.warning("Database not yet available at import time (will retry later): %s", e)
 
 # SQLite to PostgreSQL Migration Functions
 def migrate_sqlite_to_postgres():

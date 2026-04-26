@@ -523,7 +523,7 @@ async def authenticate_login(
         )
 
 
-@router.get('/signout', response_model=StandardResponse)
+@router.api_route('/signout', methods=['GET', 'POST'], response_model=StandardResponse)
 async def signout(request: Request, response: Response):
     """Sign out and clear session"""
     # Clear session data

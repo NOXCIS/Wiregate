@@ -8,7 +8,7 @@
 mod flags;
 mod tor_proto;
 
-use std::io::Write;
+use std::io::{BufReader, Write};
 use std::process::{Command, ExitCode};
 use std::time::Duration;
 
@@ -61,33 +61,24 @@ fn check_http(url: &str, timeout: Duration, insecure_local_tls: bool) -> (bool, 
     }
 }
 
-fn check_tor_control(port: u16, password: &str) -> (bool, String) {
+fn check_tor_control(port: u16) -> (bool, String) {
     let mut stream = match tor_proto::dial("127.0.0.1", port, SOCKET_TIMEOUT) {
         Ok(s) => s,
         Err(e) => return (false, format!("Connection failed: {e}")),
     };
 
-    if !password.is_empty() {
-        let auth = format!(
-            "AUTHENTICATE \"{}\"",
-            tor_proto::escape_tor_password(password)
-        );
-        if let Err(e) = tor_proto::write_cmd(&mut stream, &auth) {
-            return (false, format!("Auth write failed: {e}"));
-        }
-        let reply = match tor_proto::read_reply(&mut stream, 1024) {
-            Ok(r) => r,
-            Err(e) => return (false, format!("Auth read failed: {e}")),
-        };
-        if !reply.contains("250") {
-            return (false, "Authentication failed".to_string());
-        }
+    // Wrap the stream in a BufReader so PROTOCOLINFO/AUTHENTICATE replies and
+    // the subsequent GETINFO reply share a single buffered reader (avoids
+    // losing bytes that were read-ahead by the auth step).
+    let mut reader = BufReader::new(&mut stream);
+    if let Err(e) = tor_proto::cookie_authenticate(&mut reader) {
+        return (false, format!("Auth failed: {e}"));
     }
 
-    if let Err(e) = tor_proto::write_cmd(&mut stream, "GETINFO version") {
+    if let Err(e) = tor_proto::write_cmd(reader.get_mut(), "GETINFO version") {
         return (false, format!("Write failed: {e}"));
     }
-    let reply = match tor_proto::read_reply(&mut stream, 1024) {
+    let reply = match tor_proto::read_reply_lines(&mut reader) {
         Ok(r) => r,
         Err(e) => return (false, format!("Read failed: {e}")),
     };
@@ -234,8 +225,8 @@ fn check_dashboard() -> HealthCheckResult {
     }
 }
 
-fn check_tor_one(service: &str, port: u16, password: &str) -> HealthCheckResult {
-    let (ok, msg) = check_tor_control(port, password);
+fn check_tor_one(service: &str, port: u16) -> HealthCheckResult {
+    let (ok, msg) = check_tor_control(port);
     if ok {
         return HealthCheckResult {
             service: service.to_string(),
@@ -261,10 +252,12 @@ fn check_tor_one(service: &str, port: u16, password: &str) -> HealthCheckResult 
 }
 
 fn check_tor() -> Vec<HealthCheckResult> {
-    let password = std::env::var("VANGUARD").unwrap_or_default();
+    // Authentication uses Tor's CookieAuthentication; no password parameter
+    // needs to flow in from the environment. The cookie file path is
+    // discovered at runtime via PROTOCOLINFO.
     vec![
-        check_tor_one("Tor (Main)", TOR_CONTROL_PORT_1, &password),
-        check_tor_one("Tor (DNS)", TOR_CONTROL_PORT_2, &password),
+        check_tor_one("Tor (Main)", TOR_CONTROL_PORT_1),
+        check_tor_one("Tor (DNS)", TOR_CONTROL_PORT_2),
     ]
 }
 

@@ -6,7 +6,13 @@ MaxMemInQueues 128 MB
 
 ControlPort 9054 
 
-HashedControlPassword 16:BE5063A72709A7EE6030EFE5570FD12AE628B6860E8C7AA13B88263692
+CookieAuthentication 1
+
+CookieAuthFile /var/lib/tor/dns/control_auth_cookie
+
+CookieAuthFileGroupReadable 1
+
+DataDirectoryGroupReadable 1
 
 Log notice file /var/log/tor/dnslog 
 
@@ -18,4 +24,5 @@ ExitNodes {us}
 
 SocksPort 10.2.0.3:9053 
 
-Bridge 
+Bridge webtunnel [2001:db8:4b07:feeb:5140:7bc5:498:7ef0]:443 1DCAC79A588BBA559925BCFE8C0984F576D42983 url=https://stop.rechts.jetzt/0T836FGJx31XeLrdIFMDsqb7 ver=0.0.3
+Bridge webtunnel [2001:db8:8c88:1b17:d7ae:cb68:f28e:e31c]:443 C115DAC2FE991CA25DDD43D7D4D398FEA9AA4C01 url=https://foglab.net/t9crLwo4LzFDWHdwcGf9gFrk ver=0.0.4

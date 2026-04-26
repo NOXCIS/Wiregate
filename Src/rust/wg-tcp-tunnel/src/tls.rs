@@ -27,7 +27,7 @@ use rustls::{
 };
 use rustls_pki_types as _;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
-use tracing::{info, warn};
+use tracing::{debug, warn};
 
 use crate::cli::Cli;
 
@@ -80,7 +80,7 @@ pub fn build_server(cli: &Cli) -> io::Result<TlsServerBundle> {
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?
     };
 
-    info!(cert = cert_path, key = key_path, "TLS server configured");
+    debug!(cert = cert_path, key = key_path, "TLS server configured");
     Ok(TlsServerBundle {
         acceptor: TlsAcceptor::from(Arc::new(server_config)),
     })
@@ -267,11 +267,10 @@ impl ServerCertVerifier for SelfSignedOrTrustedVerifier {
             .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
         {
             Ok(v) => Ok(v),
-            Err(_) => {
-                // Accept self-signed fall-through. Signature correctness is
-                // implicitly guaranteed by the later signature-check calls.
+            Err(rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer)) => {
                 Ok(ServerCertVerified::assertion())
             }
+            Err(e) => Err(e),
         }
     }
 

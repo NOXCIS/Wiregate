@@ -59,48 +59,28 @@ class CSRFProtectionMiddleware(BaseHTTPMiddleware):
                     csrf_token = request.headers.get('X-CSRF-Token')
                     
                     if not csrf_token:
-                        # No token in header
                         if token_was_generated:
-                            # Token was just generated in this request - allow this first POST
-                            # The session will be saved with the token, so next POST will require it
-                            pass  # Allow request to proceed
+                            pass
                         else:
-                            # Token should exist in session but wasn't provided in header
-                            # This means either:
-                            # 1. Frontend didn't send token (shouldn't happen if implemented correctly)
-                            # 2. Session cookie wasn't received yet after login
-                            # For now, be lenient and allow if this might be the first request after login
-                            # Check if this is a very new session (created in last few seconds)
-                            import time
-                            session_age = time.time() - session_data.get('last_activity', time.time())
-                            if session_age < 5:  # Allow requests within 5 seconds of login
-                                # Likely first request after login - generate token and allow
-                                if 'csrf_token' not in session_data:
-                                    from .Security import security_manager
-                                    session_data['csrf_token'] = security_manager.generate_secure_token(32)
-                                    request.state.session = session_data
-                                pass  # Allow this request
-                            else:
-                                # Session is older, token should exist - require it
-                                client_ip = request.client.host if request.client else "unknown"
-                                log_with_context(
-                                    logger, logging.WARNING,
-                                    "CSRF token missing",
-                                    event_type="security_block",
-                                    block_type="csrf",
-                                    client_ip=client_ip,
-                                    url=str(request.url),
-                                    path=request.url.path,
-                                    method=request.method
-                                )
-                                return JSONResponse(
-                                    status_code=403,
-                                    content={
-                                        "status": False,
-                                        "message": "CSRF token required for authenticated requests",
-                                        "error": "CSRF token missing"
-                                    }
-                                )
+                            client_ip = request.client.host if request.client else "unknown"
+                            log_with_context(
+                                logger, logging.WARNING,
+                                "CSRF token missing",
+                                event_type="security_block",
+                                block_type="csrf",
+                                client_ip=client_ip,
+                                url=str(request.url),
+                                path=request.url.path,
+                                method=request.method
+                            )
+                            return JSONResponse(
+                                status_code=403,
+                                content={
+                                    "status": False,
+                                    "message": "CSRF token required for authenticated requests",
+                                    "error": "CSRF token missing"
+                                }
+                            )
                     else:
                         # Token provided in header - validate it
                         from .Security import security_manager

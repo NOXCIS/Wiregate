@@ -149,12 +149,8 @@ class SecurityManager:
     
     def constant_time_compare(self, val1: str, val2: str) -> bool:
         """Compare two strings in constant time to prevent timing attacks"""
-        if len(val1) != len(val2):
-            return False
-        result = 0
-        for x, y in zip(val1.encode(), val2.encode()):
-            result |= x ^ y
-        return result == 0
+        import hmac
+        return hmac.compare_digest(val1.encode(), val2.encode())
     
     def verify_api_key(self, provided_key: str, key_hashes: List[str]) -> bool:
         """Verify API key against bcrypt hashes.

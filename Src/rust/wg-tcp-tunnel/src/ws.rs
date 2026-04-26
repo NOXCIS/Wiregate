@@ -16,13 +16,13 @@ use tokio_tungstenite::{accept_async_with_config, client_async_with_config, WebS
 
 use crate::cli::parse_http_header;
 
-/// Default tungstenite config - unlimited message/frame sizes to match Boost
-/// Beast's default behaviour. WireGuard packets are ~1.2 KiB so the limits
-/// rarely matter in practice; we bump them to be safe.
+/// WireGuard packets are ~1.4 KiB; 128 KiB provides ample headroom for
+/// framing overhead while preventing malicious peers from forcing large
+/// allocations per message.
 pub fn default_config() -> WebSocketConfig {
     WebSocketConfig {
-        max_message_size: Some(8 * 1024 * 1024),
-        max_frame_size: Some(8 * 1024 * 1024),
+        max_message_size: Some(128 * 1024),
+        max_frame_size: Some(128 * 1024),
         ..Default::default()
     }
 }

@@ -35,7 +35,7 @@ services:
         ipv4_address: 10.2.0.4
         ipv6_address: 2001:db8:abc::4
     healthcheck:
-      test: ["CMD", "redis-cli", "-a", "wiregate_redis_password", "ping"]
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$REDIS_PASSWORD\" ping | grep PONG"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -69,7 +69,7 @@ services:
   wiregate:
       build:
         context: .
-        dockerfile: Dockerfile.nonroot.Nuitka
+        dockerfile: Dockerfile.nonroot
       #image: noxcis/wiregate:blowfish-beta-v3.1.0
       container_name: wiregate
       hostname: wiregate

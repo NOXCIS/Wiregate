@@ -64,7 +64,12 @@ RUN /bin/echo "root:x:0:0:root:/root:/bin/sh" > /etc/passwd && \
     /bin/echo "root:x:0:" > /etc/group && \
     /bin/echo "root:*:0:0:99999:7:::" > /etc/shadow && \
     /bin/echo "tor:x:1000:1000:tor:/var/lib/tor:/bin/false" >> /etc/passwd && \
-    /bin/echo "tor:x:1000:" >> /etc/group && \
+    # `wiregate` is a member of `tor` so it can read the 0640 control-port
+    # cookie when CookieAuthFileGroupReadable is set. This lets the
+    # unprivileged Docker HEALTHCHECK and the dashboard /health endpoint run
+    # `./healthcheck --tor` without sudo while keeping the cookie unreadable
+    # to other accounts on the host.
+    /bin/echo "tor:x:1000:wiregate" >> /etc/group && \
     /bin/echo "wiregate:x:1001:1001:WireGate User:/WireGate:/bin/sh" >> /etc/passwd && \
     /bin/echo "wiregate:x:1001:" >> /etc/group && \
     /bin/echo "wiregate:*:1001:0:99999:7:::" >> /etc/shadow && \
@@ -289,10 +294,18 @@ RUN /bin/echo "Defaults:wiregate !requiretty" > /etc/sudoers.d/wiregate && \
     /bin/echo "wiregate ALL=(ALL) NOPASSWD: /sbin/modprobe, /sbin/lsmod, /sbin/tc" >> /etc/sudoers.d/wiregate && \
     /bin/echo "wiregate ALL=(ALL) NOPASSWD: /WireGate/traffic-weir" >> /etc/sudoers.d/wiregate && \
     /bin/echo "wiregate ALL=(ALL) NOPASSWD: /WireGate/torflux" >> /etc/sudoers.d/wiregate && \
-    /bin/echo "wiregate ALL=(ALL) NOPASSWD: /bin/chown, /bin/chmod, /bin/mkdir, /bin/ln, /bin/mknod" >> /etc/sudoers.d/wiregate && \
-    /bin/echo "wiregate ALL=(ALL) NOPASSWD: /bin/grep, /bin/find, /bin/cat" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(ALL) NOPASSWD: /bin/chown, /bin/chmod" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(ALL) NOPASSWD: /bin/mkdir, /bin/ln, /bin/mknod" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(ALL) NOPASSWD: /bin/kill, /bin/rm" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(tor) NOPASSWD: /usr/bin/tail, /usr/bin/truncate" >> /etc/sudoers.d/wiregate && \
     /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/publish-tor-config.sh main, /WireGate/sbin/publish-tor-config.sh dns" >> /etc/sudoers.d/wiregate && \
+    # Tor's SAVECONF rewrites /etc/tor/{torrc,dnstorrc} with mode 0600, so the
+    # unprivileged `wiregate` user cannot read the live config to display in
+    # the dashboard. cat-tor-config.sh is a tightly-scoped read helper that
+    # only ever opens those two files (no symlink traversal, no other paths).
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/cat-tor-config.sh main, /WireGate/sbin/cat-tor-config.sh dns" >> /etc/sudoers.d/wiregate && \
     /bin/echo "wiregate ALL=(tor) NOPASSWD: /usr/bin/tor" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(tor) NOPASSWD: /WireGate/vanguards" >> /etc/sudoers.d/wiregate && \
     /bin/chmod 440 /etc/sudoers.d/wiregate
 
 # Verify GEOIP files are properly copied from runtime-deps
@@ -321,13 +334,14 @@ RUN rm -f /bin/cp /bin/gawk /usr/bin/gawk /usr/bin/id /usr/bin/whoami 2>/dev/nul
 COPY ./Src/iptable-rules /WireGate/iptable-rules
 COPY ./Src/wiregate.sh ./Src/entrypoint.sh /WireGate/
 COPY ./Src/sbin/publish-tor-config.sh /WireGate/sbin/publish-tor-config.sh
+COPY ./Src/sbin/cat-tor-config.sh /WireGate/sbin/cat-tor-config.sh
 COPY ./Src/dnscrypt /WireGate/dnscrypt
 COPY ./Src/restricted_shell.sh /WireGate/restricted_shell.sh
 
 # Copy CPS pattern library into container
 COPY ./configs/cps_patterns /WireGate/configs/cps_patterns
 
-RUN chmod +x /WireGate/wiregate.sh /WireGate/entrypoint.sh /WireGate/restricted_shell.sh /WireGate/sbin/publish-tor-config.sh
+RUN chmod +x /WireGate/wiregate.sh /WireGate/entrypoint.sh /WireGate/restricted_shell.sh /WireGate/sbin/publish-tor-config.sh /WireGate/sbin/cat-tor-config.sh
 
 # Copy frontend assets
 COPY --from=node /static/app/dist /WireGate/static/app/dist

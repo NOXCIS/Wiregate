@@ -171,25 +171,34 @@ pub async fn run(cfg: Udp2TcpConfig, cli: Arc<Cli>) -> io::Result<()> {
         // Fast path: existing connection.
         {
             let mut map = conns.lock().await;
-            if let Some(handle) = map.get(&source) {
-                if !handle.sender.is_closed() {
-                    if let Err(e) = handle.sender.try_send(packet.clone()) {
-                        match e {
-                            mpsc::error::TrySendError::Full(_) => {
-                                warn!(source = %source, "send queue full, dropping packet");
-                            }
-                            mpsc::error::TrySendError::Closed(_) => {
-                                // task died; fall through to recreate below
-                                map.remove(&source);
-                            }
+            let action = if let Some(handle) = map.get(&source) {
+                if handle.sender.is_closed() {
+                    Some(false) // remove
+                } else {
+                    match handle.sender.try_send(packet.clone()) {
+                        Ok(_) => {
+                            handle.touch();
+                            Some(true) // continue
+                        }
+                        Err(mpsc::error::TrySendError::Full(_)) => {
+                            warn!(source = %source, "send queue full, dropping packet");
+                            handle.touch();
+                            Some(true) // continue anyway
+                        }
+                        Err(mpsc::error::TrySendError::Closed(_)) => {
+                            Some(false) // remove
                         }
                     }
-                    if map.contains_key(&source) {
-                        continue;
-                    }
-                } else {
+                }
+            } else {
+                None // no existing connection
+            };
+            match action {
+                Some(true) => continue,
+                Some(false) => {
                     map.remove(&source);
                 }
+                None => {}
             }
         }
 
@@ -207,6 +216,7 @@ pub async fn run(cfg: Udp2TcpConfig, cli: Arc<Cli>) -> io::Result<()> {
             continue;
         }
         let handle = ConnHandle::new(tx);
+        let activity = handle.last_activity.clone();
         conns.lock().await.insert(source, handle);
 
         let cfg_c = cfg.clone();
@@ -215,7 +225,7 @@ pub async fn run(cfg: Udp2TcpConfig, cli: Arc<Cli>) -> io::Result<()> {
         let tls_c = tls_bundle.clone();
         tokio::spawn(async move {
             let _permit = permit; // held for the life of the connection
-            if let Err(e) = run_source_connection(source, rx, udp_c, cfg_c, tls_c).await {
+            if let Err(e) = run_source_connection(source, rx, udp_c, cfg_c, tls_c, activity).await {
                 if !is_disconnect(&e) {
                     warn!(source = %source, "connection error: {e}");
                 } else {
@@ -239,6 +249,10 @@ impl ConnHandle {
             sender,
             last_activity: Arc::new(std::sync::Mutex::new(Instant::now())),
         }
+    }
+
+    fn touch(&self) {
+        *self.last_activity.lock().unwrap() = Instant::now();
     }
 }
 
@@ -306,12 +320,13 @@ async fn run_source_connection(
     udp: Arc<UdpSocket>,
     cfg: Udp2TcpConfig,
     tls_bundle: Option<Arc<TlsClientBundle>>,
+    activity: Arc<std::sync::Mutex<Instant>>,
 ) -> io::Result<()> {
     let stream = connect_tcp(&cfg).await?;
     info!(source = %source, dst = %cfg.dst_tcp, "tcp dial ok");
 
     match cfg.transport {
-        Transport::Raw => run_bytes_conn(stream, source, &cfg, &udp, &mut rx).await,
+        Transport::Raw => run_bytes_conn(stream, source, &cfg, &udp, &mut rx, &activity).await,
         Transport::Tls => {
             let bundle = tls_bundle
                 .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "missing TLS bundle"))?;
@@ -320,11 +335,11 @@ async fn run_source_connection(
                 .connect(bundle.server_name.clone(), stream)
                 .await
                 .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("tls: {e}")))?;
-            run_bytes_conn(tls, source, &cfg, &udp, &mut rx).await
+            run_bytes_conn(tls, source, &cfg, &udp, &mut rx, &activity).await
         }
         Transport::WebSocket => {
             let ws = ws::connect(stream, cfg.ws_uri.clone(), &cfg.ws_headers).await?;
-            run_ws_conn(ws, source, &cfg, &udp, &mut rx).await
+            run_ws_conn(ws, source, &cfg, &udp, &mut rx, &activity).await
         }
         Transport::Wss => {
             let bundle = tls_bundle
@@ -335,7 +350,7 @@ async fn run_source_connection(
                 .await
                 .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("tls: {e}")))?;
             let ws = ws::connect(tls, cfg.ws_uri.clone(), &cfg.ws_headers).await?;
-            run_ws_conn(ws, source, &cfg, &udp, &mut rx).await
+            run_ws_conn(ws, source, &cfg, &udp, &mut rx, &activity).await
         }
     }
 }
@@ -346,6 +361,7 @@ async fn run_bytes_conn<S>(
     cfg: &Udp2TcpConfig,
     udp: &Arc<UdpSocket>,
     rx: &mut mpsc::Receiver<QueuedPacket>,
+    activity: &Arc<std::sync::Mutex<Instant>>,
 ) -> io::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -359,6 +375,7 @@ where
 
     let udp_for_reader = udp.clone();
     let source_for_reader = source;
+    let activity_r = activity.clone();
 
     let tcp_to_udp = async move {
         loop {
@@ -376,6 +393,7 @@ where
             let mut body = vec![0u8; hdr.length as usize];
             tokio::io::AsyncReadExt::read_exact(&mut reader, &mut body).await?;
             trace!(source = %source_for_reader, len = body.len(), "tcp->udp(reply)");
+            *activity_r.lock().unwrap() = Instant::now();
             if let Err(e) = udp_for_reader.send_to(&body, source_for_reader).await {
                 warn!(source = %source_for_reader, "udp send_to: {e}");
             }
@@ -406,6 +424,7 @@ async fn run_ws_conn<S>(
     cfg: &Udp2TcpConfig,
     udp: &Arc<UdpSocket>,
     rx: &mut mpsc::Receiver<QueuedPacket>,
+    activity: &Arc<std::sync::Mutex<Instant>>,
 ) -> io::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -421,6 +440,7 @@ where
     let (mut ws_sink, mut ws_stream) = ws.split();
     let udp_for_reader = udp.clone();
     let source_for_reader = source;
+    let activity_r = activity.clone();
 
     let ws_to_udp = async move {
         while let Some(msg) = ws_stream.next().await {
@@ -440,6 +460,7 @@ where
             if hdr.is_control() {
                 continue;
             }
+            *activity_r.lock().unwrap() = Instant::now();
             if let Err(e) = udp_for_reader.send_to(payload, source_for_reader).await {
                 warn!(source = %source_for_reader, "udp send_to: {e}");
             }
