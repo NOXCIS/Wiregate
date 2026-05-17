@@ -1143,10 +1143,30 @@ class DatabaseManager:
             logger.error(f"Failed to create table {table_name}: {e}")
             raise DatabaseError(f"Failed to create table: {e}")
     
+    def _ensure_brute_force_table(self) -> bool:
+        """Ensure brute_force_attempts table exists in PostgreSQL"""
+        try:
+            self._ensure_postgres_conn()
+            with self.postgres_conn.cursor() as cursor:
+                cursor.execute("""
+                    CREATE TABLE IF NOT EXISTS brute_force_attempts (
+                        identifier VARCHAR(255) PRIMARY KEY,
+                        attempts INTEGER DEFAULT 0,
+                        locked_until TIMESTAMP,
+                        last_attempt TIMESTAMP,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    )
+                """)
+            return True
+        except Exception as e:
+            logger.error(f"Failed to create brute force table: {e}")
+            return False
     
-    def get_brute_force_attempts(self, identifier: str) -> Dict[str, Any]:
+    async def get_brute_force_attempts(self, identifier: str) -> Dict[str, Any]:
         """Get brute force attempts for an identifier"""
         try:
+            self._ensure_brute_force_table()
+            self._ensure_postgres_conn()
             with self.postgres_conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cursor:
                 cursor.execute("""
                     SELECT attempts, locked_until, last_attempt 
@@ -1162,9 +1182,10 @@ class DatabaseManager:
             logger.error(f"Failed to get brute force attempts: {e}")
             return {'attempts': 0, 'locked_until': None, 'last_attempt': None}
     
-    def record_brute_force_attempt(self, identifier: str, max_attempts: int, lockout_time: int) -> bool:
+    async def record_brute_force_attempt(self, identifier: str, max_attempts: int, lockout_time: int) -> bool:
         """Record a brute force attempt"""
         try:
+            self._ensure_brute_force_table()
             self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 # Check if record exists
@@ -1200,9 +1221,10 @@ class DatabaseManager:
             logger.error(f"Failed to record brute force attempt: {e}")
             return False
     
-    def clear_brute_force_attempts(self, identifier: str) -> bool:
+    async def clear_brute_force_attempts(self, identifier: str) -> bool:
         """Clear brute force attempts for successful authentication"""
         try:
+            self._ensure_brute_force_table()
             self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 cursor.execute("DELETE FROM brute_force_attempts WHERE identifier = %s", (identifier,))
@@ -1211,9 +1233,10 @@ class DatabaseManager:
             logger.error(f"Failed to clear brute force attempts: {e}")
             return False
     
-    def cleanup_expired_brute_force(self) -> int:
+    async def cleanup_expired_brute_force(self) -> int:
         """Clean up expired brute force records"""
         try:
+            self._ensure_brute_force_table()
             self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 cursor.execute("""

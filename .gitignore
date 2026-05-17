@@ -41,8 +41,6 @@ __pycache__/
 
 
 .env.anim.run.txt
-.env
-.DS_Store
 preqsinstalled.txt
 /DB_MIGRATE
 test_users.ldif
@@ -74,3 +72,8 @@ Src/static/app/public/img/logoo.png
 /test-results
 amneziawg-apple/
 /configs/ssl/wgtcptunnel
+
+# Local tor staging configs; copy *.example to torrc / dnstorrc (not tracked)
+/configs/tor-staging/*
+!/configs/tor-staging/torrc.example
+!/configs/tor-staging/dnstorrc.example

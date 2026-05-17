@@ -6,7 +6,7 @@ import logging
 _config_logger = logging.getLogger('wiregate.config')
 
 # Import Enviorment
-DASHBOARD_VERSION = 'blowfish-beta-v4.0.0'
+DASHBOARD_VERSION = 'blowfish-beta-v5.0.0'
 DASHBOARD_MODE = None
 CONFIGURATION_PATH = os.getenv('CONFIGURATION_PATH', '.')
 DB_PATH = os.path.join(CONFIGURATION_PATH, 'db')

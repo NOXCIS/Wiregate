@@ -1,3 +1,5 @@
+# Copy to torrc (gitignored) for ./configs/tor-staging compose mount.
+
 AutomapHostsOnResolve 1 
 
 VirtualAddrNetwork 10.192.0.0/10 
