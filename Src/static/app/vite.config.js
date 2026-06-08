@@ -7,8 +7,12 @@ import {v1} from "uuid";
 import { vitePluginSri } from './vite-plugin-sri.js';
 
 export default defineConfig(({mode}) => {
-	// Check if DASHBOARD_MODE is set to 'prod'
-	const isProduction = process.env.DASHBOARD_MODE === 'production';
+	// Strip console/debugger from any production build. We honor BOTH the
+	// explicit DASHBOARD_MODE env (set by the Dockerfiles) and Vite's own
+	// build mode (`vite build` defaults to mode === 'production'), so a plain
+	// `vite build` / build.sh can never accidentally ship debug logs while the
+	// dev server (mode === 'development') keeps them.
+	const isProduction = process.env.DASHBOARD_MODE === 'production' || mode === 'production';
 	
 	if (mode === 'electron'){
 		return {

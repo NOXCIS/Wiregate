@@ -5,8 +5,7 @@
 // match the Go binary byte-for-byte so the caller in Docker HEALTHCHECK and
 // the Python dashboard can swap binaries without noticing.
 
-mod flags;
-mod tor_proto;
+use wiregate_common::{flags, tor_proto};
 
 use std::io::{BufReader, Write};
 use std::process::{Command, ExitCode};

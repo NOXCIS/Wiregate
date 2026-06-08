@@ -1,6 +1,7 @@
 <script setup>
 import {computed, defineComponent, onBeforeUnmount, onMounted, reactive, ref, useTemplateRef, watch} from "vue";
 import {fetchGet} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import { Line, Bar } from 'vue-chartjs'
 import {
 	Chart,
@@ -117,7 +118,7 @@ const handleWebSocketTrafficUpdate = (data, message) => {
 }
 
 const fetchRealtimeTraffic = async () => {
-	await fetchGet("/api/getConfigurationRealtimeTraffic", {
+	await fetchGet(API.getConfigurationRealtimeTraffic, {
 		configurationName: props.configurationInfo.Name
 	}, (res) => {
 		// Check if response is valid and has data
@@ -144,9 +145,6 @@ const subscribeWebSocket = () => {
 // Start polling fallback
 const startPollingFallback = () => {
 	if (fetchRealtimeTrafficInterval.value) return // Already polling
-	
-	console.log('Traffic Charts: Using polling fallback')
-	useWebSocket.value = false
 	
 	if (props.configurationInfo.Status) {
 		const refreshInterval = dashboardStore.Configuration.Server.dashboard_refresh_interval

@@ -23,6 +23,20 @@ from ..Config import (
 )
 from .RateLimitMetrics import rate_limit_metrics
 
+# Centralised validation helpers (formerly inline in SecurityManager)
+from ..validation import (  # noqa: F401 — re-used by instance methods below
+    PATH_TRAVERSAL_PATTERNS,
+    DANGEROUS_EXTENSIONS,
+    validate_path,
+    validate_filename,
+    validate_ip_address,
+    validate_port,
+    validate_password_policy,
+    validate_redirect_url,
+    sanitize_input,
+    sanitize_for_header,
+)
+
 class SecurityManager:
     """Centralized security management for Wiregate"""
     
@@ -76,39 +90,15 @@ class SecurityManager:
         # Initialize metrics
         rate_limit_metrics.redis_client = self.redis_client
         
-        # Initialize database manager for brute force protection
-        # Note: Actual table creation is deferred to async init_db_async()
+        # Initialize database manager for brute force protection (lazy — lifespan / first use)
         self.db_manager = None
         self._db_initialized = False
         
-        # Try to get the db_manager synchronously for backwards compatibility
-        try:
-            import asyncio
-            from wiregate.modules.DataBase import get_redis_manager
-            # Check if we're in an event loop
-            try:
-                loop = asyncio.get_running_loop()
-                # We're in an async context, can't use asyncio.run()
-                # The db_manager will be initialized later via init_db_async()
-                logger.debug("In async context, deferring db_manager initialization")
-            except RuntimeError:
-                # No running event loop, safe to use asyncio.run()
-                self.db_manager = asyncio.run(get_redis_manager())
-                logger.debug("Initialized db_manager synchronously")
-        except Exception as e:
-            logger.debug(f"Deferred db_manager initialization: {e}")
-            self.db_manager = None
-        
-        # Security patterns
-        self.path_traversal_patterns = [
-            r'\.\./', r'\.\.\\', r'\.\.%2f', r'\.\.%5c',
-            r'%2e%2e%2f', r'%2e%2e%5c', r'\.\.%252f', r'\.\.%255c'
-        ]
-        
-        self.dangerous_extensions = [
-            '.exe', '.bat', '.cmd', '.com', '.pif', '.scr', '.vbs', '.js',
-            '.jar', '.php', '.asp', '.aspx', '.jsp', '.py', '.pl', '.sh'
-        ]
+        # Security patterns — aliased from the central validation module so that
+        # existing code referencing ``security_manager.path_traversal_patterns``
+        # or ``security_manager.dangerous_extensions`` continues to work.
+        self.path_traversal_patterns = PATH_TRAVERSAL_PATTERNS
+        self.dangerous_extensions = DANGEROUS_EXTENSIONS
     
     async def init_db_async(self) -> None:
         """Initialize database manager asynchronously for brute force protection.
@@ -123,15 +113,21 @@ class SecurityManager:
             from wiregate.modules.DataBase import get_redis_manager
             self.db_manager = await get_redis_manager()
             
-            # Create brute force table if it doesn't exist
+            # Create brute force table if it doesn't exist.
+            #
+            # This MUST match the canonical schema owned by the Alembic baseline
+            # (Src/wiregate/migrations/versions/0001_baseline_fixed_tables.py) and
+            # the read/write helpers in the DB managers, which key on `identifier`
+            # (PRIMARY KEY) and the columns attempts/locked_until/last_attempt/
+            # updated_at. A previous divergent schema here (id AUTOINCREMENT,
+            # first_attempt, identifier without a PK) raced with those creators
+            # via CREATE TABLE IF NOT EXISTS and could win, leaving the table
+            # without a usable primary key for the upsert paths.
             brute_force_schema = {
-                'id': 'INTEGER PRIMARY KEY AUTOINCREMENT',
-                'identifier': 'VARCHAR(255) NOT NULL',
-                'attempts': 'INTEGER NOT NULL DEFAULT 0',
-                'first_attempt': 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP',
-                'last_attempt': 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP',
-                'locked_until': 'TIMESTAMP NULL',
-                'created_at': 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP',
+                'identifier': 'VARCHAR PRIMARY KEY',
+                'attempts': 'INTEGER DEFAULT 0',
+                'locked_until': 'TIMESTAMP',
+                'last_attempt': 'TIMESTAMP',
                 'updated_at': 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP'
             }
             await self.db_manager.create_table('brute_force_attempts', brute_force_schema)
@@ -458,99 +454,40 @@ class SecurityManager:
             logger.error(f"Failed to clear brute force attempts: {e}")
     
     def validate_path(self, file_path: str, base_path: str = None) -> Tuple[bool, str]:
-        """Validate file path to prevent path traversal attacks"""
-        if not file_path:
-            return False, "Empty file path"
-        
-        # Normalize path
-        normalized_path = os.path.normpath(file_path)
-        
-        # Check for path traversal patterns
-        for pattern in self.path_traversal_patterns:
-            if re.search(pattern, file_path, re.IGNORECASE):
-                return False, f"Path traversal detected: {pattern}"
-        
-        # If base_path is provided, ensure the file is within it
-        if base_path:
-            base_path = os.path.normpath(base_path)
-            try:
-                # Resolve relative paths
-                full_path = os.path.abspath(os.path.join(base_path, normalized_path))
-                if not full_path.startswith(os.path.abspath(base_path)):
-                    return False, "Path outside allowed directory"
-            except (OSError, ValueError):
-                return False, "Invalid path"
-        
-        return True, normalized_path
-    
+        """Validate file path to prevent path traversal attacks.
+
+        Delegates to the standalone ``validate_path`` in ``..validation``.
+        """
+        return validate_path(file_path, base_path)
+
     def validate_filename(self, filename: str) -> Tuple[bool, str]:
-        """Validate filename for security"""
-        if not filename:
-            return False, "Empty filename"
-        
-        # Check for dangerous characters
-        dangerous_chars = ['<', '>', ':', '"', '|', '?', '*', '\x00']
-        for char in dangerous_chars:
-            if char in filename:
-                return False, f"Dangerous character in filename: {char}"
-        
-        # Check for dangerous extensions
-        filename_lower = filename.lower()
-        for ext in self.dangerous_extensions:
-            if filename_lower.endswith(ext):
-                return False, f"Dangerous file extension: {ext}"
-        
-        # Check length
-        if len(filename) > 255:
-            return False, "Filename too long"
-        
-        return True, filename
-    
+        """Validate filename for security.
+
+        Delegates to the standalone ``validate_filename`` in ``..validation``.
+        """
+        return validate_filename(filename)
+
     def sanitize_input(self, input_str: str, max_length: int = 1000) -> str:
-        """Sanitize user input - removes dangerous characters including CRLF sequences"""
-        if not input_str:
-            return ""
-        
-        # Limit length
-        if len(input_str) > max_length:
-            input_str = input_str[:max_length]
-        
-        # CRLF injection prevention - remove CRLF sequences first
-        input_str = input_str.replace('\r\n', '').replace('\r', '').replace('\n', '')
-        
-        # Remove null bytes and control characters (except tab which may be needed for some inputs)
-        input_str = ''.join(char for char in input_str if ord(char) >= 32 or char == '\t')
-        
-        return input_str.strip()
-    
+        """Sanitize user input — delegates to ``..validation.sanitize_input``."""
+        return sanitize_input(input_str, max_length)
+
     def sanitize_for_header(self, value: str) -> str:
-        """Sanitize value for use in HTTP headers to prevent CRLF injection"""
-        if not value:
-            return ""
-        
-        # Remove CRLF sequences and other dangerous characters for headers
-        sanitized = value.replace('\r\n', '').replace('\r', '').replace('\n', '')
-        # Remove any remaining control characters
-        sanitized = ''.join(char for char in sanitized if ord(char) >= 32)
-        
-        return sanitized.strip()
-    
+        """Sanitize value for HTTP headers — delegates to ``..validation.sanitize_for_header``."""
+        return sanitize_for_header(value)
+
     def validate_ip_address(self, ip: str) -> bool:
-        """Validate IP address format"""
-        import ipaddress
-        try:
-            ipaddress.ip_address(ip)
-            return True
-        except ValueError:
-            return False
-    
+        """Validate IP address format.
+
+        Delegates to the standalone ``validate_ip_address`` in ``..validation``.
+        """
+        return validate_ip_address(ip)
+
     def validate_port(self, port: str) -> bool:
-        """Validate port number"""
-        try:
-            port_num = int(port)
-            return 1 <= port_num <= 65535
-        except (ValueError, TypeError):
-            return False
+        """Validate port number.
+
+        Delegates to the standalone ``validate_port`` in ``..validation``.
+        """
+        return validate_port(port)
     
     def generate_secure_token(self, length: int = 32) -> str:
         """Generate a cryptographically secure token"""
@@ -570,68 +507,18 @@ class SecurityManager:
             return False
     
     def validate_password_policy(self, password: str) -> Tuple[bool, str]:
-        """Validate password against security policy"""
-        if not password:
-            return False, "Password cannot be empty"
-        
-        # Minimum length requirement
-        if len(password) < 8:
-            return False, "Password must be at least 8 characters long"
-        
-        # Check for common weak passwords
-        common_passwords = [
-            'password', 'password123', 'admin', 'admin123', '12345678',
-            'qwerty', 'letmein', 'welcome', 'monkey', '1234567890',
-            'password1', '123456', 'admin1234', 'root', 'toor'
-        ]
-        if password.lower() in common_passwords:
-            return False, "Password is too common. Please choose a stronger password"
-        
-        # Check for complexity (at least one letter and one number)
-        has_letter = any(c.isalpha() for c in password)
-        has_number = any(c.isdigit() for c in password)
-        
-        if not (has_letter and has_number):
-            return False, "Password must contain at least one letter and one number"
-        
-        return True, ""
-    
+        """Validate password against security policy.
+
+        Delegates to the standalone ``validate_password_policy`` in ``..validation``.
+        """
+        return validate_password_policy(password)
+
     def validate_redirect_url(self, redirect_url: str, allowed_domains: list = None) -> Tuple[bool, str]:
-        """Validate redirect URL to prevent open redirect attacks"""
-        if not redirect_url:
-            return False, "Redirect URL cannot be empty"
-        
-        try:
-            from urllib.parse import urlparse
-            parsed = urlparse(redirect_url)
-            
-            # Relative URLs are safe
-            if not parsed.netloc:
-                # Check for path traversal attempts
-                if '../' in redirect_url or '..\\' in redirect_url:
-                    return False, "Invalid redirect URL: path traversal detected"
-                return True, ""
-            
-            # Absolute URLs need domain validation
-            if allowed_domains:
-                domain = parsed.netloc.lower()
-                # Remove port if present
-                if ':' in domain:
-                    domain = domain.split(':')[0]
-                
-                # Check if domain is in allowed list
-                if not any(domain == allowed.lower() or domain.endswith('.' + allowed.lower()) 
-                          for allowed in allowed_domains):
-                    return False, f"Redirect URL domain not allowed: {domain}"
-            
-            # Prevent javascript: and data: schemes
-            if parsed.scheme in ['javascript', 'data', 'vbscript']:
-                return False, f"Invalid redirect URL scheme: {parsed.scheme}"
-            
-            return True, ""
-        except Exception as e:
-            logger.error(f"Error validating redirect URL: {e}")
-            return False, "Invalid redirect URL format"
+        """Validate redirect URL to prevent open redirect attacks.
+
+        Delegates to the standalone ``validate_redirect_url`` in ``..validation``.
+        """
+        return validate_redirect_url(redirect_url, allowed_domains)
 
 # Global security manager instance
 security_manager = SecurityManager()

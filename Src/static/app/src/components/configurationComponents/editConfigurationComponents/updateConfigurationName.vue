@@ -3,6 +3,7 @@ import {onMounted, reactive, ref, watch} from "vue";
 import {WireguardConfigurationsStore} from "@/stores/WireguardConfigurationsStore.js";
 import LocaleText from "@/components/text/localeText.vue";
 import {fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import {useRouter} from "vue-router";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 const props = defineProps({
@@ -27,7 +28,7 @@ const rename = async () => {
 	if (newConfigurationName.data){
 		loading.value = true
 		clearInterval(dashboardConfigurationStore.Peers.RefreshInterval)
-		await fetchPost("/api/renameConfiguration", {
+		await fetchPost(API.renameConfiguration, {
 			Name: props.configurationName,
 			NewConfigurationName: newConfigurationName.data
 		}, async (res) => {

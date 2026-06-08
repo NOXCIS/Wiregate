@@ -2,6 +2,7 @@
 FastAPI Application for Wiregate
 Main FastAPI app with lifespan events for background threads
 """
+import asyncio
 import logging
 import secrets
 from contextlib import asynccontextmanager
@@ -10,7 +11,73 @@ from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 import os
 
+from .Settings import settings
+
 logger = logging.getLogger(__name__)
+
+
+def _resolve_alembic_paths():
+    """Locate the Alembic migration scripts and (optional) alembic.ini.
+
+    Resolution must work in two very different layouts:
+
+    * Development / plain Python: scripts live next to this package at
+      ``<pkg>/migrations`` and ``alembic.ini`` sits in the source root.
+    * Production: the app is a Nuitka/PyInstaller onefile binary running with
+      CWD ``/WireGate``. Migration scripts are loaded by Alembic from the
+      filesystem (not imported), so they are shipped as plain files into
+      ``/WireGate/migrations`` with ``/WireGate/alembic.ini`` alongside.
+
+    Environment overrides (``WIREGATE_MIGRATIONS_DIR`` / ``WIREGATE_ALEMBIC_INI``)
+    take precedence. Returns ``(script_location, ini_path_or_None)``;
+    ``script_location`` is ``None`` if no migrations directory is found.
+    """
+    pkg_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # .../wiregate
+    src_dir = os.path.dirname(pkg_dir)
+    cwd = os.getcwd()
+
+    migrations_override = settings.wiregate_migrations_dir or None
+    script_candidates = [
+        migrations_override,
+        os.path.join(cwd, "migrations"),            # production image: /WireGate/migrations
+        os.path.join(pkg_dir, "migrations"),        # dev: Src/wiregate/migrations
+        os.path.join(cwd, "wiregate", "migrations"),
+    ]
+    script_location = next(
+        (p for p in script_candidates if p and os.path.isdir(p)), None
+    )
+
+    alembic_override = settings.wiregate_alembic_ini or None
+    ini_candidates = [
+        alembic_override,
+        os.path.join(cwd, "alembic.ini"),           # production image: /WireGate/alembic.ini
+        os.path.join(src_dir, "alembic.ini"),       # dev: Src/alembic.ini
+    ]
+    ini_path = next((p for p in ini_candidates if p and os.path.isfile(p)), None)
+
+    return script_location, ini_path
+
+
+def _run_alembic_upgrade_head() -> None:
+    """Apply Alembic migrations (fixed/global table schema) up to head.
+
+    Alembic is synchronous, so this is invoked from the async lifespan via a
+    thread executor. The target database (SQLite vs PostgreSQL) is selected
+    inside migrations/env.py from wiregate.modules.Config.
+    """
+    from alembic import command
+    from alembic.config import Config
+
+    script_location, ini_path = _resolve_alembic_paths()
+    if not script_location:
+        raise RuntimeError(
+            "Alembic migrations directory not found (looked for WIREGATE_MIGRATIONS_DIR, "
+            "<cwd>/migrations, <package>/migrations)"
+        )
+
+    cfg = Config(ini_path) if ini_path else Config()
+    cfg.set_main_option("script_location", script_location)
+    command.upgrade(cfg, "head")
 
 # Import only what we need for background threads (no Flask app needed)
 # Lazy import for PyInstaller compatibility - import when needed
@@ -63,7 +130,7 @@ async def lifespan(app: FastAPI):
     logger.info("FastAPI application starting up...")
     
     try:
-        # Run startup validation
+        # Alembic runs from wiregate.py before uvicorn binds (see wiregate.py).
         from .StartupValidation import validate_startup_config
         validation_valid, validation_report = await validate_startup_config()
         

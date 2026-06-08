@@ -11,7 +11,7 @@ use std::io::{BufRead, BufReader};
 use std::net::TcpStream;
 use std::time::Duration;
 
-use crate::tor_proto::{cookie_authenticate, dial, write_cmd};
+use wiregate_common::tor_proto::{cookie_authenticate, dial, write_cmd};
 
 pub const CONTROL_PORT_MAIN: u16 = 9051;
 pub const CONTROL_PORT_DNS: u16 = 9054;

@@ -32,20 +32,7 @@ class PeerShareLinks:
     def __init__(self):
         self.Links: list[PeerShareLink] = []
         self._initialized = False
-        # Defer async initialization - will be called on first use or during startup
-        # This avoids issues with asyncio.run() when an event loop is already running
-        try:
-            import asyncio
-            # Check if event loop is already running
-            try:
-                loop = asyncio.get_running_loop()
-                # Event loop already running, defer initialization
-                logger.debug("Event loop already running, deferring PeerShareLinks initialization")
-            except RuntimeError:
-                # No event loop, safe to use asyncio.run()
-                asyncio.run(self._init_async())
-        except Exception as e:
-            logger.warning(f"Failed to initialize PeerShareLinks: {e}")
+        # Initialized lazily via ensure_initialized() from FastAPI lifespan
 
     async def ensure_initialized(self):
         """Ensure the share links are initialized (call from async context)"""

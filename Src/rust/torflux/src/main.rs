@@ -11,12 +11,11 @@
 
 mod bridges;
 mod control;
-mod flags;
 mod go_log;
-mod tor_proto;
 
 use std::process::{Command, ExitCode, Stdio};
 
+use wiregate_common::flags;
 use crate::control::{send_halt, send_hup, send_newnym, CONTROL_PORT_DNS, CONTROL_PORT_MAIN};
 use crate::go_log::log_message;
 

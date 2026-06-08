@@ -5,8 +5,15 @@
 //
 // File mode is 0o640 (matches Src/traffic_weir/logger/logger.go). Writes are
 // mutex-serialised so interleaved Printf-from-threads do not shear a line.
+//
+// The timestamp formatting is delegated to `wiregate_common::go_log::format_line`
+// so both torflux and traffic-weir parsers share one golden-testable source of
+// truth. This file keeps the crate-specific plumbing (global Logger singleton,
+// file path from `crate::config`, and the `logf!` macro) that cannot live in
+// a generic library crate.
 
-use chrono::Local;
+use wiregate_common::go_log::format_line;
+
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -34,8 +41,7 @@ pub fn init() -> io::Result<()> {
 }
 
 pub fn log_line(msg: &str) {
-    let ts = Local::now().format("%Y/%m/%d %H:%M:%S%.6f");
-    let line = format!("{ts} {msg}\n");
+    let line = format_line(msg);
 
     let _ = io::stdout().write_all(line.as_bytes());
 

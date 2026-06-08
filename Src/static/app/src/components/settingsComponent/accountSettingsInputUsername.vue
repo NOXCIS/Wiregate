@@ -2,6 +2,7 @@
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import {v4} from "uuid";
 import {fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import LocaleText from "@/components/text/localeText.vue";
 
 export default {
@@ -35,7 +36,7 @@ export default {
 			
 			if (this.changed){
 				this.updating = true
-				await fetchPost("/api/updateDashboardConfigurationItem", {
+				await fetchPost(API.updateDashboardConfigurationItem, {
 					section: "Account",
 					key: this.targetData,
 					value: this.value

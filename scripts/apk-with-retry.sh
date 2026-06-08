@@ -1,4 +1,5 @@
 #!/bin/sh
+set -euo pipefail
 # Retry apk on transient DNS during image builds (e.g. "DNS: transient error").
 i=1
 until apk "$@"; do

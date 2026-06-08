@@ -252,7 +252,11 @@ impl ConnHandle {
     }
 
     fn touch(&self) {
-        *self.last_activity.lock().unwrap() = Instant::now();
+        // Recover from a poisoned lock instead of panicking: the guarded value
+        // is a plain Instant whose critical sections cannot panic, and this is
+        // a long-running tunnel built with panic="abort" where one poisoned
+        // mutex must not abort the whole process.
+        *self.last_activity.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
     }
 }
 
@@ -264,7 +268,7 @@ async fn cleanup_task(conns: Arc<Mutex<HashMap<SocketAddr, ConnHandle>>>) {
         let now = Instant::now();
         let mut map = conns.lock().await;
         map.retain(|src, handle| {
-            let last = *handle.last_activity.lock().unwrap();
+            let last = *handle.last_activity.lock().unwrap_or_else(|p| p.into_inner());
             let idle = now.saturating_duration_since(last);
             let alive = idle < threshold && !handle.sender.is_closed();
             if !alive {
@@ -393,7 +397,7 @@ where
             let mut body = vec![0u8; hdr.length as usize];
             tokio::io::AsyncReadExt::read_exact(&mut reader, &mut body).await?;
             trace!(source = %source_for_reader, len = body.len(), "tcp->udp(reply)");
-            *activity_r.lock().unwrap() = Instant::now();
+            *activity_r.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
             if let Err(e) = udp_for_reader.send_to(&body, source_for_reader).await {
                 warn!(source = %source_for_reader, "udp send_to: {e}");
             }
@@ -460,7 +464,7 @@ where
             if hdr.is_control() {
                 continue;
             }
-            *activity_r.lock().unwrap() = Instant::now();
+            *activity_r.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
             if let Err(e) = udp_for_reader.send_to(payload, source_for_reader).await {
                 warn!(source = %source_for_reader, "udp send_to: {e}");
             }

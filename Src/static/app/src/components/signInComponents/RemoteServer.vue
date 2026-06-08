@@ -1,6 +1,7 @@
 <script>
 import dayjs from "dayjs";
 import {GetLocale} from "@/utilities/locale.js";
+import {fetchExternal} from "@/utilities/fetch.js";
 
 export default {
 	name: "RemoteServer",
@@ -25,44 +26,33 @@ export default {
 				this.startTime = undefined;
 				this.endTime = undefined;
 				this.startTime = dayjs()
-				await fetch(`${this.server.host}/api/handshake`, {
-					headers: {
-						"content-type": "application/json",
-						"wg-dashboard-apikey": this.server.apiKey
-					},
-					method: "GET",
-					signal: AbortSignal.timeout(5000)
-				}).then(res => {
-					if (res.status === 200){
-						return res.json()
-					}
-					throw new Error(res.statusText)
-				}).then(() => {
+				const result = await fetchExternal(`${this.server.host}/api/handshake`, {
+					method: 'GET',
+					headers: { "wg-dashboard-apikey": this.server.apiKey },
+					timeout: 5000
+				});
+				if (result.status) {
 					this.endTime = dayjs()
 					this.active = true;
-				}).catch((res) => {
+				} else {
 					this.active = false;
-					this.errorMsg = res;
-				});
+					this.errorMsg = result.message;
+				}
 					
 				this.refreshing = false;
 			}
 		},
 		async connect(){
-			await fetch(`${this.server.host}/api/authenticate`, {
-				headers: {
-					"content-type": "application/json",
-					"wg-dashboard-apikey": this.server.apiKey
-				},
-				body: JSON.stringify({
-					host: window.location.hostname
-				}),
-				method: "POST",
-				signal: AbortSignal.timeout(5000),
-			}).then(res => res.json()).then(res => {
+			const result = await fetchExternal(`${this.server.host}/api/authenticate`, {
+				method: 'POST',
+				headers: { "wg-dashboard-apikey": this.server.apiKey },
+				body: { host: window.location.hostname },
+				timeout: 5000
+			});
+			if (result.status) {
 				this.$emit("setActiveServer")
 				this.$router.push('/')
-			})
+			}
 		}
 	},
 	mounted() {

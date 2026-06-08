@@ -1,4 +1,5 @@
 import {fetchGet} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 
 export class WireguardConfigurations{
 	Configurations = undefined;
@@ -11,7 +12,7 @@ export class WireguardConfigurations{
 	
 
 	async getConfigurations(){
-		await fetchGet("/api/getConfigurations", {}, (res) => {
+		await fetchGet(API.getConfigurations, {}, (res) => {
 			if (res.status)  this.Configurations = res.data
 		});
 	}

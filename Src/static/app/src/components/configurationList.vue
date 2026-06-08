@@ -1,6 +1,7 @@
 <script>
 import {WireguardConfigurationsStore} from "@/stores/WireguardConfigurationsStore.js";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
+import {ConfigurationListStore} from "@/stores/ConfigurationListStore.js";
 import ConfigurationCard from "@/components/configurationListComponents/configurationCard.vue";
 import LocaleText from "@/components/text/localeText.vue";
 import SystemStatus from "@/components/systemStatusComponents/systemStatusWidget.vue";
@@ -12,20 +13,16 @@ export default {
 	components: {SystemStatus, LocaleText, ConfigurationCard},
 	setup(){
 		const wireguardConfigurationsStore = WireguardConfigurationsStore();
-		return {wireguardConfigurationsStore}
+		const configurationListStore = ConfigurationListStore();
+		return {wireguardConfigurationsStore, configurationListStore}
 	},
 	data(){
 		return {
 			configurationLoaded: false,
-			showProtocolBadges: true,
 			sort: {
 				Name: GetLocale("Name"),
 				Status: GetLocale("Status"),
 				'DataUsage.Total': GetLocale("Total Usage")
-			},
-			currentSort: {
-				key: "Name",
-				order: "asc"
 			},
 			searchKey: "",
 			protocolFilter: null,
@@ -34,17 +31,9 @@ export default {
 		}
 	},
 	async mounted() {
-		if (!window.localStorage.getItem('ConfigurationListSort')){
-			window.localStorage.setItem('ConfigurationListSort', JSON.stringify(this.currentSort))
-		}else{
-			this.currentSort = JSON.parse(window.localStorage.getItem('ConfigurationListSort'))
-		}
-		
-		// Load protocol badge visibility preference
-		if (window.localStorage.getItem('ConfigurationListShowProtocolBadges') !== null){
-			this.showProtocolBadges = JSON.parse(window.localStorage.getItem('ConfigurationListShowProtocolBadges'))
-		}
-		
+		// Sort and protocol-badge preferences are loaded from localStorage by
+		// ConfigurationListStore on initialisation.
+
 		// Initial fetch via HTTP
 		await this.wireguardConfigurationsStore.getConfigurations();
 		this.configurationLoaded = true;
@@ -93,6 +82,12 @@ export default {
 		this.stopPolling();
 	},
 	computed: {
+		currentSort(){
+			return this.configurationListStore.currentSort
+		},
+		showProtocolBadges(){
+			return this.configurationListStore.showProtocolBadges
+		},
 		configurations(){
 			let filteredConfigurations = [...this.wireguardConfigurationsStore.Configurations]
 				.filter(x => x.Name.includes(this.searchKey) || x.PublicKey.includes(this.searchKey) || !this.searchKey);
@@ -122,13 +117,7 @@ export default {
 			return dotNotation.split('.').reduce((o, key) => o && o[key], object)
 		},
 		updateSort(key){
-			if (this.currentSort.key === key){
-				if (this.currentSort.order === 'asc') this.currentSort.order = 'desc'
-				else this.currentSort.order = 'asc'
-			}else{
-				this.currentSort.key = key
-			}
-			window.localStorage.setItem('ConfigurationListSort', JSON.stringify(this.currentSort))
+			this.configurationListStore.updateSort(key)
 		},
 		completeLoadingBar() {
 			// Small delay to ensure smooth transition
@@ -149,8 +138,7 @@ export default {
 			}, 2000); // Wait 2 seconds after configurations are loaded
 		},
 		toggleProtocolBadges() {
-			this.showProtocolBadges = !this.showProtocolBadges;
-			window.localStorage.setItem('ConfigurationListShowProtocolBadges', JSON.stringify(this.showProtocolBadges));
+			this.configurationListStore.toggleProtocolBadges();
 		},
 		filterByProtocol(protocol) {
 			if (this.protocolFilter === protocol) {
@@ -191,8 +179,6 @@ export default {
 			const dashboardStore = DashboardConfigurationStore();
 			if (this.wireguardConfigurationsStore.ConfigurationListInterval) return; // Already polling
 			
-			console.log('Configuration List: Using polling fallback');
-			this.useWebSocket = false;
 			this.wireguardConfigurationsStore.ConfigurationListInterval = setInterval(() => {
 				this.wireguardConfigurationsStore.getConfigurations();
 			}, 10000);

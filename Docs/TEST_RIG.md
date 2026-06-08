@@ -1,0 +1,505 @@
+# WireGate Mesh Test Rig — Documentation
+
+Comprehensive Docker-based integration test harness for WireGate multi-server
+mesh deployments.  Spins up N WireGate servers on a shared backbone, each
+hosting M WireGuard configurations with P client peers, then runs end-to-end
+API + WireGuard tunnel connectivity tests across the mesh.
+
+---
+
+## Table of Contents
+
+- [Architecture](#architecture)
+- [Topology](#topology)
+- [Quick Start](#quick-start)
+- [Test Scripts Reference](#test-scripts-reference)
+- [Environment Variables](#environment-variables)
+- [Test Phases](#test-phases)
+- [Platform Support](#platform-support)
+- [Reports](#reports)
+- [Troubleshooting](#troubleshooting)
+- [Custom Scenarios](#custom-scenarios)
+
+---
+
+## Architecture
+
+### Components
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│                      Test Orchestrator                       │
+│                 scripts/mesh_test_rig.sh                     │
+├──────────────────────────────────────────────────────────────┤
+│  ┌─────────────┐  ┌─────────────┐  ┌──────────────────────┐ │
+│  │ docker run   │  │ docker exec │  │ curl → WireGate API  │ │
+│  │ (servers)    │  │ (wg-quick)  │  │ (CRUD + mesh ops)   │ │
+│  └──────┬──────┘  └──────┬──────┘  └──────────┬───────────┘ │
+├─────────┼────────────────┼────────────────────┼─────────────┤
+│         ▼                ▼                    ▼             │
+│  ┌───────────────────────────────────────────────────────┐  │
+│  │              Docker Engine (daemon)                    │  │
+│  │  ┌─────────┐  ┌─────────┐  ┌─────────┐  ┌─────────┐  │  │
+│  │  │Server A │  │Server B │  │Server C │  │  Redis  │  │  │
+│  │  │(Python) │  │(Python) │  │(Python) │  │ (alpine)│  │  │
+│  │  └────┬────┘  └────┬────┘  └────┬────┘  └────┬────┘  │  │
+│  │       │            │            │            │        │  │
+│  │  ─────┼────────────┼────────────┼────────────┼─────   │  │
+│  │       │   mesh-backbone network (10.200.0.0/16)  │     │  │
+│  │  ─────┼────────────┼────────────┼─────────────────    │  │
+│  │       │            │            │                     │  │
+│  │  ┌────┴────┐  ┌────┴────┐  ┌────┴────┐               │  │
+│  │  │Clients │  │Clients │  │Clients │               │  │
+│  │  │(Alpine)│  │(Alpine)│  │(Alpine)│               │  │
+│  │  └────────┘  └────────┘  └────────┘               │  │
+│  │  site-a-net   site-b-net   site-c-net               │  │
+│  └───────────────────────────────────────────────────────┘  │
+└──────────────────────────────────────────────────────────────┘
+```
+
+### Key Design Decisions
+
+1. **Dynamic container orchestration.**  Server and client containers are
+   created/destroyed by the test script using raw `docker run` commands rather
+   than `docker compose`.  This allows arbitrary scaling (1–5 servers, any
+   number of configs/peers) without needing to generate compose files on the
+   fly.
+
+2. **Shared Redis.**  All WireGate servers connect to a single Redis instance
+   on the mesh backbone.  This provides session sharing and distributed
+   coordination — a realistic production pattern.
+
+3. **Per-server site networks.**  Each server has its own isolated Docker
+   bridge network for client containers.  This simulates real multi-site
+   deployments where client LANs are separate.
+
+4. **WireGuard userspace fallback.**  On macOS / Apple Silicon, the WireGuard
+   kernel module is not available.  The test clients use `wireguard-tools`
+   (userspace `wg(8)`) which supports handshake negotiation even without
+   kernel support.  ICMP ping across Docker bridges is unreliable on macOS
+   Docker Desktop; tests that require raw IP connectivity are skipped
+   gracefully.
+
+---
+
+## Topology
+
+### Networks
+
+| Network            | Subnet            | Purpose                        |
+|--------------------|-------------------|--------------------------------|
+| `wg-mesh-backbone` | `10.200.0.0/16`   | Inter-server mesh + Redis      |
+| `wg-site-a`        | auto (bridge)     | Clients for Server A           |
+| `wg-site-b`        | auto (bridge)     | Clients for Server B           |
+| `wg-site-c`        | auto (bridge)     | Clients for Server C           |
+| `wg-site-d`        | auto (bridge)     | Clients for Server D (if ≥4)   |
+| `wg-site-e`        | auto (bridge)     | Clients for Server E (if =5)   |
+
+### Default 3-Server Deployment
+
+```
+  mesh-backbone (10.200.0.0/16)
+ ┌───────────────────────────────────────────────────────┐
+ │                                                       │
+ │  Server A (10.200.0.x)   Server B (10.200.0.y)        │
+ │  ┌─────────────────┐     ┌─────────────────┐          │
+ │  │ cfg-a-1         │     │ cfg-b-1         │          │
+ │  │ 10.99.1.1/24    │     │ 10.99.3.1/24    │          │
+ │  │  :51821         │     │  :51831         │          │
+ │  │                 │     │                 │          │
+ │  │ cfg-a-2         │     │ cfg-b-2         │          │
+ │  │ 10.99.2.1/24    │     │ 10.99.4.1/24    │          │
+ │  │  :51822         │     │  :51832         │          │
+ │  │                 │     │                 │          │
+ │  │ mesh-hub-a      │◄───►│ mesh-hub-b      │          │
+ │  │ 10.200.1.1/24   │     │ 10.200.2.1/24   │          │
+ │  │  :51825         │     │  :51835         │          │
+ │  └────────┬────────┘     └────────┬────────┘          │
+ │           │                       │                   │
+ │  ┌────────┴────────┐     ┌────────┴────────┐          │
+ │  │ Server C        │     │    Redis        │          │
+ │  │ cfg-c-1, cfg-c-2│     │ (10.200.0.x)    │          │
+ │  │ mesh-hub-c      │     │                 │          │
+ │  └────────┬────────┘     └─────────────────┘          │
+ └───────────┼───────────────────────────────────────────┘
+             │
+   ┌─────────┴──────────┐
+   │   wg-site-c        │
+   │  client-c-cfg1-p1  │
+   │  client-c-cfg1-p2  │
+   │  client-c-cfg2-p1  │
+   │  client-c-cfg2-p2  │
+   └────────────────────┘
+```
+
+### WireGuard IP Assignment
+
+Per server (index `i` where a=0, b=1, c=2, ...):
+
+| Config       | Subnet                    | Server Addr        | Peer IPs                   |
+|-------------|---------------------------|--------------------|----------------------------|
+| cfg-{l}-1   | 10.99.`{i*2+1}`.0/24     | 10.99.`{i*2+1}`.1  | 10.99.`{i*2+1}`.101–1xx   |
+| cfg-{l}-2   | 10.99.`{i*2+2}`.0/24     | 10.99.`{i*2+2}`.1  | 10.99.`{i*2+2}`.101–1xx   |
+| ...         | ...                       | ...                | ...                        |
+| mesh-hub-{l}| 10.200.`{i+1}`.0/24      | 10.200.`{i+1}`.1   | — (server-to-server only)  |
+
+---
+
+## Quick Start
+
+### Prerequisites
+
+- **Docker** with BuildKit enabled
+- **jq** (`brew install jq` on macOS, `apt install jq` on Linux)
+- **wireguard-tools** (optional; keygen falls back to Python)
+
+### Build the Images
+
+```bash
+# From the repo root:
+
+# Build the WireGate test server image (one-time)
+docker build -t wiregate-test-deps:latest .
+
+# The test-client image is built automatically on first run
+# (use NO_BUILD=1 to skip if already built)
+```
+
+### Run the Default Test
+
+```bash
+# Default: 3 servers, 2 configs each, 2 peers per config
+bash scripts/mesh_test_rig.sh
+```
+
+### Scale It Up
+
+```bash
+# 5 servers, 4 configs each, 6 peers each, run 3 stress cycles
+SERVERS=5 CONFIGS_PER_SERVER=4 PEERS_PER_CONFIG=6 REPEAT=3 \
+  bash scripts/mesh_test_rig.sh
+```
+
+### API-Only Mode
+
+```bash
+# Skip WireGuard tunnel setup (only API endpoint tests)
+API_ONLY=1 bash scripts/mesh_test_rig.sh
+```
+
+### Debug Mode
+
+```bash
+# Leave all containers running after the test
+KEEP_CONTAINERS=1 bash scripts/mesh_test_rig.sh
+
+# Then inspect:
+docker exec -it wg-server-a bash
+docker logs wg-server-a
+docker exec -it client-a-cfg1-p1 wg show wg0
+```
+
+---
+
+## Test Scripts Reference
+
+### `scripts/mesh_test_rig.sh` — The Main Test Rig
+
+The primary multi-server mesh test orchestrator.  Handles:
+
+- Dynamic server scaling (1–5 servers)
+- Multi-config per server (1–10+ configs)
+- Multi-peer per config (1–10+ peers)
+- Repeat stress cycles
+- Full API endpoint coverage
+- Markdown + JSON reports
+
+```bash
+# Environment control
+SERVERS=3 CONFIGS_PER_SERVER=2 PEERS_PER_CONFIG=2 REPEAT=1 \
+  bash scripts/mesh_test_rig.sh
+```
+
+### `scripts/multi_client_test.sh` — Single-Server Multi-Client
+
+Tests one WireGate server with multiple role-based WireGuard configs
+(Admins, Members, Guests).  Good for quick smoke tests.
+
+```bash
+bash scripts/multi_client_test.sh              # full suite
+bash scripts/multi_client_test.sh --api-only   # API only
+bash scripts/multi_client_test.sh --keep       # keep containers
+```
+
+### `scripts/mesh_server_test.sh` — Original 3-Server Mesh
+
+The predecessor to `mesh_test_rig.sh`.  Fixed topology with 3 servers,
+2 configs each.  Kept for backward compatibility.
+
+```bash
+bash scripts/mesh_server_test.sh
+CLIENTS_PER_SERVER=3 bash scripts/mesh_server_test.sh
+```
+
+### `docker-compose.test.yml` — Shared Infrastructure
+
+Defines the shared networks and Redis service.  Can be used standalone
+to bootstrap the environment:
+
+```bash
+# Start shared services
+docker compose -f docker-compose.test.yml up -d redis
+
+# Run the test rig (it auto-creates server/client containers)
+bash scripts/mesh_test_rig.sh
+
+# Tear down
+docker compose -f docker-compose.test.yml down
+```
+
+---
+
+## Environment Variables
+
+### Test Rig Configuration
+
+| Variable             | Default                      | Description                                |
+|----------------------|------------------------------|--------------------------------------------|
+| `SERVERS`            | `3`                          | Number of WireGate servers (1–5)           |
+| `CONFIGS_PER_SERVER` | `2`                          | WireGuard configs per server               |
+| `PEERS_PER_CONFIG`   | `2`                          | Client peers per config                    |
+| `REPEAT`             | `1`                          | Stress cycle repetitions (create/delete)   |
+| `API_ONLY`           | `0`                          | Skip WireGuard tunnel setup (=1)           |
+| `NO_BUILD`           | `0`                          | Skip client image build (=1)               |
+| `KEEP_CONTAINERS`    | `0`                          | Keep containers after run (=1)             |
+| `TEST_SERVER_IMAGE`  | `wiregate-test-deps:latest`  | WireGate server Docker image               |
+| `TEST_USERNAME`      | `admin`                      | Dashboard username                         |
+| `TEST_PASSWORD`      | `admin`                      | Dashboard password                         |
+
+### Port Allocation (computed from server index)
+
+| Server   | Dashboard | WG Base | Mesh Hub |
+|----------|-----------|---------|----------|
+| Server A | 18070     | 51820   | 51825    |
+| Server B | 18071     | 51830   | 51835    |
+| Server C | 18072     | 51840   | 51845    |
+| Server D | 18073     | 51850   | 51855    |
+| Server E | 18074     | 51860   | 51865    |
+
+---
+
+## Test Phases
+
+The `mesh_test_rig.sh` executes in 17 sequential phases:
+
+| Phase | Name                           | Description                                        |
+|-------|--------------------------------|----------------------------------------------------|
+| 1     | Build images                   | Builds `wiregate-test-client` Docker image         |
+| 2     | Create networks                | Mesh backbone + per-server site networks           |
+| 3     | Start Redis                    | Shared Redis on mesh backbone                      |
+| 4     | Start WireGate servers         | N server containers with NET_ADMIN cap             |
+| 5     | Wait for healthy               | Poll `/api/health` until all servers ready         |
+| 6     | Authenticate                   | Login on each server via `/api/authenticate`       |
+| 7     | Resolve mesh IPs               | Get Docker-assigned IPs on mesh backbone           |
+| 8     | Create WireGuard configs       | M configs per server + mesh-hub per server          |
+| 9     | Mesh cross-connect             | Add peer entries to mesh-hub on each server        |
+| 10    | Start client containers        | N × M × P Alpine containers with WireGuard          |
+| 11    | Register client peers          | API peer registration on each config               |
+| 12    | Configure WireGuard tunnels    | wg-quick up on each client, verify handshake       |
+| 13    | Connectivity tests             | wg show, ICMP ping (best-effort), cross-site       |
+| 14    | API endpoint coverage          | 15+ endpoints per server (health, configs, mesh…)  |
+| 15    | Stress / repeat cycles         | REPEAT cycles of create N configs → verify → delete |
+| 16    | Cleanup test configs           | Delete all configs from all servers                |
+| 17    | Tear down + report             | wg-quick down, generate JSON + Markdown reports    |
+
+### Phase 15: Stress / Repeat Cycles
+
+When `REPEAT > 1`, the stress phase runs R cycles.  Each cycle:
+
+1. Creates `CONFIGS_PER_SERVER` temporary WireGuard configs on Server A
+2. Registers `PEERS_PER_CONFIG` peer entries per config
+3. Verifies all configs via API
+4. Deletes all temporary configs
+
+This validates the config/peer CRUD pipeline at scale without needing actual
+WireGuard tunnel setup for each cycle.
+
+---
+
+## Platform Support
+
+### Linux (Recommended)
+
+| Feature                           | Status |
+|-----------------------------------|--------|
+| WireGuard kernel module           | ✓      |
+| WireGuard handshakes              | ✓      |
+| ICMP ping (intra-site)            | ✓      |
+| ICMP ping (cross-site via mesh)   | ✓      |
+| Internet routing through tunnel   | ✓      |
+| Full API test coverage            | ✓      |
+
+### macOS / Apple Silicon (M-series)
+
+| Feature                           | Status | Notes                                       |
+|-----------------------------------|--------|---------------------------------------------|
+| WireGuard kernel module           | ✗      | Not available in Docker Desktop             |
+| WireGuard handshakes              | ✓      | Userspace `wg(8)` via wireguard-tools       |
+| ICMP ping (intra-site)            | ~      | Docker bridge may not forward ICMP          |
+| ICMP ping (cross-site via mesh)   | ~      | Skipped gracefully                           |
+| Internet routing through tunnel   | ~      | May need host NAT / ip_forward              |
+| Full API test coverage            | ✓      |                                              |
+
+Tests that cannot run on macOS are marked `SKIP` with a descriptive reason
+rather than `FAIL`, so the test suite still passes.
+
+---
+
+## Reports
+
+### Terminal Output
+
+Colour-coded output during the run:
+
+- `✓` Green — test passed
+- `✗` Red — test failed
+- `⊘` Yellow — test skipped (with reason)
+
+### JSON Report
+
+Written to `test-results/mesh-rig-{timestamp}.json`:
+
+```json
+{
+  "timestamp": "2026-06-08T12:00:00Z",
+  "suite": "mesh-rig",
+  "total_tests": 156,
+  "passed": 142,
+  "failed": 0,
+  "skipped": 14,
+  "duration_seconds": 180,
+  "tests": [...]
+}
+```
+
+### Markdown Report
+
+Written to `test-results/mesh-rig-{timestamp}.md`.  Includes:
+
+- Run metadata (platform, duration, configuration)
+- Summary table
+- Topology diagram (text)
+- Per-test results table
+- Platform-specific notes
+- Environment info (Docker, WireGuard, jq versions)
+
+---
+
+## Troubleshooting
+
+### WireGuard handshake fails
+
+```bash
+# Check server-side WireGuard state
+docker exec wg-server-a wg show
+
+# Check client-side
+docker exec client-a-cfg1-p1 wg show wg0
+
+# Verify server mesh IP is reachable
+docker exec client-a-cfg1-p1 ping -c 3 <server-mesh-ip>
+```
+
+### Server doesn't become healthy
+
+```bash
+# Check logs
+docker logs wg-server-a
+
+# Common issues:
+# - Redis not reachable (check network connectivity)
+# - Python path issues (verify PYTHONPATH and volume mounts)
+# - Port already in use (customize SVR_DASH_PORT)
+```
+
+### ICMP ping fails on macOS
+
+This is expected. Docker Desktop for Mac uses a VM with limited kernel
+bridge support.  WireGuard handshakes (verified via `wg show`) confirm
+the tunnel is working.  Run the full suite on a Linux host for ICMP tests.
+
+### Rate limiting during API tests
+
+The test script includes CSRF token handling and cookie persistence.
+If you see rate-limit errors, increase the delay between phases:
+
+```bash
+# The script already handles rate-limit retries.
+# If problems persist, reduce concurrency:
+CONFIGS_PER_SERVER=1 PEERS_PER_CONFIG=1 bash scripts/mesh_test_rig.sh
+```
+
+---
+
+## Custom Scenarios
+
+### 5-Server Full Mesh with Heavy Load
+
+```bash
+SERVERS=5 CONFIGS_PER_SERVER=4 PEERS_PER_CONFIG=6 REPEAT=5 \
+  bash scripts/mesh_test_rig.sh
+```
+
+Creates 5 servers, each with 4 configs / 6 peers = 24 clients per server,
+120 total clients across the mesh, then runs 5 create/delete stress cycles.
+
+### Minimal Smoke Test
+
+```bash
+SERVERS=2 CONFIGS_PER_SERVER=1 PEERS_PER_CONFIG=1 REPEAT=1 \
+  bash scripts/mesh_test_rig.sh
+```
+
+2 servers, 1 config each, 1 peer each — fastest possible mesh validation.
+
+### API Validation Only (CI)
+
+```bash
+API_ONLY=1 NO_BUILD=1 SERVERS=3 CONFIGS_PER_SERVER=3 PEERS_PER_CONFIG=2 \
+  bash scripts/mesh_test_rig.sh
+```
+
+Skips WireGuard tunnel setup.  Ideal for CI where kernel modules may be
+unavailable or tunnel setup time is a concern.
+
+### Using docker-compose.test.yml Standalone
+
+```bash
+# Start shared infrastructure
+docker compose -f docker-compose.test.yml up -d redis
+
+# Verify
+docker ps
+
+# Tear down
+docker compose -f docker-compose.test.yml down -v
+```
+
+---
+
+## File Reference
+
+| File                                 | Purpose                                      |
+|--------------------------------------|----------------------------------------------|
+| `scripts/mesh_test_rig.sh`           | Main mesh test orchestrator                  |
+| `scripts/multi_client_test.sh`       | Single-server multi-client test              |
+| `scripts/mesh_server_test.sh`        | Original 3-server mesh test (legacy)         |
+| `scripts/test_helpers.sh`            | Shared API helpers (auth, requests, reports) |
+| `docker-compose.test.yml`            | Shared test infrastructure (networks, Redis) |
+| `Dockerfile.test-client`             | Alpine client image with wireguard-tools     |
+| `test-results/`                      | Output directory for JSON + MD reports       |
+| `docs/TEST_RIG.md`                   | This documentation                           |
+
+---
+
+*WireGate Mesh Test Rig — Designed for repeatable, real-world WireGuard mesh testing.*

@@ -2,7 +2,8 @@
 import LocaleText from "@/components/text/localeText.vue";
 import {onMounted, reactive, ref, useTemplateRef, watch} from "vue";
 import {WireguardConfigurationsStore} from "@/stores/WireguardConfigurationsStore.js";
-import {fetchPost, fetchGet, getUrl} from "@/utilities/fetch.js";
+import {fetchPost, fetchGet} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import UpdateConfigurationName
 	from "@/components/configurationComponents/editConfigurationComponents/updateConfigurationName.vue";
@@ -21,7 +22,7 @@ const scriptContents = reactive({
 
 const loadScriptContents = (type) => {
 
-    fetchPost(`/api/getConfigTables${type}`, {
+    fetchPost(API.getConfigTables(type), {
         configurationName: props.configurationInfo.Name
     }, (res) => {
         if (res.status) {
@@ -33,7 +34,7 @@ const loadScriptContents = (type) => {
     })
 }
 const updateScript = (type, content) => {
-    fetchPost(`/api/updateConfigTables${type}`, {
+    fetchPost(API.updateConfigTables(type), {
         configurationName: props.configurationInfo.Name,
         content: content
     }, (res) => {
@@ -67,7 +68,7 @@ const enableEditMode = (path, content) => {
 }
 
 const saveScript = (type, path, content) => {
-    fetchPost(`/api/updateConfigTables${type}`, {
+    fetchPost(API.updateConfigTables(type), {
         configurationName: props.configurationInfo.Name,
         content: content
     }, (res) => {
@@ -109,7 +110,7 @@ const closeCodeEditor = () => {
 const saveCodeEditorContent = () => {
     if (!codeEditor.scriptType) return
     codeEditor.saving = true
-    fetchPost(`/api/updateConfigTables${codeEditor.scriptType}`, {
+    fetchPost(API.updateConfigTables(codeEditor.scriptType), {
         configurationName: props.configurationInfo.Name,
         content: codeEditor.content
     }, (res) => {
@@ -261,46 +262,15 @@ const generateSingleCPS = async (key) => {
 	const protocol = protocolMap[key];
 	let libraryPattern = null;
 	if (protocol) {
-		// Use fetch directly for async/await
 		try {
-			const url = getUrl(`/api/cps-patterns/${protocol}`);
-			const res = await fetch(url, {
-				method: 'GET',
-				headers: {
-					'Content-Type': 'application/json',
-				},
-				credentials: 'include'
-			});
-			if (res.ok) {
-				const jsonData = await res.json();
-				console.debug(`[${protocol}] API response:`, {
-					status: jsonData?.status,
-					hasData: !!jsonData?.data,
-					dataKeys: jsonData?.data ? Object.keys(jsonData.data) : [],
-					hasPattern: !!jsonData?.data?.cps_pattern,
-					patternLength: jsonData?.data?.cps_pattern?.length || 0,
-					message: jsonData?.message
-				});
-				
-				if (jsonData.status && jsonData.data && jsonData.data.cps_pattern) {
-					libraryPattern = jsonData.data.cps_pattern;
-					console.debug(`✓ Retrieved ${protocol} pattern from library (ID: ${jsonData.data.pattern_id || 'unknown'}, ${libraryPattern.length} chars)`);
-				} else {
-					console.debug(`✗ Library returned no pattern for ${protocol}:`, {
-						status: jsonData?.status,
-						hasData: !!jsonData?.data,
-						hasPattern: !!jsonData?.data?.cps_pattern,
-						message: jsonData?.message
-					});
-				}
+			const data = await fetchGet(API.cpsPatterns(protocol));
+			
+			if (data && data.status && data.data && data.data.cps_pattern) {
+				libraryPattern = data.data.cps_pattern;
 			} else {
-				const errorText = await res.text().catch(() => '');
-				console.debug(`✗ Library fetch failed for ${protocol}: ${res.status}`, errorText);
 			}
 		} catch (e) {
-			// Fallback to generation if library fetch fails
-			console.debug(`Pattern library not available for ${protocol}, using generation:`, e);
-		}
+	}
 	}
 	
 	// Helper to randomize pattern (applies to both library and synthetic patterns)
@@ -373,7 +343,7 @@ const resetForm = () => {
 const emit = defineEmits(["changed", "close", "backupRestore", "deleteConfiguration", "editRaw"])
 const saveForm = ()  => {
 	saving.value = true
-	fetchPost("/api/updateConfiguration", data, (res) => {
+	fetchPost(API.updateConfiguration, data, (res) => {
 		saving.value = false
 		if (res.status){
 			store.newMessage("Server", "Configuration saved", "success")

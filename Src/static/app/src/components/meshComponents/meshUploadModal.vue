@@ -1,6 +1,7 @@
 <script setup>
 import { ref } from 'vue';
-import { fetchPost, getUrl } from '@/utilities/fetch.js';
+import { fetchUpload } from '@/utilities/fetch.js';
+import { API } from '@/utilities/apiRoutes.js';
 import { DashboardConfigurationStore } from '@/stores/DashboardConfigurationStore.js';
 import LocaleText from '@/components/text/localeText.vue';
 
@@ -125,18 +126,12 @@ const uploadConfig = async () => {
     formData.append('file', selectedFile.value);
     
     const endpoint = props.meshId 
-      ? `/api/mesh/${props.meshId}/upload`
-      : '/api/mesh/upload';
+      ? API.meshUploadFor(props.meshId)
+      : API.meshUpload;
     
-    const response = await fetch(getUrl(endpoint), {
-      method: 'POST',
-      body: formData,
-      credentials: 'include'
-    });
+    const result = await fetchUpload(endpoint, formData);
     
-    const result = await response.json();
-    
-    if (result.status) {
+    if (result && result.status) {
       dashboardStore.newMessage('WireGate', result.message || 'Config uploaded successfully', 'success');
       emit('upload-complete', result.data);
     } else {

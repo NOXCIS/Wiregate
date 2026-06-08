@@ -1,6 +1,7 @@
 <script>
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import {fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import LocaleText from "@/components/text/localeText.vue";
 export default {
 	name: "setup",
@@ -33,7 +34,7 @@ export default {
 	methods: {
 		submit(){
 			this.loading = true
-			fetchPost("/api/Welcome_Finish", this.setup, (res) => {
+			fetchPost(API.welcomeFinish, this.setup, (res) => {
 				if (res.status){
 					this.done = true;
 					this.$router.push('/2FASetup')

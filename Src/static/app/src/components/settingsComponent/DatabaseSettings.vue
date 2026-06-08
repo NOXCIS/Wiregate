@@ -49,6 +49,7 @@
 							v-model="databaseConfig.redis.password"
 							@change="updateDatabaseConfig"
 							autocomplete="off"
+							placeholder="Leave blank to keep saved password"
 						>
 					</div>
 					<div class="col-md-6">
@@ -141,6 +142,7 @@
 							v-model="databaseConfig.postgres.password"
 							@change="updateDatabaseConfig"
 							autocomplete="off"
+							placeholder="Leave blank to keep saved password"
 						>
 					</div>
 					<div class="col-md-6">
@@ -346,6 +348,8 @@
 <script>
 import LocaleText from "@/components/text/localeText.vue";
 import { ref, onMounted, onUnmounted } from 'vue';
+import { fetchGet, fetchPost } from "@/utilities/fetch.js";
+import { API } from "@/utilities/apiRoutes.js";
 
 export default {
 	name: "DatabaseSettings",
@@ -358,11 +362,15 @@ export default {
 		const clearing = ref(false);
 		const showClearCacheConfirmation = ref(false);
 		
+		// Passwords are intentionally left blank: real credentials are never
+		// embedded in the client bundle or pulled into the form. A blank field
+		// means "keep the password already configured on the server" (the
+		// backend treats blank / '***' as the keep-current sentinel).
 		const databaseConfig = ref({
 			redis: {
 				host: 'redis',
 				port: 6379,
-				password: 'wiregate_redis_password',
+				password: '',
 				db: 0
 			},
 			postgres: {
@@ -370,7 +378,7 @@ export default {
 				port: 5432,
 				db: 'wiregate',
 				user: 'wiregate_user',
-				password: 'wiregate_postgres_password',
+				password: '',
 				ssl_mode: 'disable'
 			},
 			cache: {
@@ -382,14 +390,10 @@ export default {
 		const databaseStats = ref(null);
 
 		const loadDatabaseConfig = async () => {
-			console.log('Loading database configuration...');
 			try {
-				const response = await fetch('/api/database/config');
-				console.log('Config response status:', response.status);
-				
-				if (response.ok) {
-					const config = await response.json();
-					console.log('Config response data:', config);
+				const config = await fetchGet(API.databaseConfig);
+
+				if (config) {
 					
 					if (config.status) {
 						// Preserve default passwords if API returns empty or masked passwords
@@ -410,17 +414,15 @@ export default {
 								...apiData.redis,
 								port: processNumericValue(apiData.redis?.port, databaseConfig.value.redis.port),
 								db: processNumericValue(apiData.redis?.db, databaseConfig.value.redis.db),
-								password: apiData.redis?.password && apiData.redis.password !== '***' && apiData.redis.password.length > 3 
-									? apiData.redis.password 
-									: databaseConfig.value.redis.password
+								// Never surface server-side passwords in the form;
+								// blank means "keep the configured password".
+								password: ''
 							},
 							postgres: {
 								...databaseConfig.value.postgres,
 								...apiData.postgres,
 								port: processNumericValue(apiData.postgres?.port, databaseConfig.value.postgres.port),
-								password: apiData.postgres?.password && apiData.postgres.password !== '***' && apiData.postgres.password.length > 3 
-									? apiData.postgres.password 
-									: databaseConfig.value.postgres.password
+								password: ''
 							},
 							cache: {
 								...databaseConfig.value.cache,
@@ -428,10 +430,9 @@ export default {
 								ttl: processNumericValue(apiData.cache?.ttl, databaseConfig.value.cache.ttl)
 							}
 						};
-						console.log('Updated database config:', databaseConfig.value);
 					}
 				} else {
-					console.error('Failed to load config - HTTP error:', response.status, response.statusText);
+					console.error('Failed to load config - no response data');
 				}
 			} catch (error) {
 				console.error('Failed to load database config:', error);
@@ -440,21 +441,7 @@ export default {
 
 		const updateDatabaseConfig = async () => {
 			try {
-				const response = await fetch('/api/database/config', {
-					method: 'POST',
-					headers: {
-						'Content-Type': 'application/json'
-					},
-					body: JSON.stringify(databaseConfig.value)
-				});
-				
-				if (response.ok) {
-					const result = await response.json();
-					if (result.status) {
-						// Show success message
-						console.log('Database configuration updated successfully');
-					}
-				}
+				const result = await fetchPost(API.databaseConfig, databaseConfig.value);
 			} catch (error) {
 				console.error('Failed to update database config:', error);
 			}
@@ -462,21 +449,16 @@ export default {
 
 		const refreshStats = async () => {
 			loading.value = true;
-			console.log('Refreshing database statistics...');
 			try {
-				const response = await fetch('/api/database/stats');
-				console.log('Stats response status:', response.status);
-				
-				if (response.ok) {
-					const stats = await response.json();
-					console.log('Stats response data:', stats);
+				const stats = await fetchGet(API.databaseStats);
+
+				if (stats) {
 					
 					if (stats.status) {
 						databaseStats.value = stats.data;
-						console.log('Updated database stats:', databaseStats.value);
 					}
 				} else {
-					console.error('Failed to load stats - HTTP error:', response.status, response.statusText);
+					console.error('Failed to load stats - no response data');
 				}
 			} catch (error) {
 				console.error('Failed to load database stats:', error);
@@ -487,58 +469,25 @@ export default {
 
 		const testConnections = async () => {
 			testing.value = true;
-			console.log('Testing database connections with config:', databaseConfig.value);
-			
-			// Create a copy of the config and ensure passwords are set correctly
-			const configToSend = {
-				...databaseConfig.value,
-				redis: {
-					...databaseConfig.value.redis,
-					password: databaseConfig.value.redis.password || 'wiregate_redis_password'
-				},
-				postgres: {
-					...databaseConfig.value.postgres,
-					password: databaseConfig.value.postgres.password || 'wiregate_postgres_password'
-				}
-			};
-			
-			console.log('Config being sent:', JSON.stringify(configToSend, null, 2));
-			console.log('Redis password length:', configToSend.redis.password.length);
-			console.log('Postgres password length:', configToSend.postgres.password.length);
-			
+
+			// Send the form as-is. A blank password tells the backend to use the
+			// password it already has configured (env / DashboardConfig), so the
+			// real credentials never need to live in the browser.
+			const configToSend = { ...databaseConfig.value };
+
 			try {
-				const response = await fetch('/api/database/test', {
-					method: 'POST',
-					headers: {
-						'Content-Type': 'application/json'
-					},
-					body: JSON.stringify(configToSend)
-				});
-				
-				console.log('Database test response status:', response.status);
-				console.log('Database test response ok:', response.ok);
-				
-				if (response.ok) {
-					const result = await response.json();
-					console.log('Database test result:', result);
-					
-					if (result.status) {
-						console.log('Database connections successful:', result.data);
-						// Use message system instead of alert
-						const { DashboardConfigurationStore } = await import('@/stores/DashboardConfigurationStore.js');
-						const store = DashboardConfigurationStore();
-						store.newMessage('Database', 'Database connections tested successfully!', 'success');
-					} else {
-						console.error('Database test failed:', result.message);
-						const { DashboardConfigurationStore } = await import('@/stores/DashboardConfigurationStore.js');
-						const store = DashboardConfigurationStore();
-						store.newMessage('Database', `Connection test failed: ${result.message}`, 'danger');
-					}
-				} else {
-					console.error('Database test HTTP error:', response.status, response.statusText);
+				const result = await fetchPost(API.databaseTest, configToSend);
+
+				if (result && result.status) {
+					// Use message system instead of alert
 					const { DashboardConfigurationStore } = await import('@/stores/DashboardConfigurationStore.js');
 					const store = DashboardConfigurationStore();
-					store.newMessage('Database', `HTTP Error ${response.status}: ${response.statusText}`, 'danger');
+					store.newMessage('Database', 'Database connections tested successfully!', 'success');
+				} else if (result) {
+					console.error('Database test failed:', result.message);
+					const { DashboardConfigurationStore } = await import('@/stores/DashboardConfigurationStore.js');
+					const store = DashboardConfigurationStore();
+					store.newMessage('Database', `Connection test failed: ${result.message}`, 'danger');
 				}
 			} catch (error) {
 				console.error('Failed to test database connections:', error);
@@ -552,7 +501,6 @@ export default {
 
 
 		const clearCache = async () => {
-			console.log('Clearing database cache...');
 			
 			showClearCacheConfirmation.value = true;
 		};
@@ -561,20 +509,9 @@ export default {
 			showClearCacheConfirmation.value = false;
 			clearing.value = true;
 		try {
-			const response = await fetch('/api/database/clear-cache', {
-				method: 'POST',
-				headers: {
-					'Content-Type': 'application/json'
-				},
-				body: JSON.stringify({})
-			});
-				
-				console.log('Clear cache response status:', response.status);
-				
-				if (response.ok) {
-					const result = await response.json();
-					console.log('Clear cache result:', result);
-					
+			const result = await fetchPost(API.databaseClearCache, {});
+
+				if (result) {
 					const { DashboardConfigurationStore } = await import('@/stores/DashboardConfigurationStore.js');
 					const store = DashboardConfigurationStore();
 					
@@ -583,11 +520,6 @@ export default {
 					} else {
 						store.newMessage('Database', `Failed to clear cache: ${result.message}`, 'danger');
 					}
-				} else {
-					console.error('Clear cache HTTP error:', response.status, response.statusText);
-					const { DashboardConfigurationStore } = await import('@/stores/DashboardConfigurationStore.js');
-					const store = DashboardConfigurationStore();
-					store.newMessage('Database', `Clear cache HTTP Error ${response.status}: ${response.statusText}`, 'danger');
 				}
 			} catch (error) {
 				console.error('Failed to clear cache:', error);

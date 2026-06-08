@@ -1,5 +1,6 @@
 <script>
 import {fetchGet} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import {WireguardConfigurationsStore} from "@/stores/WireguardConfigurationsStore.js";
 import OSMap from "@/components/map/osmap.vue";
 import LocaleText from "@/components/text/localeText.vue";
@@ -23,7 +24,7 @@ export default {
 			if (this.ipAddress){
 				this.tracing = true;
 				this.tracerouteResult = undefined
-				fetchGet("/api/traceroute/execute", {
+				fetchGet(API.tracerouteExecute, {
 					ipAddress: this.ipAddress,
 				}, (res) => {
 					if (res.status){

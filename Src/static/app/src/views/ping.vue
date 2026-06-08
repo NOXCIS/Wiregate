@@ -1,5 +1,6 @@
 <script>
 import {fetchGet} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import LocaleText from "@/components/text/localeText.vue";
 import OSMap from "@/components/map/osmap.vue";
@@ -24,11 +25,10 @@ export default {
 		return {store}
 	},
 	mounted() {
-		fetchGet("/api/ping/getAllPeersIpAddress", {}, (res)=> {
+		fetchGet(API.pingGetAllPeersIpAddress, {}, (res)=> {
 			if (res.status){
 				this.loading = true;
 				this.cips = res.data;
-				console.log(this.cips)
 			}
 		});
 	},
@@ -37,7 +37,7 @@ export default {
 			if (this.selectedIp){
 				this.pinging = true;
 				this.pingResult = undefined
-				fetchGet("/api/ping/execute", {
+				fetchGet(API.pingExecute, {
 					ipAddress: this.selectedIp,
 					count: this.count
 				}, (res) => {

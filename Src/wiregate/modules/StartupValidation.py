@@ -5,7 +5,6 @@ Validates critical configuration at application startup
 import os
 import logging
 from typing import Dict, List, Any, Tuple
-from pathlib import Path
 
 from .Config import (
     DASHBOARD_TYPE, DASHBOARD_MODE,

@@ -1,6 +1,7 @@
 <script>
 import LocaleText from "@/components/text/localeText.vue";
 import {fetchGet, fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 
 export default {
@@ -16,13 +17,13 @@ export default {
 		}
 	},
 	mounted() {
-		fetchGet("/api/locale/available", {}, (res) => {
+		fetchGet(API.localeAvailable, {}, (res) => {
 			this.languages = res.data;
 		})
 	},
 	methods: {
 		changeLanguage(lang_id){
-			fetchPost("/api/locale/update", {
+			fetchPost(API.localeUpdate, {
 				lang_id: lang_id
 			}, (res) => {
 				if (res.status){

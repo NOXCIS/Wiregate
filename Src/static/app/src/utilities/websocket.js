@@ -95,7 +95,6 @@ class SecureWebSocketManager {
    */
   connect() {
     if (this.isConnecting || (this.ws && this.ws.readyState === WebSocket.OPEN)) {
-      console.debug('WebSocket already connected or connecting')
       return
     }
 
@@ -104,10 +103,7 @@ class SecureWebSocketManager {
     this._notifyStateChange('connecting')
 
     const wsUrl = this._getWebSocketUrl()
-    console.log('WebSocket connecting to:', wsUrl)
     if (import.meta.env.MODE === 'development') {
-      console.log('Development mode: Connecting directly to backend server (bypassing Vite proxy)')
-      console.log('Backend server:', 'http://localhost:8090')
     }
 
     try {
@@ -133,7 +129,6 @@ class SecureWebSocketManager {
 
     this.ws.onopen = () => {
       clearTimeout(connectionTimeout)
-      console.log('WebSocket connected')
       this.isConnecting = false
       this.reconnectAttempts = 0
       this.reconnectDelay = 1000 // Reset delay
@@ -220,10 +215,8 @@ class SecureWebSocketManager {
             })
           }
         } else {
-          console.log('WebSocket disconnected:', closeInfo)
         }
       } else {
-        console.debug('WebSocket disconnected:', event.code, event.reason || 'Client disconnect')
       }
       this.isConnecting = false
       this.stopHeartbeat()
@@ -237,7 +230,6 @@ class SecureWebSocketManager {
       // Don't reconnect if closed due to auth failure
       if (event.code === 1008) {
         if (event.reason && event.reason.includes('Authentication')) {
-          console.log('WebSocket auth failed - session expired')
           const store = DashboardConfigurationStore()
           store.handleSessionExpiration()
           return
@@ -266,15 +258,12 @@ class SecureWebSocketManager {
         return
 
       case 'connected':
-        console.log('WebSocket authenticated:', message.data)
         return
 
       case 'subscribed':
-        console.log('Subscribed to channel:', message.channel)
         return
 
       case 'unsubscribed':
-        console.log('Unsubscribed from channel:', message.channel)
         return
 
       case 'error':
@@ -345,8 +334,6 @@ class SecureWebSocketManager {
         this.ws.send(JSON.stringify(data))
         return true
       } catch (error) {
-        // Handle errors during send (connection may have closed)
-        console.debug('Error sending WebSocket message:', error)
         return false
       }
     }
@@ -413,8 +400,6 @@ class SecureWebSocketManager {
           channel: channel
         })
       } catch (error) {
-        // Silently handle errors during unsubscribe (connection may be closing)
-        console.debug('Error unsubscribing from channel:', channel, error)
       }
     }
 
@@ -441,8 +426,6 @@ class SecureWebSocketManager {
     this.reconnectAttempts++
     const delay = this.reconnectDelay * this.reconnectAttempts
 
-    console.log(`WebSocket reconnecting in ${delay}ms (attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts})`)
-    
     setTimeout(() => {
       if (!this.isManualDisconnect && this.subscriptions.size > 0) {
         this.connect()
@@ -465,8 +448,6 @@ class SecureWebSocketManager {
         try {
           this.ws.close(1000, 'Client disconnect')
         } catch (error) {
-          // Silently handle errors during disconnect (connection may already be closed)
-          console.debug('Error closing WebSocket:', error)
         }
       }
       this.ws = null

@@ -3,11 +3,8 @@ Lightweight ML Auto-Adaptation for I1-I5 CPS Patterns
 Uses simple statistical learning to adapt CPS packet patterns and avoid DPI fingerprinting
 """
 import logging
-import json
-import time
 from typing import Dict, List, Optional, Tuple, Any
-from datetime import datetime, timedelta
-from collections import defaultdict
+from datetime import datetime
 import hashlib
 
 logger = logging.getLogger('wiregate')
@@ -335,9 +332,6 @@ class CPSPatternAdaptation:
         """
         try:
             from .CPSPatternLibrary import CPSPatternLibrary
-            
-            # Get best performing patterns
-            best_patterns = await self.metrics.get_best_patterns(limit=5)
             
             library = CPSPatternLibrary()
             

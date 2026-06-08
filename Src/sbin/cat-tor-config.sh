@@ -1,4 +1,5 @@
 #!/bin/sh
+set -euo pipefail
 # Read the live Tor config (/etc/tor/torrc or /etc/tor/dnstorrc) on behalf of
 # the unprivileged dashboard.
 #
@@ -25,7 +26,7 @@
 #   - If the file is missing (early boot, before Tor has started), exits 1
 #     with a diagnostic line on stderr; the caller is expected to fall back
 #     to the staged template.
-set -eu
+. /WireGate/sbin/lib/common.sh
 
 usage() {
     printf 'usage: %s main|dns\n' "$(basename "$0")" >&2
@@ -46,14 +47,14 @@ fi
 
 # Resolve the path and verify it is still under /etc/tor/ to close the
 # TOCTOU window between a symlink check and the read.
-RESOLVED=$(readlink -f "$FILE" 2>/dev/null) || {
-    printf '%s: cannot resolve %s\n' "$(basename "$0")" "$FILE" >&2
-    exit 1
-}
+RESOLVED=$(resolve_and_verify_prefix "$FILE" "/etc/tor") || exit 1
+# The generic prefix check above accepts any /etc/tor/*; further constrain
+# to the two allowed files for defence in depth.
 case "$RESOLVED" in
     /etc/tor/torrc|/etc/tor/dnstorrc) ;;
     *)
-        printf '%s: refusing to read %s (resolved to %s)\n' "$(basename "$0")" "$FILE" "$RESOLVED" >&2
+        printf '%s: refusing to read %s (resolved to %s, not in allow-list)\n' \
+            "$(basename "$0")" "$FILE" "$RESOLVED" >&2
         exit 1
         ;;
 esac

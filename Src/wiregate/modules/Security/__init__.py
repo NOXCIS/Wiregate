@@ -2,6 +2,9 @@
 Security module package for Wiregate
 Contains security-related modules for rate limiting, command execution, and security utilities
 """
+# This package re-exports its public API; the conditional ``__all__.extend`` below
+# is not recognised by linters, so silence unused-import warnings for the aggregator.
+# ruff: noqa: F401
 
 from .Security import (
     SecurityManager,

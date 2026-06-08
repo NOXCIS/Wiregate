@@ -163,7 +163,6 @@ class JobCreate(BaseModel):
     def validate_value(cls, v, info):
         """Validate value based on field type"""
         # info.data contains the other field values in Pydantic v2
-        field = info.data.get('Field') if hasattr(info, 'data') else None
         action = info.data.get('Action') if hasattr(info, 'data') else None
         
         # For rate_limit action, value should be JSON
@@ -300,6 +299,23 @@ class TorProcessControl(BaseModel):
         if v not in ['main', 'dns']:
             raise ValueError('ConfigType must be main or dns')
         return v
+
+
+class TorBridgeRefresh(BaseModel):
+    """Tor bridge refresh request.
+
+    Fields are optional with defaults (rather than raising validators) so the
+    handler can return the existing ``200 + {status: false}`` messages the
+    frontend expects instead of a 422 on malformed input.
+    """
+    plugin: Optional[str] = None
+    configType: str = 'main'
+
+
+class TorLogClear(BaseModel):
+    """Tor log clear request (see TorBridgeRefresh re: lenient validation)."""
+    configType: str = 'main'
+    file: str = ''
 
 
 class MeshCreateRequest(BaseModel):

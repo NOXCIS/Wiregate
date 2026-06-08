@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, onMounted, watch } from 'vue';
 import { fetchGet, fetchPost } from '@/utilities/fetch.js';
+import { API } from '@/utilities/apiRoutes.js';
 import { DashboardConfigurationStore } from '@/stores/DashboardConfigurationStore.js';
 import LocaleText from '@/components/text/localeText.vue';
 import MeshConfigSelector from '@/components/meshComponents/meshConfigSelector.vue';
@@ -43,8 +44,7 @@ const canApply = computed(() => {
 const loadConfigurations = async () => {
   isLoading.value = true;
   try {
-    await fetchGet('/api/mesh/configurations', {}, (res) => {
-      console.log('Mesh configurations response:', res);
+    await fetchGet(API.meshConfigurations, {}, (res) => {
       if (res.status) {
         availableConfigs.value = res.data;
       } else {
@@ -60,29 +60,16 @@ const loadConfigurations = async () => {
 };
 
 const createMesh = async () => {
-  console.log('createMesh called', {
-    canProceedStep1: canProceedStep1.value,
-    selectedConfigs: selectedConfigs.value,
-    meshName: meshName.value
-  });
-  
   if (!canProceedStep1.value) {
-    console.log('Cannot proceed - validation failed');
     return;
   }
   
   isCreatingMesh.value = true;
   try {
-    console.log('Creating mesh with:', {
-      configurations: selectedConfigs.value,
-      name: meshName.value
-    });
-    
-    await fetchPost('/api/mesh/create', {
+    await fetchPost(API.meshCreate, {
       configurations: selectedConfigs.value,
       name: meshName.value
     }, (res) => {
-      console.log('Create mesh response:', res);
       if (res.status) {
         currentMesh.value = res.data;
         meshConnections.value = [];
@@ -106,7 +93,7 @@ const updateConnections = async (connections) => {
   if (!currentMesh.value) return;
   
   try {
-    await fetchPost(`/api/mesh/${currentMesh.value.id}/connections/bulk`, {
+    await fetchPost(API.meshConnectionsBulk(currentMesh.value.id), {
       connections: connections.map(c => ({
         node_a_id: c.source,
         node_b_id: c.target
@@ -127,7 +114,7 @@ const loadPreview = async () => {
   
   isLoading.value = true;
   try {
-    await fetchGet(`/api/mesh/${currentMesh.value.id}/preview`, {}, (res) => {
+    await fetchGet(API.meshPreview(currentMesh.value.id), {}, (res) => {
       if (res.status) {
         meshPreview.value = res.data;
         currentStep.value = 3;
@@ -147,7 +134,7 @@ const applyMesh = async () => {
   
   isApplying.value = true;
   try {
-    await fetchPost(`/api/mesh/${currentMesh.value.id}/apply`, {
+    await fetchPost(API.meshApply(currentMesh.value.id), {
       create_new: applyMode.value === 'create'
     }, (res) => {
       if (res.status) {
@@ -175,11 +162,9 @@ const handleUploadComplete = async (node) => {
 };
 
 const handleNodeClick = (node) => {
-  console.log('Node clicked:', node);
 };
 
 const handleEdgeClick = (edge) => {
-  console.log('Edge clicked:', edge);
 };
 
 const goToStep = (step) => {

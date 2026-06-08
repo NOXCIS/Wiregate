@@ -8,14 +8,6 @@ DNS_SERVER=${WGD_IPTABLES_DNS}
 DNS_UDP_PORT=53
 PROXY="$(ip -4 addr show scope global | awk '/inet /{print $2}' | cut -d/ -f1 | head -n1)"
 PROXY_PORT=59040
+CHAIN_NAME="GUEST_RULES"
 
-
-# Flush the custom chain rules
-iptables -F GUEST_RULES
-iptables -t nat -F GUEST_RULES
-
-# Delete the custom chain
-iptables -X GUEST_RULES
-iptables -t nat -X GUEST_RULES
-
-
+source "$(dirname "$0")/../_tor_postdown_base.sh"

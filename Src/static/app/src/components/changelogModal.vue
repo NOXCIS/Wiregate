@@ -1,5 +1,6 @@
 <script>
-import {fetchGet} from "@/utilities/fetch.js";
+import {fetchGet, fetchExternal} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import LocaleText from "@/components/text/localeText.vue";
 import {GetLocale} from "@/utilities/locale.js";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
@@ -51,45 +52,29 @@ export default {
 		},
 		async loadCurrentVersionChangelog() {
 			const currentVersion = this.dashboardConfigurationStore.Configuration.Server.version;
-			console.log("=== LOADING CURRENT VERSION CHANGELOG ===");
-			console.log("Current version from store:", currentVersion);
-			console.log("Dashboard config store:", this.dashboardConfigurationStore.Configuration.Server);
 			
 			try {
-				console.log("Making API call to /api/getCurrentVersionChangelog with version:", currentVersion);
 				const response = await new Promise((resolve, reject) => {
-					fetchGet("/api/getCurrentVersionChangelog", {version: currentVersion}, (res) => {
-						console.log("API callback received response:", res);
+					fetchGet(API.getCurrentVersionChangelog, {version: currentVersion}, (res) => {
 						resolve(res);
 					}).catch(reject);
 				});
 				
-				console.log("Full API response:", response);
-				console.log("Response status:", response ? response.status : "undefined");
-				console.log("Response data:", response ? response.data : "undefined");
-				
 				if (response && response.status) {
 					this.currentVersionChangelog = response.data.changelog || [];
-					console.log("Successfully loaded changelog items:", this.currentVersionChangelog);
-					console.log("Number of changelog items:", this.currentVersionChangelog.length);
 				} else {
 					console.warn("API call failed - response status:", response ? response.status : "undefined");
 					console.warn("API response message:", response ? response.message : "undefined");
-					console.log("Trying fallback to 'latest' version...");
 					
-					// Try to get latest version changelog as fallback
 					try {
 						const latestResponse = await new Promise((resolve, reject) => {
-							fetchGet("/api/getCurrentVersionChangelog", {version: "latest"}, (res) => {
-								console.log("Latest version API callback received response:", res);
-								resolve(res);
+						fetchGet(API.getCurrentVersionChangelog, {version: "latest"}, (res) => {
+							resolve(res);
 							}).catch(reject);
 						});
 						
-						console.log("Latest version API response:", latestResponse);
 						if (latestResponse && latestResponse.status) {
 							this.currentVersionChangelog = latestResponse.data.changelog || [];
-							console.log("Fallback successful - loaded latest changelog items:", this.currentVersionChangelog);
 						} else {
 							console.error("Fallback also failed");
 							this.currentVersionChangelog = [];
@@ -104,15 +89,18 @@ export default {
 				this.currentVersionChangelog = [];
 			}
 			
-			console.log("Final currentVersionChangelog:", this.currentVersionChangelog);
-			console.log("=== END LOADING CURRENT VERSION CHANGELOG ===");
 		},
 		async loadAllVersionsChangelog() {
 			try {
-				// Fetch the changelog file directly from GitHub
-				const response = await fetch('https://raw.githubusercontent.com/NOXCIS/Wiregate/refs/heads/main/Docs/CHANGELOG.md');
-				const text = await response.text();
-				this.allVersionsChangelog = this.parseAllVersionsChangelog(text);
+				const result = await fetchExternal('https://raw.githubusercontent.com/NOXCIS/Wiregate/refs/heads/main/Docs/CHANGELOG.md', {
+					responseType: 'text'
+				});
+				if (result.status) {
+					this.allVersionsChangelog = this.parseAllVersionsChangelog(result.data);
+				} else {
+					console.error("Error loading all versions changelog:", result.message);
+					this.allVersionsChangelog = {};
+				}
 			} catch (error) {
 				console.error("Error loading all versions changelog:", error);
 				this.allVersionsChangelog = {};
@@ -144,7 +132,7 @@ export default {
 			
 			try {
 				const response = await new Promise((resolve, reject) => {
-					fetchGet("/api/getDashboardUpdate", {}, (res) => {
+					fetchGet(API.getDashboardUpdate, {}, (res) => {
 						resolve(res);
 					}).catch(reject);
 				});

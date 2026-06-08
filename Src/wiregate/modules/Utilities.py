@@ -79,7 +79,7 @@ def ValidateIPAddressesWithRange(ips: str) -> bool:
     for ip in s:
         try:
             ipaddress.ip_network(ip)
-        except ValueError as e:
+        except ValueError:
             return False
     return True
 
@@ -88,7 +88,7 @@ def ValidateIPAddresses(ips) -> bool:
     for ip in s:
         try:
             ipaddress.ip_address(ip)
-        except ValueError as e:
+        except ValueError:
             return False
     return True
 

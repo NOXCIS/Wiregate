@@ -31,6 +31,21 @@ class ThreadPoolManager:
             self.start_pool()
         return self.executor.submit(func, *args, **kwargs)
     
+    @property
+    def active_workers(self):
+        """Return the number of currently active worker threads.
+
+        Uses `_threads` (stable across CPython 3.10–3.13+) with a
+        hasattr guard so the endpoint never throws if the internal
+        attribute moves again in a future release.
+        """
+        if self.executor is None:
+            return 0
+        if hasattr(self.executor, '_threads'):
+            return len(self.executor._threads)
+        # Ultimate fallback — report max workers if we can't introspect
+        return self.max_workers
+
     def submit_batch(self, func: Callable, tasks: List[tuple]) -> List[Any]:
         """Submit multiple tasks and return results"""
         if self.executor is None:
@@ -93,7 +108,6 @@ def redis_bulk_operations(operations: List[tuple]) -> List[Any]:
     
     def execute_redis_op(operation):
         import asyncio
-        from ..DataBase import get_redis_manager
         op_type, key, value = operation
         redis_manager = asyncio.run(get_redis_manager())
         
@@ -156,9 +170,14 @@ def wg_command_operations(commands: List[tuple]) -> List[dict]:
     """Execute multiple WireGuard commands in parallel"""
     def execute_wg_command(command_data):
         command, args, timeout = command_data
-        
+
+        # `wg set/setconf/addconf/syncconf` need root for kernel netlink;
+        # `wg show/showconf/dump/genkey/pubkey/genpsk` do not.  We route
+        # everything through sudo because the sudoers entry pins `/usr/bin/wg`
+        # as a binary-level grant and the read-only subcommands are also
+        # safe to run with elevated privilege (no side effects).
         try:
-            cmd = ['/WireGate/restricted_shell.sh', 'wg'] + [command] + args
+            cmd = ['sudo', '-n', '/usr/bin/wg', command] + args
             result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
             
             return {

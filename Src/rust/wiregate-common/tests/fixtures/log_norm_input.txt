@@ -1,0 +1,4 @@
+[2025-05-17 08:01:02] Bridges fetched
+2025/05/17 08:01:02.123456 Starting rate limit
+2025-01-17 08:01:02 Plain log message
+ERROR: bad input

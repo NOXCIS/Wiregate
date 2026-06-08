@@ -1,7 +1,8 @@
 <script setup>
 import dayjs from "dayjs";
 import {computed, ref} from "vue";
-import {fetchPost} from "@/utilities/fetch.js";
+import {fetchPost, fetchDownload} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import {useRoute} from "vue-router";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import LocaleText from "@/components/text/localeText.vue";
@@ -17,7 +18,7 @@ const fileInput = ref(null);
 
 const deleteBackup = () => {
     loading.value = true;
-    fetchPost("/api/deleteConfigurationBackup", {
+    fetchPost(API.deleteConfigurationBackup, {
         configurationName: route.params.id,
         backupFileName: props.b.filename
     }, (res) => {
@@ -33,7 +34,7 @@ const deleteBackup = () => {
 
 const restoreBackup = () => {
     loading.value = true;
-    fetchPost("/api/restoreConfigurationBackup", {
+    fetchPost(API.restoreConfigurationBackup, {
         configurationName: route.params.id,
         backupFileName: props.b.filename
     }, (res) => {
@@ -50,12 +51,14 @@ const restoreBackup = () => {
 
 const downloadBackup = async () => {
   try {
-    const response = await fetch(
-      `/api/downloadConfigurationBackup?configurationName=${route.params.id}&backupFileName=${props.b.filename}`
-    );
+    const response = await fetchDownload(API.downloadConfigurationBackup, {
+      configurationName: route.params.id,
+      backupFileName: props.b.filename
+    });
 
-    if (!response.ok) {
-      throw new Error('Download failed');
+    if (!response) {
+      // Session expired / redirected; nothing more to do here.
+      return;
     }
 
     // Parse the response as a Blob for the zip file

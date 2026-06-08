@@ -2,6 +2,7 @@
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import {v4} from "uuid";
 import {fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import {WireguardConfigurationsStore} from "@/stores/WireguardConfigurationsStore.js";
 import LocaleText from "@/components/text/localeText.vue";
 
@@ -38,7 +39,7 @@ export default {
 		async useValidation(){
 			if(this.changed){
 				this.updating = true;
-				await fetchPost("/api/updateDashboardConfigurationItem", {
+				await fetchPost(API.updateDashboardConfigurationItem, {
 					section: "Server",
 					key: this.targetData,
 					value: this.value

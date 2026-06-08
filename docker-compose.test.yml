@@ -1,0 +1,68 @@
+# =============================================================================
+# WireGate Mesh Test Rig — Docker Compose Topology
+# =============================================================================
+#
+# Defines the shared infrastructure for multi-server mesh integration tests.
+# The test orchestrator (scripts/mesh_test_rig.sh) creates/destroys WireGate
+# server containers dynamically, but the shared services and networks are
+# defined here for consistency and ease of management.
+#
+# Quick start (full 3-server mesh with 2 clients each):
+#   docker compose -f docker-compose.test.yml up -d redis
+#   bash scripts/mesh_test_rig.sh
+#
+# Scale up (5 servers, 4 configs each, 6 peers per config, 3 repeat cycles):
+#   SERVERS=5 CONFIGS_PER_SERVER=4 PEERS_PER_CONFIG=6 REPEAT=3 \
+#     bash scripts/mesh_test_rig.sh
+#
+# API-only mode (no WireGuard tunnels):
+#   API_ONLY=1 bash scripts/mesh_test_rig.sh
+#
+# Keep containers for debugging:
+#   KEEP_CONTAINERS=1 bash scripts/mesh_test_rig.sh
+#
+# Platform notes:
+#   macOS (M-series): WireGuard handshakes verified via userspace wg(8);
+#                      ICMP cross-site ping fails due to Docker Desktop
+#                      kernel bridge limitations. Full connectivity tests
+#                      require a Linux host.
+#   Linux:            Full connectivity including ICMP, cross-site routing,
+#                      and internet reachability through WireGuard tunnels.
+# =============================================================================
+
+networks:
+  # ── Mesh backbone: connects all WireGate servers + Redis ─────────────────
+  wg-mesh-backbone:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.200.0.0/16
+
+  # ── Per-server site networks: isolated client networks ──────────────────
+  wg-site-a:
+    driver: bridge
+  wg-site-b:
+    driver: bridge
+  wg-site-c:
+    driver: bridge
+  wg-site-d:
+    driver: bridge
+  wg-site-e:
+    driver: bridge
+
+services:
+  # ── Redis (shared state / session store for all WireGate servers) ───────
+  redis:
+    image: redis:7-alpine
+    container_name: wg-test-redis
+    hostname: redis
+    restart: "no"
+    command: redis-server --save "" --appendonly no
+    networks:
+      wg-mesh-backbone:
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s

@@ -137,7 +137,6 @@ def _background_update_check():
                 if parsed_tags:
                     sorted_tags = sorted(parsed_tags, key=lambda x: x['last_pushed'], reverse=True)
                     latest_tag = sorted_tags[0]['name']
-                    latest_pushed = sorted_tags[0]['last_pushed']
                     
                     docker_hub_url = f"https://hub.docker.com/r/{docker_hub_repo}/tags?page=1&name={latest_tag}"
                     
@@ -209,7 +208,7 @@ async def get_all_peers_ip_address(
             for x in allowed_ip:
                 try:
                     ip = ipaddress.ip_network(x, strict=False)
-                except ValueError as e:
+                except ValueError:
                     logger.warning(f"{p.id} - {c.Name}")
                     continue
                 if len(list(ip.hosts())) == 1:
@@ -261,7 +260,7 @@ async def execute_ping(
         try:
             r = requests.get(f"http://ip-api.com/json/{result.address}?field=city")
             data['geo'] = r.json()
-        except Exception as e:
+        except Exception:
             pass
         
         return StandardResponse(status=True, data=data)

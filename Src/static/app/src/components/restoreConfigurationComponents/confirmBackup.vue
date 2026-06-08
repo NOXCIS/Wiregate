@@ -4,6 +4,7 @@ import LocaleText from "@/components/text/localeText.vue";
 import {WireguardConfigurationsStore} from "@/stores/WireguardConfigurationsStore.js";
 import {parse} from "cidr-tools";
 import {fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import {useRouter} from "vue-router";
 
@@ -180,28 +181,19 @@ const submitRestore = async (event) => {
     
     if (validateForm.value) {
         loading.value = true;
-        console.log("Submitting restore with data:", newConfiguration); // Debug log
         
-        await fetchPost("/api/addConfiguration", newConfiguration, async (res) => {
+        await fetchPost(API.addConfiguration, newConfiguration, async (res) => {
             if (res.status) {
-                console.log("Restore successful", res); // Debug log
                 dashboardStore.newMessage("Server", "Configuration restored", "success");
                 await store.getConfigurations();
                 await router.push(`/configuration/${newConfiguration.ConfigurationName}/peers`);
             } else {
-                console.log("Restore failed:", res); // Debug log
                 error.value = true;
                 errorMessage.value = res.message || "Failed to restore configuration";
                 loading.value = false;
             }
         });
     } else {
-        console.log("Form validation failed", {
-            configName: validateConfigurationName.value,
-            privateKey: validatePrivateKey.value,
-            listenPort: validateListenPort.value,
-            address: validateAddress.value
-        }); // Debug validation
     }
 }
 

@@ -4,6 +4,7 @@ import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.
 import {computed, reactive, ref, watch} from "vue";
 import {WireguardConfigurationsStore} from "@/stores/WireguardConfigurationsStore.js";
 import {fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 const store = DashboardConfigurationStore()
 const wireguardConfigurationStore = WireguardConfigurationsStore()
 const data = ref(store.Configuration.WireGuardConfiguration.autostart)
@@ -13,7 +14,7 @@ const configurations = computed(() => {
 })
 
 const updateAutostart = async () => {
-	await fetchPost("/api/updateDashboardConfigurationItem", {
+	await fetchPost(API.updateDashboardConfigurationItem, {
 		section: "WireGuardConfiguration",
 		key: "autostart",
 		value: data.value

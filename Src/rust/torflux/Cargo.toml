@@ -13,6 +13,7 @@ name = "torflux"
 path = "src/main.rs"
 
 [dependencies]
+wiregate-common = { path = "../wiregate-common" }
 ureq = { workspace = true }
 regex = { workspace = true }
 chrono = { workspace = true }

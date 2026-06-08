@@ -269,16 +269,16 @@ generate_json_report() {
         IFS=':' read -r status name message <<< "$result"
         case "$status" in
             PASS)
-                ((passed++))
+                ((++passed))
                 tests_json+=("{\"name\":\"$name\",\"status\":\"pass\",\"message\":\"\"}")
                 ;;
             FAIL)
-                ((failed++))
+                ((++failed))
                 local msg_escaped=$(echo "$message" | sed 's/"/\\"/g')
                 tests_json+=("{\"name\":\"$name\",\"status\":\"fail\",\"message\":{\"message\":\"$msg_escaped\",\"details\":\"\"}}")
                 ;;
             SKIP)
-                ((skipped++))
+                ((++skipped))
                 local reason_escaped=$(echo "$message" | sed 's/"/\\"/g')
                 tests_json+=("{\"name\":\"$name\",\"status\":\"skip\",\"message\":\"$reason_escaped\"}")
                 ;;
@@ -312,9 +312,9 @@ print_summary() {
     for result in "${TEST_RESULTS[@]}"; do
         IFS=':' read -r status name message <<< "$result"
         case "$status" in
-            PASS) ((passed++)) ;;
-            FAIL) ((failed++)) ;;
-            SKIP) ((skipped++)) ;;
+            PASS) ((++passed)) ;;
+            FAIL) ((++failed)) ;;
+            SKIP) ((++skipped)) ;;
         esac
     done
     

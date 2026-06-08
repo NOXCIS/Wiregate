@@ -156,8 +156,15 @@ if __name__ == "__main__":
     logger.debug(f"[SSL] Certificate: {cert_path}")
     logger.debug(f"[SSL] Key: {key_path}")
     
-    # Import FastAPI app (lifespan events handle all initialization)
-    from wiregate.modules.App import fastapi_app as final_app
+    # Import FastAPI app; apply Alembic before uvicorn starts so migrations
+    # do not contend with lifespan SQLite connections under uvicorn's loop.
+    from wiregate.modules.App import _run_alembic_upgrade_head, fastapi_app as final_app
+
+    try:
+        _run_alembic_upgrade_head()
+        logger.info("✓ Database schema migrations applied (alembic upgrade head)")
+    except Exception as e:
+        logger.error(f"Alembic migration failed: {e}; lifespan will retry/fallback")
     
     # Remove workers option to avoid Uvicorn warning/crash
     if 'workers' in options:

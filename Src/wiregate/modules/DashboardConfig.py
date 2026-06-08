@@ -96,22 +96,7 @@ class APIKeyManager:
     def __init__(self):
         self.DashboardAPIKeys = []
         self._initialized = False
-        # Defer async initialization - will be called on first use or during startup
-        # This avoids issues with asyncio.run() when an event loop is already running
-        try:
-            import asyncio
-            # Check if event loop is already running
-            try:
-                loop = asyncio.get_running_loop()
-                # Event loop already running, defer initialization
-                logger.debug("Event loop already running, deferring APIKeyManager initialization")
-            except RuntimeError:
-                # No event loop, safe to use asyncio.run()
-                asyncio.run(self._ensure_table_exists())
-                self.DashboardAPIKeys = asyncio.run(self._get_api_keys())
-                self._initialized = True
-        except Exception as e:
-            logger.warning(f"Failed to initialize APIKeyManager: {e}")
+        # Initialized lazily via ensure_initialized() from FastAPI lifespan
     
     async def ensure_initialized(self):
         """Ensure the API key manager is initialized (call from async context)"""
@@ -431,7 +416,7 @@ class ConfigManager:
         # Ensure config file exists
         if not os.path.exists(config_path):
             try:
-                with open(config_path, "x") as f:
+                with open(config_path, "x"):
                     pass
             except OSError as e:
                 logger.error(f"Failed to create config file {config_path}: {e}")
@@ -502,8 +487,10 @@ class ConfigManager:
             str_value = str(value)
         elif type(value) is list:
             str_value = "||".join(value).strip("||")
+        elif value is None:
+            str_value = ""
         else:
-            str_value = value
+            str_value = str(value)
         
         if key not in self._config[section].keys() or str_value != self._config[section][key]:
             self._config[section][key] = str_value

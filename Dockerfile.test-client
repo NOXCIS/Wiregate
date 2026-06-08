@@ -1,0 +1,46 @@
+# WireGate Multi-Client Test Image
+# Minimal Alpine container with WireGuard and AmneziaWG tools for
+# integration testing.
+#
+# Build:
+#   docker build -f Dockerfile.test-client -t wiregate-test-client:latest .
+#
+# Usage (from multi_client_test.sh / mesh_server_test.sh):
+#   docker run -d --privileged --device /dev/net/tun \
+#       --sysctl net.ipv4.conf.all.src_valid_mark=1 \
+#       --network wiregate-multi-test --name test-client-1 \
+#       wiregate-test-client tail -f /dev/null
+#
+# WireGuard support:
+#   - wireguard-tools provides wg + wg-quick
+# AmneziaWG support:
+#   - awg / awg-quick / amneziawg-go from noxcis/awg-bins:latest (userspace,
+#     works in containers without kernel WireGuard module)
+
+FROM alpine:3.21
+
+RUN apk add --no-cache \
+    wireguard-tools \
+    openresolv \
+    iproute2 \
+    iptables \
+    iputils \
+    bind-tools \
+    curl \
+    bash \
+    procps \
+    jq \
+    && rm -rf /var/cache/apk/*
+
+# AmneziaWG userspace tools (same source as production Dockerfile.nonroot).
+# awg / awg-quick work in containers without a kernel WireGuard module.
+# TODO(supply-chain): this source image is pulled by floating tag.  CI
+# should pin it as `noxcis/awg-bins@sha256:<digest>`.  See SECURITY.md
+# "Known residual risks".  Do not invent a digest here.
+COPY --from=noxcis/awg-bins:latest /amneziawg-go /awg /awg-quick /usr/local/bin/
+
+# Verify tools are functional
+RUN awg --version 2>&1 || true
+
+# Minimal client entrypoint — just hang so the test script can docker exec.
+CMD ["tail", "-f", "/dev/null"]

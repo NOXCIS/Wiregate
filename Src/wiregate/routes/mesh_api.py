@@ -9,7 +9,7 @@ from typing import Dict, Any
 from ..models.responses import StandardResponse
 from ..modules.Core import Configurations
 from ..modules.MeshNetwork import mesh_manager, MeshNode
-from ..modules.Security.fastapi_dependencies import require_authentication, get_async_db
+from ..modules.Security.fastapi_dependencies import require_authentication
 
 logger = logging.getLogger('wiregate')
 

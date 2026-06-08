@@ -1,6 +1,7 @@
 <script>
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import {fetchGet, fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import {WireguardConfigurationsStore} from "@/stores/WireguardConfigurationsStore.js";
 import LocaleText from "@/components/text/localeText.vue";
 import {GetLocale} from "@/utilities/locale.js";
@@ -52,7 +53,7 @@ export default {
 			}
 		},
 		updateSort(sort){
-			fetchPost("/api/updateDashboardConfigurationItem", {
+			fetchPost(API.updateDashboardConfigurationItem, {
 				section: "Server",
 				key: "dashboard_sort",
 				value: sort
@@ -63,7 +64,7 @@ export default {
 			})
 		},
 		updateRefreshInterval(refreshInterval){
-			fetchPost("/api/updateDashboardConfigurationItem", {
+			fetchPost(API.updateDashboardConfigurationItem, {
 				section: "Server",
 				key: "dashboard_refresh_interval",
 				value: refreshInterval
@@ -74,8 +75,7 @@ export default {
 			})
 		},
 		downloadAllPeer(){
-			fetchGet(`/api/downloadAllPeers/${this.configuration.Name}`, {}, (res) => {
-				console.log(res);
+			fetchGet(API.downloadAllPeers(this.configuration.Name), {}, (res) => {
 				window.wireguard.generateZipFiles(res, this.configuration.Name)
 			})
 		}

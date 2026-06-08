@@ -30,7 +30,7 @@ async def get_cps_adaptation_stats(
             )
         
         config = Configurations[configurationName]
-        stats = config.get_cps_adaptation_stats()
+        stats = await config.get_cps_adaptation_stats()
         
         return StandardResponse(
             status=True,

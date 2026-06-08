@@ -2,9 +2,17 @@
 # Copyright(C) 2024 NOXCIS [https://github.com/NOXCIS]
 # Under MIT License
 
-# Use restricted shell for secure command execution
+# Fail fast and loud: abort on errors, treat unset variables as errors, and
+# propagate failures through pipelines. Best-effort commands are explicitly
+# guarded with `|| true` and optional env reads use `${VAR:-default}`.
+set -euo pipefail
+
+# Defence-in-depth wrapper for unprivileged commands.  Privileged
+# operations go through /WireGate/sbin/<helper>.sh via sudo; this
+# wrapper only validates argv and writes audit log entries.  See
+# /WireGate/audit_shell.sh and SECURITY.md.
 secure_exec() {
-    /WireGate/restricted_shell.sh "$@"
+    /WireGate/audit_shell.sh "$@"
 }
 
 # Trap signals and call the stop_service function
@@ -56,58 +64,35 @@ stop_service() {
 }
 
 
-# Fix permissions for non-root user (if running as wiregate user)
-# This handles volume mounts that may have incorrect ownership
-if [ "$(id -u)" != "0" ]; then
-    # Running as non-root user, fix permissions using sudo
+# Fix permissions for non-root user (if running as wiregate user).
+# Bulk filesystem fixups are delegated to scoped helpers under
+# /WireGate/sbin/ which hardcode every path they touch; the per-config
+# fixup is handled per-file by fix-config-perms.sh which validates the
+# basename. See SECURITY.md for the trust model.
+if [ "$EUID" != "0" ]; then
     printf "[WIREGATE] Fixing permissions for non-root user...\n"
-    # Fix /WireGate directories
-    sudo chown -R wiregate:wiregate /WireGate/db /WireGate/log /WireGate/SSL_CERT 2>/dev/null || true
-    sudo chmod -R 755 /WireGate/db /WireGate/log /WireGate/SSL_CERT 2>/dev/null || true
-    # Fix /WireGate/dnscrypt: ./configs/dnscrypt is bind-mounted from the host
-    # so its ownership reflects the host filesystem rather than the Dockerfile
-    # chown. Reclaim it for the wiregate user so the `sed -i` below (which has
-    # to write a sibling temp file) does not fail with "Permission denied".
-    sudo chown -R wiregate:wiregate /WireGate/dnscrypt 2>/dev/null || true
-    sudo chmod -R u+rwX /WireGate/dnscrypt 2>/dev/null || true
-    # Fix /etc/wireguard if mounted as volume
-    # Fix directory permissions first
-    sudo chown -R wiregate:wiregate /etc/wireguard 2>/dev/null || true
-    sudo chmod -R 775 /etc/wireguard 2>/dev/null || true
-    # Fix individual config files that might have been created by wg-quick with root ownership
-    # wg-quick creates files with 600 permissions and root ownership, we need to fix those
+    sudo /WireGate/sbin/fix-permissions.sh
+    sudo /WireGate/sbin/init-tor-dirs.sh
+    # wg-quick rewrites /etc/wireguard/*.conf as root:root mode 0600 on
+    # `wg-quick save`. Reclaim each conf for the wiregate user.
     if [ -d /etc/wireguard ]; then
         for conf_file in /etc/wireguard/*.conf; do
-            if [ -f "$conf_file" ]; then
-                sudo chown wiregate:wiregate "$conf_file" 2>/dev/null || true
-                sudo chmod 664 "$conf_file" 2>/dev/null || true
-            fi
+            [ -f "$conf_file" ] || continue
+            sudo /WireGate/sbin/fix-config-perms.sh "$(basename "$conf_file")" 2>/dev/null || true
         done
     fi
-    # Fix iptable-rules directory
-    sudo chown -R wiregate:wiregate /WireGate/iptable-rules 2>/dev/null || true
-    sudo chmod -R 755 /WireGate/iptable-rules 2>/dev/null || true
-    # Fix Tor directories - explicitly create parent directories first
-    sudo mkdir -p /var/lib/tor 2>/dev/null || true
-    sudo mkdir -p /var/log/tor 2>/dev/null || true
-    sudo mkdir -p /var/lib/tor/vanguards 2>/dev/null || true
-    sudo mkdir -p /WireGate/tor /etc/tor 2>/dev/null || true
-    sudo chown -R wiregate:wiregate /WireGate/tor 2>/dev/null || true
-    sudo chmod 755 /WireGate/tor 2>/dev/null || true
-    sudo chown -R tor:tor /var/lib/tor /var/log/tor 2>/dev/null || true
-    sudo chmod 750 /var/lib/tor 2>/dev/null || true
-    sudo chown -R tor:tor /var/lib/tor/vanguards 2>/dev/null || true
-    sudo chmod 700 /var/lib/tor/vanguards 2>/dev/null || true
-    sudo chmod 755 /var/log/tor /etc/tor 2>/dev/null || true
 fi
 
 # Toggle the dnscrypt-proxy upstream-via-Tor SOCKS proxy. Must run AFTER the
 # permission-fix block above so the bind-mounted ./configs/dnscrypt directory
-# is writable by the wiregate user.
-if [[ "$WGD_TOR_DNSCRYPT" == "true" ]]; then
-    secure_exec sed -i "s/^#\(proxy = 'socks5:\/\/wiregate:9053'\)/\1/" "$dnscrypt_conf"
-else
-    secure_exec sed -i "s/^\(proxy = 'socks5:\/\/wiregate:9053'\)/#\1/" "$dnscrypt_conf"
+# is writable by the wiregate user. Skipped silently if the config is absent
+# (dnscrypt is optional) so a missing file never aborts startup under `set -e`.
+if [ -f "$dnscrypt_conf" ]; then
+    if [[ "${WGD_TOR_DNSCRYPT:-}" == "true" ]]; then
+        secure_exec sed -i "s/^#\(proxy = 'socks5:\/\/wiregate:9053'\)/\1/" "$dnscrypt_conf"
+    else
+        secure_exec sed -i "s/^\(proxy = 'socks5:\/\/wiregate:9053'\)/#\1/" "$dnscrypt_conf"
+    fi
 fi
 
 if [ ! -d "log" ]
@@ -130,10 +115,9 @@ if [ ! -d "log" ]
 
 
 
-secure_exec chmod u+x wiregate.sh
-
-
-
+# wiregate.sh is chmod'd +x at image build time (see Dockerfile.nonroot
+# RUN chmod +x /WireGate/wiregate.sh), so we no longer need a runtime
+# chmod call here.  Keeping this comment for context.
 
 
 ./wiregate.sh install

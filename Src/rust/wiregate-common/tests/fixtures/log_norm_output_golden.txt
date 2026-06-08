@@ -1,0 +1,4 @@
+Bridges fetched
+Starting rate limit
+Plain log message
+ERROR: bad input

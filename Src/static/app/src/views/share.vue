@@ -2,6 +2,7 @@
 import {useRoute} from "vue-router";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import {fetchGet} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import {ref, nextTick} from "vue";
 import QRCode from "qrcode";
 import LocaleText from "@/components/text/localeText.vue";
@@ -19,7 +20,7 @@ export default {
 		return {route, loaded, store, theme, peerConfiguration, blob}
 	},
 	async mounted() {
-		await fetchGet("/api/getDashboardTheme", {}, (res) => {
+		await fetchGet(API.getDashboardTheme, {}, (res) => {
 			this.theme = res.data
 		});
 		
@@ -28,7 +29,7 @@ export default {
 			this.peerConfiguration = undefined
 			this.loaded = true;
 		}else{
-			await fetchGet("/api/sharePeer/get", {
+			await fetchGet(API.sharePeerGet, {
 				ShareID: id
 			}, (res) => {
 				if (res.status){

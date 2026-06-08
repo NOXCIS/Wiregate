@@ -5,15 +5,8 @@ WIREGUARD_INTERFACE=ADMINS
 WIREGUARD_LAN=10.0.0.1/24
 MASQUERADE_INTERFACE=eth0
 
-iptables -t nat -I POSTROUTING -o $MASQUERADE_INTERFACE -j MASQUERADE -s $WIREGUARD_LAN
-
-# Add a WIREGUARD_wg0 chain to the FORWARD chain
-CHAIN_NAME="WIREGUARD_$WIREGUARD_INTERFACE"
-iptables -N $CHAIN_NAME
-iptables -A FORWARD -j $CHAIN_NAME
-
-# Accept related or established traffic
-iptables -A $CHAIN_NAME -o $WIREGUARD_INTERFACE -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+SCRIPT_DIR="$(dirname "$0")"
+source "$SCRIPT_DIR/../_postup_base.sh"
 
 # Accept traffic from any Wireguard IP address connected to the Wireguard server
 iptables -A $CHAIN_NAME -s $WIREGUARD_LAN -i $WIREGUARD_INTERFACE -j ACCEPT

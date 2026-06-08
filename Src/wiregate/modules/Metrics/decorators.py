@@ -4,7 +4,7 @@ Decorators for automatic metrics collection
 import time
 import functools
 import logging
-from typing import Callable, Any
+from typing import Callable
 
 from .SystemMetrics import system_metrics
 

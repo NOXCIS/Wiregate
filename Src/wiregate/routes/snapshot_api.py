@@ -20,7 +20,7 @@ from ..modules.DashboardConfig import DashboardConfig
 from ..modules.Archive.SnapShot import ArchiveUtils
 from ..modules.Utilities import RegexMatch, get_backup_paths
 from ..modules.Security.fastapi_dependencies import require_authentication, get_async_db
-from ..modules.Security import security_manager
+from ..modules.validation import validate_filename
 
 logger = logging.getLogger('wiregate')
 
@@ -372,7 +372,7 @@ async def upload_configuration_backup(
             )
         
         # Validate filename
-        is_valid, error_msg = security_manager.validate_filename(file.filename)
+        is_valid, error_msg = validate_filename(file.filename)
         if not is_valid:
             return StandardResponse(
                 status=False,
@@ -408,7 +408,7 @@ async def upload_configuration_backup(
                 continue
             
             # Validate filename to prevent path traversal
-            is_valid, error_msg = security_manager.validate_filename(filename)
+            is_valid, error_msg = validate_filename(filename)
             if not is_valid:
                 logger.warning(f"Invalid filename in backup archive: {filename} - {error_msg}")
                 continue

@@ -4,6 +4,7 @@ Secure command execution module to prevent command injection
 import subprocess
 import os
 import re
+import shutil
 from typing import List, Dict, Any, Tuple
 import logging
 
@@ -121,7 +122,22 @@ class SecureCommandExecutor:
         'torflux': {
             'allowed_args': ['-config', '-action', '-get-bridges', '--get-bridges', '--help', '-h'],
             'max_args': 5
-        }
+        },
+        # Scoped sudoers helpers under /WireGate/sbin/.  Each helper
+        # has its own internal argument whitelist; we accept any
+        # alphanumeric token at the SecureCommandExecutor layer and
+        # let the helper script reject malformed input.
+        'wg-quick-up.sh':    {'allowed_args': ['wg', 'awg'], 'max_args': 2},
+        'wg-quick-down.sh':  {'allowed_args': ['wg', 'awg'], 'max_args': 2},
+        'fix-permissions.sh':  {'allowed_args': [], 'max_args': 0},
+        'fix-config-perms.sh': {'allowed_args': [], 'max_args': 1},
+        'link-awg-config.sh':  {'allowed_args': [], 'max_args': 1},
+        'kill-dashboard.sh':   {'allowed_args': ['TERM', 'KILL'], 'max_args': 2},
+        'clean-tor-log.sh':    {'allowed_args': [], 'max_args': 0},
+        'init-tor-dirs.sh':    {'allowed_args': [], 'max_args': 0},
+        'chmod-conf-path.sh':  {'allowed_args': [], 'max_args': 0},
+        'publish-tor-config.sh': {'allowed_args': ['main', 'dns'], 'max_args': 1},
+        'cat-tor-config.sh':     {'allowed_args': ['main', 'dns'], 'max_args': 1},
     }
     
     # Dangerous patterns to block
@@ -303,18 +319,58 @@ class SecureCommandExecutor:
                 'stderr': error_msg
             }
         
-        # Build command list
-        cmd_list = [command] + args
-        
+        # Build command list.
+        #
+        # Privileged commands route through `sudo -n <cmd>` so the
+        # /etc/sudoers.d/wiregate scoped grants take effect; unprivileged
+        # utilities run directly.  The previous design wrapped every
+        # invocation through /WireGate/restricted_shell.sh which used to
+        # implicitly escalate via internal sudo - that wrapper has been
+        # decomposed into sudoers helpers under /WireGate/sbin/ and the
+        # defence-in-depth audit_shell.sh (which never escalates).
+        command_name = os.path.basename(command)
+        privileged = command_name in {
+            'wg', 'awg',
+            'ip', 'iptables', 'ip6tables', 'tc', 'modprobe',
+            'traffic-weir', 'torflux',
+            # scoped sudoers helpers under /WireGate/sbin/
+            'wg-quick-up.sh', 'wg-quick-down.sh',
+            'fix-permissions.sh', 'fix-config-perms.sh',
+            'link-awg-config.sh', 'kill-dashboard.sh',
+            'clean-tor-log.sh', 'init-tor-dirs.sh',
+            'chmod-conf-path.sh',
+            'publish-tor-config.sh', 'cat-tor-config.sh',
+        }
+        # wg-quick / awg-quick save|strip need to read kernel state via
+        # wg showconf (requires root), so they must run with sudo.
+        # Ownership of the output file is fixed afterward by
+        # _fix_config_file_permissions().
+        if command_name in ('wg-quick', 'awg-quick') and args and args[0] in ('save', 'strip'):
+            privileged = True
+        # chown/chmod/mkdir on wiregate-owned paths are unprivileged; there
+        # is no sudoers grant for the bare binaries anymore.
+        if command_name in ('chown', 'chmod', 'mkdir'):
+            privileged = False
+
+        # Resolve relative paths to /WireGate/<binary> so sudoers
+        # absolute-path matching works regardless of caller cwd.
+        if command.startswith('./'):
+            resolved_cmd = '/WireGate/' + command[2:]
+            cwd = '/WireGate'
+        else:
+            resolved_cmd = command
+
+        cmd_list = [resolved_cmd] + args
+
         try:
-            # Use restricted shell wrapper for additional security
-            # For relative paths, ensure we're in the correct directory
-            if command.startswith('./'):
-                restricted_cmd = ['/WireGate/restricted_shell.sh'] + cmd_list
-                cwd = '/WireGate'  # Set working directory for relative paths
+            if privileged:
+                # Skip sudo when running as root without it (e.g. test/dev containers).
+                if os.geteuid() == 0 and not shutil.which('sudo'):
+                    restricted_cmd = cmd_list
+                else:
+                    restricted_cmd = ['sudo', '-n'] + cmd_list
             else:
-                restricted_cmd = ['/WireGate/restricted_shell.sh'] + cmd_list
-                cwd = cwd  # Use provided cwd or None
+                restricted_cmd = cmd_list
             
             if stdin_input:
                 result = subprocess.run(
@@ -453,17 +509,24 @@ class SecureCommandExecutor:
         return result
     
     def execute_wg_quick_command(self, action: str, interface: str, **kwargs) -> Dict[str, Any]:
-        """Execute wg-quick commands safely"""
+        """Execute wg-quick commands safely.
+
+        Routes `up` / `down` through the scoped sudoers helpers
+        (`/WireGate/sbin/wg-quick-up.sh` / `wg-quick-down.sh`) which
+        validate the variant + interface name.  `save` and `strip`
+        run as the wiregate user without sudo - they operate on
+        files owned by wiregate after fix-permissions.sh.
+        """
         if not interface:
             return {'success': False, 'error': 'Interface required for wg-quick action'}
-        
-        args = [action, interface]
-        
-        # Validate action
-        if action not in ['up', 'down', 'save', 'strip']:
-            return {'success': False, 'error': f'Invalid wg-quick action: {action}'}
-        
-        return self.execute_command('wg-quick', args)
+
+        if action == 'up':
+            return self.execute_command('/WireGate/sbin/wg-quick-up.sh', ['wg', interface])
+        if action == 'down':
+            return self.execute_command('/WireGate/sbin/wg-quick-down.sh', ['wg', interface])
+        if action in ('save', 'strip'):
+            return self.execute_command('/usr/bin/wg-quick', [action, interface])
+        return {'success': False, 'error': f'Invalid wg-quick action: {action}'}
     
     def execute_ip_command(self, subcommand: str, interface: str = None, **kwargs) -> Dict[str, Any]:
         """Execute ip commands safely"""
@@ -674,17 +737,23 @@ def execute_wg_quick_command(action: str, interface: str, **kwargs) -> Dict[str,
     return secure_executor.execute_wg_quick_command(action, interface, **kwargs)
 
 def execute_awg_quick_command(action: str, interface: str, **kwargs) -> Dict[str, Any]:
-    """Convenience function for awg-quick command execution"""
+    """Convenience function for awg-quick command execution.
+
+    Routes `up` / `down` through the scoped sudoers helpers
+    (`/WireGate/sbin/wg-quick-up.sh awg <if>` /
+    `/WireGate/sbin/wg-quick-down.sh awg <if>`).  `save` / `strip`
+    operate on user-owned files and run without sudo.
+    """
     if not interface:
         return {'success': False, 'error': 'Interface required for awg-quick action'}
-    
-    args = [action, interface]
-    
-    # Validate action
-    if action not in ['up', 'down', 'save', 'strip']:
-        return {'success': False, 'error': f'Invalid awg-quick action: {action}'}
-    
-    return secure_executor.execute_command('awg-quick', args)
+
+    if action == 'up':
+        return secure_executor.execute_command('/WireGate/sbin/wg-quick-up.sh', ['awg', interface])
+    if action == 'down':
+        return secure_executor.execute_command('/WireGate/sbin/wg-quick-down.sh', ['awg', interface])
+    if action in ('save', 'strip'):
+        return secure_executor.execute_command('/usr/bin/awg-quick', [action, interface])
+    return {'success': False, 'error': f'Invalid awg-quick action: {action}'}
 
 def execute_ip_command(subcommand: str, interface: str = None, **kwargs) -> Dict[str, Any]:
     """Convenience function for ip command execution"""

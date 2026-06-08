@@ -1,6 +1,8 @@
 <script>
 import { ref, watch, onMounted } from 'vue'
 import { fetchGet, fetchPost } from '@/utilities/fetch.js'
+import { API } from '@/utilities/apiRoutes.js'
+import { TOR_PLUGINS, DEFAULT_TOR_PLUGIN, supportsBridgeDB } from '@/utilities/torPlugins.js'
 import { DashboardConfigurationStore } from "@/stores/DashboardConfigurationStore.js"
 import ProcessWidget from '@/components/ProcessWidget.vue'
 import TorLogViewer from '@/components/TorLogViewer.vue'
@@ -20,16 +22,16 @@ export default {
         const loading = ref(false)
         const refreshLoading = ref(false)
         const reloadLoading = ref(false)
-        const currentPlugin = ref('obfs4')
-        const availablePlugins = ref(['obfs4', 'webtunnel', 'snowflake'])
+        const currentPlugin = ref(DEFAULT_TOR_PLUGIN)
+        const availablePlugins = ref([...TOR_PLUGINS])
         const useBridges = ref(true)
         const torStatus = ref({
             main: false,
             dns: false
         })
         const configPlugins = ref({
-            main: 'obfs4',
-            dns: 'obfs4'
+            main: DEFAULT_TOR_PLUGIN,
+            dns: DEFAULT_TOR_PLUGIN
         })
         const processLoading = ref(false)
 
@@ -56,9 +58,8 @@ ClientTransportPlugin ${plugin} exec /usr/local/bin/${plugin}`
         const refreshBridges = async () => {
             try {
                 refreshLoading.value = true
-                console.log('Refreshing bridges for plugin:', currentPlugin.value)
                 
-                await fetchPost('/api/tor/bridges/refresh', {
+                await fetchPost(API.torBridgesRefresh, {
                     plugin: currentPlugin.value,
                     configType: selectedConfig.value
                 }, (res) => {
@@ -81,9 +82,8 @@ ClientTransportPlugin ${plugin} exec /usr/local/bin/${plugin}`
         const setPlugin = async (plugin) => {
             try {
                 loading.value = true
-                console.log('Setting plugin to:', plugin)
                 
-                await fetchPost('/api/tor/plugin/update', {
+                await fetchPost(API.torPluginUpdate, {
                     plugin: plugin,
                     configType: selectedConfig.value,
                     useBridges: useBridges.value
@@ -94,7 +94,7 @@ ClientTransportPlugin ${plugin} exec /usr/local/bin/${plugin}`
                         configContent.value = res.data.config
                         
                         // Automatically refresh bridges for obfs4 and webtunnel
-                        if (['obfs4', 'webtunnel'].includes(plugin) && useBridges.value) {
+                        if (supportsBridgeDB(plugin) && useBridges.value) {
                             await refreshBridges()
                         }
                         
@@ -116,14 +116,14 @@ ClientTransportPlugin ${plugin} exec /usr/local/bin/${plugin}`
                 useBridges.value = !useBridges.value
                 
                 // Update config with new bridge state
-                await fetchPost('/api/tor/plugin/update', {
+                await fetchPost(API.torPluginUpdate, {
                     plugin: currentPlugin.value,
                     configType: selectedConfig.value,
                     useBridges: useBridges.value
                 }, async (res) => {
                     if (res.status) {
                         configContent.value = res.data.config
-                        if (useBridges.value && ['obfs4', 'webtunnel'].includes(currentPlugin.value)) {
+                        if (useBridges.value && supportsBridgeDB(currentPlugin.value)) {
                             await refreshBridges()
                         }
                         dashboardStore.newMessage('Server', `Bridges ${useBridges.value ? 'enabled' : 'disabled'}`, 'success')
@@ -141,9 +141,8 @@ ClientTransportPlugin ${plugin} exec /usr/local/bin/${plugin}`
         const saveConfig = async () => {
             try {
                 loading.value = true
-                console.log('Saving config:', configContent.value)
                 
-                await fetchPost('/api/tor/config/update', {
+                await fetchPost(API.torConfigUpdate, {
                     type: selectedConfig.value,
                     content: configContent.value,
                     plugin: currentPlugin.value
@@ -169,9 +168,7 @@ ClientTransportPlugin ${plugin} exec /usr/local/bin/${plugin}`
                 const isRunning = torStatus.value[selectedConfig.value]
                 const action = isRunning ? 'stop' : 'start'
                 
-                console.log(`${action} Tor process for ${selectedConfig.value} configuration`)
-                
-                await fetchPost('/api/tor/process/control', {
+                await fetchPost(API.torProcessControl, {
                     action: action,
                     configType: selectedConfig.value
                 }, (res) => {
@@ -193,10 +190,9 @@ ClientTransportPlugin ${plugin} exec /usr/local/bin/${plugin}`
 
         const getTorStatus = async () => {
             try {
-                await fetchGet('/api/tor/process/status', {}, (response) => {
+                await fetchGet(API.torProcessStatus, {}, (response) => {
                     if (response?.status) {
                         torStatus.value = response.data
-                        console.log('Tor status:', torStatus.value)
                     } else {
                         throw new Error(response?.message || 'Failed to get Tor status')
                     }
@@ -215,15 +211,10 @@ ClientTransportPlugin ${plugin} exec /usr/local/bin/${plugin}`
         const loadConfig = async () => {
             try {
                 reloadLoading.value = true
-                console.log('Loading config for type:', selectedConfig.value)
-                await fetchGet('/api/tor/config', {}, (response) => {
-                    console.log('Full config response:', response)
+                await fetchGet(API.torConfig, {}, (response) => {
                     if (response?.status) {
-                        // Update config content based on selected type
                         configContent.value = response.data?.configs?.[selectedConfig.value] || ''
-                        console.log('Updated config content:', configContent.value)
                         
-                        // Update plugins for both configs if available
                         if (response.data?.plugins) {
                             // Update configPlugins for both main and dns
                             if (response.data.plugins.main) {
@@ -233,13 +224,11 @@ ClientTransportPlugin ${plugin} exec /usr/local/bin/${plugin}`
                                 configPlugins.value.dns = response.data.plugins.dns
                             }
                             // Set current plugin based on selected config
-                            currentPlugin.value = response.data.plugins[selectedConfig.value] || configPlugins.value[selectedConfig.value] || 'obfs4'
+                            currentPlugin.value = response.data.plugins[selectedConfig.value] || configPlugins.value[selectedConfig.value] || DEFAULT_TOR_PLUGIN
                         } else {
                             // Fallback: try to detect from config content or use stored/default value
-                            currentPlugin.value = configPlugins.value[selectedConfig.value] || 'obfs4'
+                            currentPlugin.value = configPlugins.value[selectedConfig.value] || DEFAULT_TOR_PLUGIN
                         }
-                        console.log('Current plugin set to:', currentPlugin.value)
-                        console.log('All plugins:', configPlugins.value)
                     } else {
                         throw new Error(response?.message || 'Failed to load configuration')
                     }
@@ -274,7 +263,8 @@ ClientTransportPlugin ${plugin} exec /usr/local/bin/${plugin}`
             toggleBridges,
             torStatus,
             toggleTorProcess,
-            processLoading
+            processLoading,
+            supportsBridgeDB
         }
     }
 }
@@ -361,7 +351,7 @@ ClientTransportPlugin ${plugin} exec /usr/local/bin/${plugin}`
                                 </button>
                                 
                                 <button 
-                                    v-if="['obfs4', 'webtunnel'].includes(currentPlugin) && useBridges"
+                                    v-if="supportsBridgeDB(currentPlugin) && useBridges"
                                     class="btn tor-refresh-btn-inactive btn-reload"
                                     @click="refreshBridges"
                                     :disabled="refreshLoading"

@@ -62,15 +62,12 @@ export default {
 				const coordinates = [];
 				const vectorSource = new SourceVector();
 				if (this.type === 'traceroute'){
-					console.log(this.getLastLonLat())
 					this.d.forEach(data => {
 						if (data.geo && data.geo.lat && data.geo.lon) {
 							const coordinate = fromLonLat([data.geo.lon, data.geo.lat]);
 							coordinates.push(coordinate);
 							const l = this.getLastLonLat();
 
-							console.log(data.geo.lon, data.geo.lat)
-							console.log( data.geo.lon === l[0] && data.geo.lat === l[1])
 							const marker = new Feature({
 								geometry: new Point(coordinate),
 								last: data.geo.lon === l[0] && data.geo.lat === l[1]

@@ -3,20 +3,12 @@ CPS Pattern Extractor
 Extracts protocol patterns from captured packets and converts them to CPS tag format
 """
 import logging
-import re
 import json
 import os
-from typing import Dict, List, Optional, Tuple, Any
+from typing import Dict, List, Optional, Any
 from datetime import datetime
 
 logger = logging.getLogger('wiregate')
-
-try:
-    import dpkt
-    DPKT_AVAILABLE = True
-except ImportError:
-    DPKT_AVAILABLE = False
-    logger.warning("dpkt not available. Packet extraction will be limited.")
 
 
 class CPSPatternExtractor:

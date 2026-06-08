@@ -219,7 +219,18 @@ fn run_inner(args: ParsedArgs) -> i32 {
     logf!("Using provided allowed IPs: [{}]", raw_list.join(" "));
     let allowed_ip = &ips[0];
 
-    let iface = iface_validated.as_ref().expect("interface validated above");
+    // args.iface is guaranteed non-empty by the required-flags check above, so
+    // iface_validated is Some here. Handle None defensively rather than panic:
+    // this is a privileged binary built with panic="abort", and a future
+    // refactor of the guards above must not be able to turn a logic slip into
+    // an aborting crash.
+    let iface = match iface_validated.as_ref() {
+        Some(v) => v,
+        None => {
+            logf!("ERROR: interface flag is required");
+            return 1;
+        }
+    };
 
     if args.remove {
         logf!(
@@ -325,8 +336,13 @@ fn run_inner(args: ParsedArgs) -> i32 {
                     logf!("ERROR: Error adding ingress redirect: {}", e);
                     return 1;
                 }
-                let ifb_iface =
-                    validators::InterfaceName::try_from(ifb_name.as_str()).expect("ifb name");
+                let ifb_iface = match validators::InterfaceName::try_from(ifb_name.as_str()) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        logf!("ERROR: Invalid IFB device name {}: {}", ifb_name, e);
+                        return 1;
+                    }
+                };
                 if let Err(e) = qdisc::check_and_setup_root_qdisc(&ifb_iface) {
                     logf!("ERROR: Error setting up root qdisc on IFB device: {}", e);
                     return 1;

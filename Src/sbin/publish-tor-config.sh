@@ -1,7 +1,7 @@
 #!/bin/sh
+set -euo pipefail
 # Atomically publish WireGate-authored Tor configs into /etc/tor with tor ownership.
 # Invoked via sudo by the wiregate user; arguments are constrained by sudoers.
-set -eu
 
 usage() {
     printf 'usage: %s main|dns\n' "$(basename "$0")" >&2

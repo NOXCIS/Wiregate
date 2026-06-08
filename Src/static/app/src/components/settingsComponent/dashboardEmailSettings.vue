@@ -3,6 +3,7 @@ import LocaleText from "@/components/text/localeText.vue";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import {onMounted, ref} from "vue";
 import {fetchGet, fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 const store = DashboardConfigurationStore()
 
 onMounted(() => {
@@ -10,7 +11,7 @@ onMounted(() => {
 	document.querySelectorAll("#emailAccount input, #emailAccount select, #email_template").forEach(x => {
 		x.addEventListener("change", async () => {
 			let id = x.attributes.getNamedItem('id').value;
-			await fetchPost("/api/updateDashboardConfigurationItem", {
+			await fetchPost(API.updateDashboardConfigurationItem, {
 				section: "Email",
 				key: id,
 				value: x.value
@@ -33,14 +34,14 @@ const testEmailReceiver = ref("")
 const testing = ref(false)
 
 const checkEmailReady = async () => {
-	await fetchGet("/api/email/ready", {}, (res) => {
+	await fetchGet(API.emailReady, {}, (res) => {
 		emailIsReady.value = res.status
 	})
 }
 
 const sendTestEmail = async () => {
 	testing.value = true
-	await fetchPost("/api/email/send", {
+	await fetchPost(API.emailSend, {
 		Receiver: testEmailReceiver.value,
 		Subject: "WGDashboard Testing Email",
 		Body: "Test 1, 2, 3! Hello World :)"

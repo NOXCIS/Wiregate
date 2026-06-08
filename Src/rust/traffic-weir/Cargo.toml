@@ -17,6 +17,7 @@ name = "traffic-weir"
 path = "src/main.rs"
 
 [dependencies]
+wiregate-common = { path = "../wiregate-common" }
 regex = { workspace = true }
 chrono = { workspace = true }
 fnv = { workspace = true }

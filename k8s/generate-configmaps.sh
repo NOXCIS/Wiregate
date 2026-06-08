@@ -1,5 +1,6 @@
 #!/bin/bash
 
+set -euo pipefail
 # Script to generate Kubernetes ConfigMaps and Secrets from .env file
 # Usage: ./generate-configmaps.sh [path-to-env-file]
 

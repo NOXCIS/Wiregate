@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
+    "wiregate-common",
     "healthcheck",
     "torflux",
     "traffic-weir",
-    "parity",
     "wg-tcp-tunnel",
 ]
 

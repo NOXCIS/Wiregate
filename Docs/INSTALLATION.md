@@ -568,7 +568,7 @@ cd Wiregate/Src
 ```bash
 python3 -m venv venv
 source venv/bin/activate
-pip install -r requirements.txt
+pip install --require-hashes --no-deps -r requirements.lock
 ```
 
 3. Build the frontend:

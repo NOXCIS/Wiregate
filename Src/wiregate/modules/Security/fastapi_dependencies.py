@@ -229,9 +229,3 @@ async def get_async_db():
     from ..DataBase.AsyncDataBaseManager import get_async_db_manager
     return await get_async_db_manager()
 
-
-async def get_async_config_db(configuration_name: str):
-    """Get async configuration database for a specific configuration"""
-    from ..DataBase.AsyncDataBaseManager import AsyncConfigurationDatabase
-    return AsyncConfigurationDatabase(configuration_name)
-

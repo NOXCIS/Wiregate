@@ -78,7 +78,7 @@ RUN [ ! -e /dev/null ] && /sbin/mknod /dev/null c 1 3 || true && \
 FROM python:3.13-alpine AS base_dependencies
 WORKDIR /build
 
-COPY ./Src/requirements.txt .
+COPY ./Src/requirements.in ./Src/requirements.lock ./
 
 # Copy and run mirror selection script, then install packages
 COPY scripts/select-mirror.sh scripts/apk-with-retry.sh /tmp/
@@ -88,7 +88,7 @@ RUN chmod +x /tmp/select-mirror.sh /tmp/apk-with-retry.sh && /tmp/select-mirror.
         linux-headers rust cargo upx wget openldap-dev ccache postgresql-dev && \
     python3 -m venv venv && \
     venv/bin/pip install --upgrade pip && \
-    venv/bin/pip install -r requirements.txt
+    venv/bin/pip install --require-hashes -r requirements.lock
 
 # rust-builder: Rust build of healthcheck/torflux/traffic-weir/wg-tcp-tunnel.
 # These were ported from Go (see Src/rust/). Static musl binaries produced
@@ -226,20 +226,20 @@ RUN echo "Verifying GEOIP files in final image:" && \
 
 # Remove build-only utilities that aren't needed at runtime
 # These utilities are only used in minimal-base/bedrock build stages, not at runtime
-# cp, gawk, id, whoami are not in restricted_shell.sh allowed commands and not used in wiregate.sh
+# cp, gawk, id, whoami are not in audit_shell.sh's allow-list and not used in wiregate.sh
 RUN rm -f /bin/cp /bin/gawk /usr/bin/gawk /usr/bin/id /usr/bin/whoami 2>/dev/null || true
 
 # Copy application files and set permissions in single layer
 COPY ./Src/iptable-rules /WireGate/iptable-rules
 COPY ./Src/wiregate.sh ./Src/entrypoint.sh /WireGate/
-COPY ./Src/sbin/publish-tor-config.sh /WireGate/sbin/publish-tor-config.sh
 COPY ./Src/dnscrypt /WireGate/dnscrypt
-COPY ./Src/restricted_shell.sh /WireGate/restricted_shell.sh
+COPY ./Src/audit_shell.sh /WireGate/audit_shell.sh
+COPY ./Src/sbin /WireGate/sbin
 
 # Copy CPS pattern library into container
 COPY ./configs/cps_patterns /WireGate/configs/cps_patterns
 
-RUN chmod +x /WireGate/wiregate.sh /WireGate/entrypoint.sh /WireGate/restricted_shell.sh /WireGate/sbin/publish-tor-config.sh
+RUN chmod +x /WireGate/wiregate.sh /WireGate/entrypoint.sh /WireGate/audit_shell.sh /WireGate/sbin/*.sh
 
 # Copy frontend assets
 COPY --from=node /static/app/dist /WireGate/static/app/dist
@@ -254,6 +254,10 @@ COPY --from=noxcis/awg-bins:latest /amneziawg-go /awg /awg-quick /usr/bin/
 
 # Copy built binaries and set permissions
 COPY --from=pybuilder /build/dist/wiregate /build/dist/vanguards /WireGate/
+# Alembic migration scripts are loaded from disk at runtime (not bundled into
+# the onefile binary), so ship them as plain files alongside the binary.
+COPY ./Src/wiregate/migrations /WireGate/migrations
+COPY ./Src/alembic.ini /WireGate/alembic.ini
 COPY --from=rust-builder /out/torflux      /WireGate/torflux
 COPY --from=rust-builder /out/traffic-weir /WireGate/traffic-weir
 COPY --from=rust-builder /out/healthcheck  /WireGate/healthcheck

@@ -11,9 +11,12 @@ from ..models.responses import StandardResponse
 from ..models.requests import RateLimitSet
 from ..modules.Core import Configurations
 from ..modules.DataBase import get_redis_manager
-from ..modules.Security.fastapi_dependencies import require_authentication, get_async_db
+from ..modules.Security.fastapi_dependencies import require_authentication
 
-# Import SecureCommand with fallback
+# Import SecureCommand with fallback.  When the SecureCommand module
+# is unavailable we fall back to direct sudo: every command this API
+# can invoke (traffic-weir, tc) is privileged, so audit_shell.sh would
+# refuse them anyway.  The sudoers entries pin the specific binaries.
 try:
     from ..modules.Security import execute_secure_command
 except ImportError:
@@ -21,7 +24,9 @@ except ImportError:
         import subprocess
         if args is None:
             args = []
-        cmd = ['/WireGate/restricted_shell.sh', command] + args
+        if not command.startswith('/'):
+            command = '/WireGate/' + command
+        cmd = ['sudo', '-n', command] + args
         result = subprocess.run(cmd, capture_output=True, text=True)
         return {
             'success': result.returncode == 0,
@@ -71,6 +76,16 @@ async def set_peer_rate_limit(
         
         # Validate protocol
         protocol = config.get_iface_proto()
+        if protocol is None:
+            return StandardResponse(
+                status=False,
+                message=(
+                    f"Cannot determine protocol for interface '{config.Name}': "
+                    f"the WireGuard configuration file is missing or unreadable. "
+                    f"Ensure /etc/wireguard/{config.Name}.conf exists and the wiregate "
+                    f"user has read access to it."
+                )
+            )
         if protocol not in ["wg", "awg"]:
             return StandardResponse(
                 status=False,

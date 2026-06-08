@@ -1,13 +1,14 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 import {cookie} from "../utilities/cookie.js";
 import {fetchGet, refreshCsrfToken} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import {WireguardConfigurationsStore} from "@/stores/WireguardConfigurationsStore.js";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 
 const checkAuth = async () => {
 	let result = false
 	const dashboardConfigurationStore = DashboardConfigurationStore();
-	await fetchGet("/api/validateAuthentication", {}, async (res) => {
+	await fetchGet(API.validateAuthentication, {}, async (res) => {
 		result = res.status
 		// Fetch CSRF token if authenticated (only fetch if we got a successful response)
 		if (result === true && res) {
@@ -249,7 +250,6 @@ router.beforeEach(async (to, from, next) => {
 		loadingBar.classList.remove("loadingDone");
 		loadingBar.classList.add("loading");
 	}
-	console.log(to.path)
 	if (to.meta.requiresAuth){
 		if (!dashboardConfigurationStore.getActiveCrossServer()){
 			if (await checkAuth()){

@@ -38,6 +38,21 @@ class ProcessPoolManager:
             return func(*args, **kwargs)
         return self.pool.submit(func, *args, **kwargs)
     
+    @property
+    def active_workers(self):
+        """Return the number of currently active worker threads.
+
+        Uses `_threads` (stable across CPython 3.10–3.13+) with a
+        hasattr guard so the endpoint never throws if the internal
+        attribute moves again in a future release.
+        """
+        if self.pool is None:
+            return 0
+        if hasattr(self.pool, '_threads'):
+            return len(self.pool._threads)
+        # Ultimate fallback — report max workers if we can't introspect
+        return self.max_workers
+
     def submit_batch(self, func, tasks):
         """Submit multiple tasks at once"""
         if self.pool is None:
@@ -71,8 +86,6 @@ def process_peer_config(peer_data):
 
 def validate_peer_config(peer_data):
     """Validate peer configuration with CPU-intensive validation"""
-    import re
-    import hashlib
     import time
     
     # Simulate heavy validation

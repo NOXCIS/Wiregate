@@ -66,7 +66,7 @@ class DashboardLogger:
                 
                 # Try to get or create an event loop
                 try:
-                    loop = asyncio.get_running_loop()
+                    asyncio.get_running_loop()
                     # We're in an async context - create a task and use sync Redis instead
                     self._use_sync_redis()
                 except RuntimeError:

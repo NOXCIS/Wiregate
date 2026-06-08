@@ -272,7 +272,6 @@ async def authenticate_login(
             )
         
         # LDAP authentication successful
-        session_data = {}
         session_id = security_mgr.generate_secure_token(32)
         auth_token = security_mgr.generate_secure_token(32)
         csrf_token = security_mgr.generate_secure_token(32)  # Generate CSRF token at login

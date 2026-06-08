@@ -18,6 +18,7 @@ from ..Config import (
     DASHBOARD_MODE, ALLOWED_ORIGINS, SESSION_TIMEOUT,
     wgd_app_prefix as APP_PREFIX
 )
+from ..Settings import settings
 from ..Logger import log_with_context
 
 logger = logging.getLogger(__name__)
@@ -477,7 +478,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         # Skip rate limiting in test mode
-        if os.getenv('TESTING_MODE', 'false').lower() == 'true':
+        if settings.testing_mode:
             return await call_next(request)
         
         # Skip rate limiting for static files
@@ -684,7 +685,6 @@ class SessionMiddleware(BaseHTTPMiddleware):
         
         if session_cookie:
             try:
-                import json
                 from itsdangerous import URLSafeTimedSerializer
                 
                 serializer = URLSafeTimedSerializer(self.secret_key)

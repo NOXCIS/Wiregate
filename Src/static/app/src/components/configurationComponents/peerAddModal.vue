@@ -2,6 +2,7 @@
 import {computed, onMounted, ref, watch} from "vue";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import {fetchGet, fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import {useRoute} from "vue-router";
 import LocaleText from "@/components/text/localeText.vue";
 import EndpointAllowedIps from "@/components/configurationComponents/newPeersComponents/endpointAllowedIps.vue";
@@ -54,7 +55,7 @@ const availableIp = ref([])
 const saving = ref(false)
 
 const route = useRoute()
-await fetchGet("/api/getAvailableIPs/" + route.params.id, {}, (res) => {
+await fetchGet(API.getAvailableIPs(route.params.id), {}, (res) => {
 	if (res.status) {
 		availableIp.value = res.data
 		if (!peerData.value.bulkAdd) {
@@ -87,7 +88,7 @@ const allRequireFieldsFilled = computed(() => {
 
 const peerCreate = () => {
 	saving.value = true
-	fetchPost("/api/addPeers/" + route.params.id, peerData.value, (res) => {
+	fetchPost(API.addPeers(route.params.id), peerData.value, (res) => {
 		if (res.status){
 			dashboardStore.newMessage("Server", "Peer created successfully", "success")
 			emits('addedPeers')

@@ -32,6 +32,7 @@ from .SSLConfig import (
     ENV_SSL_KEYFILE,
     DEFAULT_SSL_DIR,
 )
+from .Settings import settings
 
 logger = logging.getLogger('wiregate')
 
@@ -199,9 +200,9 @@ class SSLCertManager:
             else:
                 logger.warning(f"[SSL] Explicit certificate paths invalid: {cert_path}, {key_path}")
         
-        # Priority 2: Environment variables
-        env_cert = os.getenv(ENV_SSL_CERTFILE)
-        env_key = os.getenv(ENV_SSL_KEYFILE)
+        # Priority 2: Environment variables (via centralised settings)
+        env_cert = settings.ssl_certfile or None
+        env_key = settings.ssl_keyfile or None
         
         if env_cert and env_key:
             if self._validate_cert_files(env_cert, env_key):

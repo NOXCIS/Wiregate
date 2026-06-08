@@ -1,6 +1,7 @@
 <script setup async>
 import LocaleText from "@/components/text/localeText.vue";
 import {fetchGet, fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import {reactive, ref, watch} from "vue";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import PeerShareWithEmailBodyPreview
@@ -8,7 +9,7 @@ import PeerShareWithEmailBodyPreview
 import {GetLocale} from "@/utilities/locale.js";
 const props = defineProps(['dataCopy', 'selectedPeer'])
 const emailIsReady = ref(false)
-await fetchGet("/api/email/ready", {}, (res) => {
+await fetchGet(API.emailReady, {}, (res) => {
 	emailIsReady.value = res.status
 })
 const store = DashboardConfigurationStore()
@@ -27,7 +28,7 @@ const sending = ref(false)
 
 const sendEmail = async () => {
 	sending.value = true;
-	await fetchPost("/api/email/send", email, (res) => {
+	await fetchPost(API.emailSend, email, (res) => {
 		if (res.status){
 			store.newMessage("Server", "Email sent successfully!", "success")
 		}else{

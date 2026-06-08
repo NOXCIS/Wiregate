@@ -1,5 +1,6 @@
 <script>
 import {fetchGet, fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import QRCode from "qrcode";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import LocaleText from "@/components/text/localeText.vue";
@@ -12,7 +13,7 @@ export default {
 		return {store}
 	},
 	async mounted() {
-		await fetchGet("/api/Welcome_GetTotpLink", {}, (res => {
+		await fetchGet(API.welcomeGetTotpLink, {}, (res => {
 			if (res.status) this.l = res.data;
 		}));
 		
@@ -38,9 +39,8 @@ export default {
 			const input = document.querySelector("#totp");
 			input.classList.remove("is-invalid", "is-valid")
 			if (newVal.length === 6){
-				console.log(newVal)
 				if (/[0-9]{6}/.test(newVal)){
-					fetchPost("/api/Welcome_VerifyTotpLink", {
+					fetchPost(API.welcomeVerifyTotpLink, {
 						totp: newVal
 					}, (res) => {
 						if (res.status){

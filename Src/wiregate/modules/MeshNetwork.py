@@ -538,7 +538,7 @@ class MeshNetworkManager:
         Returns:
             Result dictionary with status and details
         """
-        from .Core import Configurations, Configuration
+        from .Core import Configurations
         from .DashboardConfig import DashboardConfig
         
         result = {
@@ -570,7 +570,6 @@ class MeshNetworkManager:
                 
                 if not node_a.is_external and node_a.id in Configurations:
                     try:
-                        config = Configurations[node_a.id]
                         # Add node_b as peer to node_a's configuration
                         peer_data = {
                             "public_key": node_b.public_key,
@@ -595,7 +594,6 @@ class MeshNetworkManager:
                 
                 if not node_b.is_external and node_b.id in Configurations:
                     try:
-                        config = Configurations[node_b.id]
                         # Add node_a as peer to node_b's configuration
                         peer_data = {
                             "public_key": node_a.public_key,

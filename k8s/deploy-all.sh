@@ -1,7 +1,7 @@
 #!/bin/bash
 # Complete WireGate Kubernetes deployment script
 
-set -e
+set -euo pipefail
 
 NAMESPACE="wiregate"
 
