@@ -4304,3 +4304,968 @@ Cannot find device "ifb-TP_94654"
 2026/06/10 12:31:17.644247 Found 0 filters to remove on ifb-TP_94654 for IP 10.234.0.2
 2026/06/10 12:31:17.648522 Successfully removed class 1:3322 on TP_94654
 2026/06/10 12:31:17.651155 Successfully removed rate limits for peer a2S+bhbhsKftM03eg2aAThm7UULZPa/3aOMd+x4nJSA= on interface TP_94654
+2026/06/10 12:45:29.812782 Starting traffic-weir...
+2026/06/10 12:45:29.812943 Acquired lock for nuking interface TF_95519
+2026/06/10 12:45:29.812973 Nuking all traffic control on interface TF_95519...
+2026/06/10 12:45:29.813750 NOTE: Removing ingress qdisc returned: Output: Error: Cannot find specified qdisc on specified device.
+ (may not exist)
+2026/06/10 12:45:29.814504 NOTE: Removing root qdisc returned: Output: Error: Cannot delete qdisc with handle of zero.
+ (may not exist)
+2026/06/10 12:45:29.816173 NOTE: Removing IFB qdisc returned: Output: Cannot find device "ifb-TF_95519"
+ (may not exist)
+2026/06/10 12:45:29.817908 NOTE: Removing IFB device returned: Output: Cannot find device "ifb-TF_95519"
+ (may not exist)
+2026/06/10 12:45:29.817997 Successfully nuked all traffic control on interface TF_95519
+2026/06/10 12:46:03.988821 Starting traffic-weir...
+2026/06/10 12:46:03.990191 Detected 64-bit rate limit support
+2026/06/10 12:46:03.990230 System supports 64-bit rate limits
+2026/06/10 12:46:03.990250 System capabilities: 64-bit rates: true, max rate: 4194303 Kbps, scheduler: htb
+2026/06/10 12:46:03.990269 Using manually selected scheduler type: htb
+2026/06/10 12:46:03.990294 Configuration: interface=TP_95544, peer=bmwFNWydXJ/T4OwK0dNMLx5pqXly+OoNkdBJo7yZP24=, upload-rate=5, download-rate=10, protocol=wg, remove=false
+2026/06/10 12:46:03.990318 Using provided allowed IPs: [10.104.0.2/32]
+2026/06/10 12:46:03.990337 Checking existing traffic control setup on main interface...
+2026/06/10 12:46:03.990360 Acquired lock for interface TP_95544
+2026/06/10 12:46:03.991076 Setting up htb qdisc on TP_95544...
+2026/06/10 12:46:03.991111 Setting up root HTB qdisc on TP_95544...
+2026/06/10 12:46:03.992372 Created root class 1:1 on TP_95544 with rate 10gbit
+2026/06/10 12:46:03.993050 Created default class 1:99 on TP_95544
+2026/06/10 12:46:03.994365 Successfully added dual-stack support to qdisc on TP_95544
+2026/06/10 12:46:03.994401 Successfully set up root qdisc on TP_95544
+2026/06/10 12:46:03.994423 Setting up download rate limit: 10 Kbps
+2026/06/10 12:46:03.994440 Acquired scheduler lock for device TP_95544
+2026/06/10 12:46:03.994457 Creating class on device TP_95544 with classID 1:7002 and rate 10 Kbps
+2026/06/10 12:46:03.995695 Successfully created class 1:7002 on device TP_95544
+2026/06/10 12:46:03.995772 Adding filters on device TP_95544 for peer 10.104.0.2/32 (upload: 0, download: 10)
+2026/06/10 12:46:03.995802 Adding download filter for 10.104.0.2/32 on TP_95544 (flowid 1:7002)
+2026/06/10 12:46:03.997987 Successfully added download filter for 10.104.0.2/32 on TP_95544
+2026/06/10 12:46:03.998027 Successfully added all filters for peer 10.104.0.2/32 on device TP_95544
+2026/06/10 12:46:03.998062 Setting up upload rate limit: 5 Kbps
+2026/06/10 12:46:03.998084 Setting up IFB device ifb-TP_95544 for interface TP_95544
+2026/06/10 12:46:03.999915 WARNING: IFB not supported, falling back to basic tc shaping
+2026/06/10 12:46:04.000007 Setting up basic tc shaping on TP_95544 for IP 10.104.0.2/32 at 5 Kbps
+2026/06/10 12:46:04.001589 Successfully configured rate limiting for peer bmwFNWydXJ/T4OwK0dNMLx5pqXly+OoNkdBJo7yZP24= on interface TP_95544
+2026/06/10 12:46:04.001664 === TC DEBUG: Current configuration on TP_95544 ===
+2026/06/10 12:46:04.002289 Qdisc:
+qdisc htb 1: root refcnt 2 r2q 10 default 0x99 direct_packets_stat 0 direct_qlen 1000
+qdisc ingress ffff: parent ffff:fff1 ---------------- 
+
+2026/06/10 12:46:04.002952 Classes:
+class htb 1:99 parent 1:1 prio 0 rate 10Gbit ceil 10Gbit burst 1251600b cburst 1251600b
+class htb 1:7002 parent 1:1 prio 0 rate 10Kbit ceil 10Kbit burst 15Kb cburst 1601b
+class htb 1:1 root rate 10Gbit ceil 10Gbit burst 1251600b cburst 1251600b
+
+2026/06/10 12:46:04.003588 Filters:
+filter parent 1: protocol ip pref 1 u32 chain 0 
+filter parent 1: protocol ip pref 1 u32 chain 0 fh 802: ht divisor 1 
+filter parent 1: protocol ip pref 1 u32 chain 0 fh 802::800 order 2048 key ht 802 bkt 0 flowid 1:7002 not_in_hw 
+  match 0a680002/ffffffff at 16
+filter parent 1: protocol ip pref 100 u32 chain 0 
+filter parent 1: protocol ip pref 100 u32 chain 0 fh 800: ht divisor 1 
+filter parent 1: protocol ip pref 100 u32 chain 0 fh 800::800 order 2048 key ht 800 bkt 0 flowid 1:99 not_in_hw 
+  match 00000000/00000000 at 0
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 fh 801: ht divisor 1 
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 fh 801::800 order 2048 key ht 801 bkt 0 flowid 1:99 not_in_hw 
+
+2026/06/10 12:46:04.004179 Ingress Filters:
+filter protocol ip pref 1 u32 chain 0 
+filter protocol ip pref 1 u32 chain 0 fh 800: ht divisor 1 
+filter protocol ip pref 1 u32 chain 0 fh 800::800 order 2048 key ht 800 bkt 0 flowid :1 not_in_hw 
+  match 0a680002/ffffffff at 12
+ police 0x1 rate 5Kbit burst 625b mtu 2Kb action drop overhead 0b 
+	ref 1 bind 1 
+
+
+2026/06/10 12:46:04.004238 === End TC DEBUG ===
+2026/06/10 12:46:04.005832 === TC DEBUG: Current configuration on ifb-TP_95544 ===
+2026/06/10 12:46:04.005877 Qdisc:
+Cannot find device "ifb-TP_95544"
+
+2026/06/10 12:46:04.007382 Classes:
+Cannot find device "ifb-TP_95544"
+
+2026/06/10 12:46:04.008895 Filters:
+Cannot find device "ifb-TP_95544"
+
+2026/06/10 12:46:04.008928 === End TC DEBUG for ifb-TP_95544 ===
+2026/06/10 12:46:05.172657 Starting traffic-weir...
+2026/06/10 12:46:05.174121 Detected 64-bit rate limit support
+2026/06/10 12:46:05.174182 System supports 64-bit rate limits
+2026/06/10 12:46:05.174207 System capabilities: 64-bit rates: true, max rate: 4194303 Kbps, scheduler: htb
+2026/06/10 12:46:05.174231 Using manually selected scheduler type: htb
+2026/06/10 12:46:05.174250 Configuration: interface=TP_95544, peer=bmwFNWydXJ/T4OwK0dNMLx5pqXly+OoNkdBJo7yZP24=, upload-rate=4194303, download-rate=4194303, protocol=wg, remove=true
+2026/06/10 12:46:05.174275 Using provided allowed IPs: [10.104.0.2/32]
+2026/06/10 12:46:05.174299 Resetting (removing) rate limits for peer bmwFNWydXJ/T4OwK0dNMLx5pqXly+OoNkdBJo7yZP24= on interface TP_95544...
+2026/06/10 12:46:05.174353 Starting rate limit removal for peer bmwFNWydXJ/T4OwK0dNMLx5pqXly+OoNkdBJo7yZP24= on TP_95544
+2026/06/10 12:46:05.175146 Found 0 filters to remove on TP_95544 for IP 10.104.0.2
+2026/06/10 12:46:05.177999 Found 0 filters to remove on ifb-TP_95544 for IP 10.104.0.2
+2026/06/10 12:46:05.182220 Successfully removed class 1:7002 on TP_95544
+2026/06/10 12:46:05.185358 Successfully removed rate limits for peer bmwFNWydXJ/T4OwK0dNMLx5pqXly+OoNkdBJo7yZP24= on interface TP_95544
+2026/06/10 12:46:05.268312 Starting traffic-weir...
+2026/06/10 12:46:05.268865 Acquired lock for nuking interface TP_95544
+2026/06/10 12:46:05.268889 Nuking all traffic control on interface TP_95544...
+2026/06/10 12:46:05.269609 Successfully removed ingress qdisc from TP_95544
+2026/06/10 12:46:05.270301 Successfully removed root qdisc from TP_95544
+2026/06/10 12:46:05.272036 NOTE: Removing IFB qdisc returned: Output: Cannot find device "ifb-TP_95544"
+ (may not exist)
+2026/06/10 12:46:05.273432 NOTE: Removing IFB device returned: Output: Cannot find device "ifb-TP_95544"
+ (may not exist)
+2026/06/10 12:46:05.273462 Successfully nuked all traffic control on interface TP_95544
+2026/06/10 12:46:06.319427 Starting traffic-weir...
+2026/06/10 12:46:06.320825 Detected 64-bit rate limit support
+2026/06/10 12:46:06.320870 System supports 64-bit rate limits
+2026/06/10 12:46:06.320906 System capabilities: 64-bit rates: true, max rate: 4194303 Kbps, scheduler: hfsc
+2026/06/10 12:46:06.320927 Using manually selected scheduler type: hfsc
+2026/06/10 12:46:06.320950 Configuration: interface=TP_95544, peer=bmwFNWydXJ/T4OwK0dNMLx5pqXly+OoNkdBJo7yZP24=, upload-rate=5, download-rate=10, protocol=wg, remove=false
+2026/06/10 12:46:06.320974 Using provided allowed IPs: [10.104.0.2/32]
+2026/06/10 12:46:06.320999 Checking existing traffic control setup on main interface...
+2026/06/10 12:46:06.321019 Acquired lock for interface TP_95544
+2026/06/10 12:46:06.321606 Setting up hfsc qdisc on TP_95544...
+2026/06/10 12:46:06.321648 Setting up root HFSC qdisc on TP_95544...
+2026/06/10 12:46:06.323032 Created root class 1:1 on TP_95544 with rate 10gbit
+2026/06/10 12:46:06.323593 Created default class 1:99 on TP_95544
+2026/06/10 12:46:06.324732 Successfully added dual-stack support to qdisc on TP_95544
+2026/06/10 12:46:06.324775 Successfully set up root qdisc on TP_95544
+2026/06/10 12:46:06.324804 Setting up download rate limit: 10 Kbps
+2026/06/10 12:46:06.324835 Acquired scheduler lock for device TP_95544
+2026/06/10 12:46:06.324857 Creating class on device TP_95544 with classID 1:7002 and rate 10 Kbps
+2026/06/10 12:46:06.325964 Successfully created class 1:7002 on device TP_95544
+2026/06/10 12:46:06.326033 Adding filters on device TP_95544 for peer 10.104.0.2/32 (upload: 0, download: 10)
+2026/06/10 12:46:06.326058 Adding download filter for 10.104.0.2/32 on TP_95544 (flowid 1:7002)
+2026/06/10 12:46:06.328230 Successfully added download filter for 10.104.0.2/32 on TP_95544
+2026/06/10 12:46:06.328270 Successfully added all filters for peer 10.104.0.2/32 on device TP_95544
+2026/06/10 12:46:06.328292 Setting up upload rate limit: 5 Kbps
+2026/06/10 12:46:06.328313 Setting up IFB device ifb-TP_95544 for interface TP_95544
+2026/06/10 12:46:06.329919 WARNING: IFB not supported, falling back to basic tc shaping
+2026/06/10 12:46:06.329963 Setting up basic tc shaping on TP_95544 for IP 10.104.0.2/32 at 5 Kbps
+2026/06/10 12:46:06.331344 Successfully configured rate limiting for peer bmwFNWydXJ/T4OwK0dNMLx5pqXly+OoNkdBJo7yZP24= on interface TP_95544
+2026/06/10 12:46:06.331420 === TC DEBUG: Current configuration on TP_95544 ===
+2026/06/10 12:46:06.332102 Qdisc:
+qdisc hfsc 1: root refcnt 2 default 99 
+qdisc ingress ffff: parent ffff:fff1 ---------------- 
+
+2026/06/10 12:46:06.332891 Classes:
+class hfsc 1: root 
+class hfsc 1:99 parent 1:1 ls m1 0bit d 0us m2 10Gbit ul m1 0bit d 0us m2 10Gbit 
+class hfsc 1:1 parent 1: ls m1 0bit d 0us m2 10Gbit ul m1 0bit d 0us m2 10Gbit 
+class hfsc 1:7002 parent 1:1 ls m1 0bit d 0us m2 10Kbit ul m1 0bit d 0us m2 10Kbit 
+
+2026/06/10 12:46:06.333557 Filters:
+filter parent 1: protocol ip pref 1 u32 chain 0 
+filter parent 1: protocol ip pref 1 u32 chain 0 fh 802: ht divisor 1 
+filter parent 1: protocol ip pref 1 u32 chain 0 fh 802::800 order 2048 key ht 802 bkt 0 flowid 1:7002 not_in_hw 
+  match 0a680002/ffffffff at 16
+filter parent 1: protocol ip pref 100 u32 chain 0 
+filter parent 1: protocol ip pref 100 u32 chain 0 fh 800: ht divisor 1 
+filter parent 1: protocol ip pref 100 u32 chain 0 fh 800::800 order 2048 key ht 800 bkt 0 flowid 1:99 not_in_hw 
+  match 00000000/00000000 at 0
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 fh 801: ht divisor 1 
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 fh 801::800 order 2048 key ht 801 bkt 0 flowid 1:99 not_in_hw 
+
+2026/06/10 12:46:06.334312 Ingress Filters:
+filter protocol ip pref 1 u32 chain 0 
+filter protocol ip pref 1 u32 chain 0 fh 800: ht divisor 1 
+filter protocol ip pref 1 u32 chain 0 fh 800::800 order 2048 key ht 800 bkt 0 flowid :1 not_in_hw 
+  match 0a680002/ffffffff at 12
+ police 0x1 rate 5Kbit burst 625b mtu 2Kb action drop overhead 0b 
+	ref 1 bind 1 
+
+
+2026/06/10 12:46:06.334381 === End TC DEBUG ===
+2026/06/10 12:46:06.336112 === TC DEBUG: Current configuration on ifb-TP_95544 ===
+2026/06/10 12:46:06.336196 Qdisc:
+Cannot find device "ifb-TP_95544"
+
+2026/06/10 12:46:06.337721 Classes:
+Cannot find device "ifb-TP_95544"
+
+2026/06/10 12:46:06.339206 Filters:
+Cannot find device "ifb-TP_95544"
+
+2026/06/10 12:46:06.339258 === End TC DEBUG for ifb-TP_95544 ===
+2026/06/10 12:46:07.504173 Starting traffic-weir...
+2026/06/10 12:46:07.505660 Detected 64-bit rate limit support
+2026/06/10 12:46:07.505697 System supports 64-bit rate limits
+2026/06/10 12:46:07.505718 System capabilities: 64-bit rates: true, max rate: 4194303 Kbps, scheduler: hfsc
+2026/06/10 12:46:07.505750 Using manually selected scheduler type: hfsc
+2026/06/10 12:46:07.505787 Configuration: interface=TP_95544, peer=bmwFNWydXJ/T4OwK0dNMLx5pqXly+OoNkdBJo7yZP24=, upload-rate=4194303, download-rate=4194303, protocol=wg, remove=true
+2026/06/10 12:46:07.505819 Using provided allowed IPs: [10.104.0.2/32]
+2026/06/10 12:46:07.505847 Resetting (removing) rate limits for peer bmwFNWydXJ/T4OwK0dNMLx5pqXly+OoNkdBJo7yZP24= on interface TP_95544...
+2026/06/10 12:46:07.505894 Starting rate limit removal for peer bmwFNWydXJ/T4OwK0dNMLx5pqXly+OoNkdBJo7yZP24= on TP_95544
+2026/06/10 12:46:07.506572 Found 0 filters to remove on TP_95544 for IP 10.104.0.2
+2026/06/10 12:46:07.509251 Found 0 filters to remove on ifb-TP_95544 for IP 10.104.0.2
+2026/06/10 12:46:07.513206 Successfully removed class 1:7002 on TP_95544
+2026/06/10 12:46:07.515871 Successfully removed rate limits for peer bmwFNWydXJ/T4OwK0dNMLx5pqXly+OoNkdBJo7yZP24= on interface TP_95544
+2026/06/10 12:48:09.473678 Starting traffic-weir...
+2026/06/10 12:48:09.473836 Acquired lock for nuking interface TF_95679
+2026/06/10 12:48:09.473860 Nuking all traffic control on interface TF_95679...
+2026/06/10 12:48:09.474599 NOTE: Removing ingress qdisc returned: Output: Error: Cannot find specified qdisc on specified device.
+ (may not exist)
+2026/06/10 12:48:09.475293 NOTE: Removing root qdisc returned: Output: Error: Cannot delete qdisc with handle of zero.
+ (may not exist)
+2026/06/10 12:48:09.476936 NOTE: Removing IFB qdisc returned: Output: Cannot find device "ifb-TF_95679"
+ (may not exist)
+2026/06/10 12:48:09.478375 NOTE: Removing IFB device returned: Output: Cannot find device "ifb-TF_95679"
+ (may not exist)
+2026/06/10 12:48:09.478414 Successfully nuked all traffic control on interface TF_95679
+2026/06/10 12:48:43.691893 Starting traffic-weir...
+2026/06/10 12:48:43.693345 Detected 64-bit rate limit support
+2026/06/10 12:48:43.693392 System supports 64-bit rate limits
+2026/06/10 12:48:43.693429 System capabilities: 64-bit rates: true, max rate: 4194303 Kbps, scheduler: htb
+2026/06/10 12:48:43.693449 Using manually selected scheduler type: htb
+2026/06/10 12:48:43.693469 Configuration: interface=TP_95703, peer=VX/MZKsOZRd5hBcnXLi8Lv0YmA40Kg0T9p1PbkfMXQY=, upload-rate=5, download-rate=10, protocol=wg, remove=false
+2026/06/10 12:48:43.693493 Using provided allowed IPs: [10.8.0.2/32]
+2026/06/10 12:48:43.693511 Checking existing traffic control setup on main interface...
+2026/06/10 12:48:43.693527 Acquired lock for interface TP_95703
+2026/06/10 12:48:43.694212 Setting up htb qdisc on TP_95703...
+2026/06/10 12:48:43.694266 Setting up root HTB qdisc on TP_95703...
+2026/06/10 12:48:43.695520 Created root class 1:1 on TP_95703 with rate 10gbit
+2026/06/10 12:48:43.696162 Created default class 1:99 on TP_95703
+2026/06/10 12:48:43.697388 Successfully added dual-stack support to qdisc on TP_95703
+2026/06/10 12:48:43.697425 Successfully set up root qdisc on TP_95703
+2026/06/10 12:48:43.697444 Setting up download rate limit: 10 Kbps
+2026/06/10 12:48:43.697463 Acquired scheduler lock for device TP_95703
+2026/06/10 12:48:43.697486 Creating class on device TP_95703 with classID 1:94f2 and rate 10 Kbps
+2026/06/10 12:48:43.698778 Successfully created class 1:94f2 on device TP_95703
+2026/06/10 12:48:43.698826 Adding filters on device TP_95703 for peer 10.8.0.2/32 (upload: 0, download: 10)
+2026/06/10 12:48:43.698866 Adding download filter for 10.8.0.2/32 on TP_95703 (flowid 1:94f2)
+2026/06/10 12:48:43.701232 Successfully added download filter for 10.8.0.2/32 on TP_95703
+2026/06/10 12:48:43.701299 Successfully added all filters for peer 10.8.0.2/32 on device TP_95703
+2026/06/10 12:48:43.701326 Setting up upload rate limit: 5 Kbps
+2026/06/10 12:48:43.701355 Setting up IFB device ifb-TP_95703 for interface TP_95703
+2026/06/10 12:48:43.703241 WARNING: IFB not supported, falling back to basic tc shaping
+2026/06/10 12:48:43.703364 Setting up basic tc shaping on TP_95703 for IP 10.8.0.2/32 at 5 Kbps
+2026/06/10 12:48:43.704958 Successfully configured rate limiting for peer VX/MZKsOZRd5hBcnXLi8Lv0YmA40Kg0T9p1PbkfMXQY= on interface TP_95703
+2026/06/10 12:48:43.705036 === TC DEBUG: Current configuration on TP_95703 ===
+2026/06/10 12:48:43.705755 Qdisc:
+qdisc htb 1: root refcnt 2 r2q 10 default 0x99 direct_packets_stat 0 direct_qlen 1000
+qdisc ingress ffff: parent ffff:fff1 ---------------- 
+
+2026/06/10 12:48:43.706364 Classes:
+class htb 1:94f2 parent 1:1 prio 0 rate 10Kbit ceil 10Kbit burst 15Kb cburst 1601b
+class htb 1:99 parent 1:1 prio 0 rate 10Gbit ceil 10Gbit burst 1251600b cburst 1251600b
+class htb 1:1 root rate 10Gbit ceil 10Gbit burst 1251600b cburst 1251600b
+
+2026/06/10 12:48:43.706972 Filters:
+filter parent 1: protocol ip pref 1 u32 chain 0 
+filter parent 1: protocol ip pref 1 u32 chain 0 fh 802: ht divisor 1 
+filter parent 1: protocol ip pref 1 u32 chain 0 fh 802::800 order 2048 key ht 802 bkt 0 flowid 1:94f2 not_in_hw 
+  match 0a080002/ffffffff at 16
+filter parent 1: protocol ip pref 100 u32 chain 0 
+filter parent 1: protocol ip pref 100 u32 chain 0 fh 800: ht divisor 1 
+filter parent 1: protocol ip pref 100 u32 chain 0 fh 800::800 order 2048 key ht 800 bkt 0 flowid 1:99 not_in_hw 
+  match 00000000/00000000 at 0
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 fh 801: ht divisor 1 
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 fh 801::800 order 2048 key ht 801 bkt 0 flowid 1:99 not_in_hw 
+
+2026/06/10 12:48:43.707717 Ingress Filters:
+filter protocol ip pref 1 u32 chain 0 
+filter protocol ip pref 1 u32 chain 0 fh 800: ht divisor 1 
+filter protocol ip pref 1 u32 chain 0 fh 800::800 order 2048 key ht 800 bkt 0 flowid :1 not_in_hw 
+  match 0a080002/ffffffff at 12
+ police 0x1 rate 5Kbit burst 625b mtu 2Kb action drop overhead 0b 
+	ref 1 bind 1 
+
+
+2026/06/10 12:48:43.707769 === End TC DEBUG ===
+2026/06/10 12:48:43.709328 === TC DEBUG: Current configuration on ifb-TP_95703 ===
+2026/06/10 12:48:43.709368 Qdisc:
+Cannot find device "ifb-TP_95703"
+
+2026/06/10 12:48:43.710835 Classes:
+Cannot find device "ifb-TP_95703"
+
+2026/06/10 12:48:43.712358 Filters:
+Cannot find device "ifb-TP_95703"
+
+2026/06/10 12:48:43.712411 === End TC DEBUG for ifb-TP_95703 ===
+2026/06/10 12:48:44.875277 Starting traffic-weir...
+2026/06/10 12:48:44.876788 Detected 64-bit rate limit support
+2026/06/10 12:48:44.876834 System supports 64-bit rate limits
+2026/06/10 12:48:44.876864 System capabilities: 64-bit rates: true, max rate: 4194303 Kbps, scheduler: htb
+2026/06/10 12:48:44.876894 Using manually selected scheduler type: htb
+2026/06/10 12:48:44.876917 Configuration: interface=TP_95703, peer=VX/MZKsOZRd5hBcnXLi8Lv0YmA40Kg0T9p1PbkfMXQY=, upload-rate=4194303, download-rate=4194303, protocol=wg, remove=true
+2026/06/10 12:48:44.876950 Using provided allowed IPs: [10.8.0.2/32]
+2026/06/10 12:48:44.876977 Resetting (removing) rate limits for peer VX/MZKsOZRd5hBcnXLi8Lv0YmA40Kg0T9p1PbkfMXQY= on interface TP_95703...
+2026/06/10 12:48:44.877024 Starting rate limit removal for peer VX/MZKsOZRd5hBcnXLi8Lv0YmA40Kg0T9p1PbkfMXQY= on TP_95703
+2026/06/10 12:48:44.877838 Found 0 filters to remove on TP_95703 for IP 10.8.0.2
+2026/06/10 12:48:44.880614 Found 0 filters to remove on ifb-TP_95703 for IP 10.8.0.2
+2026/06/10 12:48:44.884692 Successfully removed class 1:94f2 on TP_95703
+2026/06/10 12:48:44.887894 Successfully removed rate limits for peer VX/MZKsOZRd5hBcnXLi8Lv0YmA40Kg0T9p1PbkfMXQY= on interface TP_95703
+2026/06/10 12:48:44.970106 Starting traffic-weir...
+2026/06/10 12:48:44.970246 Acquired lock for nuking interface TP_95703
+2026/06/10 12:48:44.970287 Nuking all traffic control on interface TP_95703...
+2026/06/10 12:48:44.971224 Successfully removed ingress qdisc from TP_95703
+2026/06/10 12:48:44.972000 Successfully removed root qdisc from TP_95703
+2026/06/10 12:48:44.973588 NOTE: Removing IFB qdisc returned: Output: Cannot find device "ifb-TP_95703"
+ (may not exist)
+2026/06/10 12:48:44.975013 NOTE: Removing IFB device returned: Output: Cannot find device "ifb-TP_95703"
+ (may not exist)
+2026/06/10 12:48:44.975055 Successfully nuked all traffic control on interface TP_95703
+2026/06/10 12:48:46.014151 Starting traffic-weir...
+2026/06/10 12:48:46.015580 Detected 64-bit rate limit support
+2026/06/10 12:48:46.015626 System supports 64-bit rate limits
+2026/06/10 12:48:46.015652 System capabilities: 64-bit rates: true, max rate: 4194303 Kbps, scheduler: hfsc
+2026/06/10 12:48:46.015672 Using manually selected scheduler type: hfsc
+2026/06/10 12:48:46.015694 Configuration: interface=TP_95703, peer=VX/MZKsOZRd5hBcnXLi8Lv0YmA40Kg0T9p1PbkfMXQY=, upload-rate=5, download-rate=10, protocol=wg, remove=false
+2026/06/10 12:48:46.015734 Using provided allowed IPs: [10.8.0.2/32]
+2026/06/10 12:48:46.015759 Checking existing traffic control setup on main interface...
+2026/06/10 12:48:46.015783 Acquired lock for interface TP_95703
+2026/06/10 12:48:46.016466 Setting up hfsc qdisc on TP_95703...
+2026/06/10 12:48:46.016506 Setting up root HFSC qdisc on TP_95703...
+2026/06/10 12:48:46.018038 Created root class 1:1 on TP_95703 with rate 10gbit
+2026/06/10 12:48:46.018699 Created default class 1:99 on TP_95703
+2026/06/10 12:48:46.020200 Successfully added dual-stack support to qdisc on TP_95703
+2026/06/10 12:48:46.020280 Successfully set up root qdisc on TP_95703
+2026/06/10 12:48:46.020310 Setting up download rate limit: 10 Kbps
+2026/06/10 12:48:46.020335 Acquired scheduler lock for device TP_95703
+2026/06/10 12:48:46.020360 Creating class on device TP_95703 with classID 1:94f2 and rate 10 Kbps
+2026/06/10 12:48:46.021649 Successfully created class 1:94f2 on device TP_95703
+2026/06/10 12:48:46.021700 Adding filters on device TP_95703 for peer 10.8.0.2/32 (upload: 0, download: 10)
+2026/06/10 12:48:46.021769 Adding download filter for 10.8.0.2/32 on TP_95703 (flowid 1:94f2)
+2026/06/10 12:48:46.023899 Successfully added download filter for 10.8.0.2/32 on TP_95703
+2026/06/10 12:48:46.023948 Successfully added all filters for peer 10.8.0.2/32 on device TP_95703
+2026/06/10 12:48:46.023980 Setting up upload rate limit: 5 Kbps
+2026/06/10 12:48:46.024001 Setting up IFB device ifb-TP_95703 for interface TP_95703
+2026/06/10 12:48:46.025624 WARNING: IFB not supported, falling back to basic tc shaping
+2026/06/10 12:48:46.025667 Setting up basic tc shaping on TP_95703 for IP 10.8.0.2/32 at 5 Kbps
+2026/06/10 12:48:46.026938 Successfully configured rate limiting for peer VX/MZKsOZRd5hBcnXLi8Lv0YmA40Kg0T9p1PbkfMXQY= on interface TP_95703
+2026/06/10 12:48:46.026997 === TC DEBUG: Current configuration on TP_95703 ===
+2026/06/10 12:48:46.027576 Qdisc:
+qdisc hfsc 1: root refcnt 2 default 99 
+qdisc ingress ffff: parent ffff:fff1 ---------------- 
+
+2026/06/10 12:48:46.028243 Classes:
+class hfsc 1: root 
+class hfsc 1:99 parent 1:1 ls m1 0bit d 0us m2 10Gbit ul m1 0bit d 0us m2 10Gbit 
+class hfsc 1:94f2 parent 1:1 ls m1 0bit d 0us m2 10Kbit ul m1 0bit d 0us m2 10Kbit 
+class hfsc 1:1 parent 1: ls m1 0bit d 0us m2 10Gbit ul m1 0bit d 0us m2 10Gbit 
+
+2026/06/10 12:48:46.028852 Filters:
+filter parent 1: protocol ip pref 1 u32 chain 0 
+filter parent 1: protocol ip pref 1 u32 chain 0 fh 802: ht divisor 1 
+filter parent 1: protocol ip pref 1 u32 chain 0 fh 802::800 order 2048 key ht 802 bkt 0 flowid 1:94f2 not_in_hw 
+  match 0a080002/ffffffff at 16
+filter parent 1: protocol ip pref 100 u32 chain 0 
+filter parent 1: protocol ip pref 100 u32 chain 0 fh 800: ht divisor 1 
+filter parent 1: protocol ip pref 100 u32 chain 0 fh 800::800 order 2048 key ht 800 bkt 0 flowid 1:99 not_in_hw 
+  match 00000000/00000000 at 0
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 fh 801: ht divisor 1 
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 fh 801::800 order 2048 key ht 801 bkt 0 flowid 1:99 not_in_hw 
+
+2026/06/10 12:48:46.029465 Ingress Filters:
+filter protocol ip pref 1 u32 chain 0 
+filter protocol ip pref 1 u32 chain 0 fh 800: ht divisor 1 
+filter protocol ip pref 1 u32 chain 0 fh 800::800 order 2048 key ht 800 bkt 0 flowid :1 not_in_hw 
+  match 0a080002/ffffffff at 12
+ police 0x1 rate 5Kbit burst 625b mtu 2Kb action drop overhead 0b 
+	ref 1 bind 1 
+
+
+2026/06/10 12:48:46.029511 === End TC DEBUG ===
+2026/06/10 12:48:46.031136 === TC DEBUG: Current configuration on ifb-TP_95703 ===
+2026/06/10 12:48:46.031187 Qdisc:
+Cannot find device "ifb-TP_95703"
+
+2026/06/10 12:48:46.032765 Classes:
+Cannot find device "ifb-TP_95703"
+
+2026/06/10 12:48:46.034383 Filters:
+Cannot find device "ifb-TP_95703"
+
+2026/06/10 12:48:46.034437 === End TC DEBUG for ifb-TP_95703 ===
+2026/06/10 12:48:47.197992 Starting traffic-weir...
+2026/06/10 12:48:47.199387 Detected 64-bit rate limit support
+2026/06/10 12:48:47.199471 System supports 64-bit rate limits
+2026/06/10 12:48:47.199502 System capabilities: 64-bit rates: true, max rate: 4194303 Kbps, scheduler: hfsc
+2026/06/10 12:48:47.199526 Using manually selected scheduler type: hfsc
+2026/06/10 12:48:47.199550 Configuration: interface=TP_95703, peer=VX/MZKsOZRd5hBcnXLi8Lv0YmA40Kg0T9p1PbkfMXQY=, upload-rate=4194303, download-rate=4194303, protocol=wg, remove=true
+2026/06/10 12:48:47.199620 Using provided allowed IPs: [10.8.0.2/32]
+2026/06/10 12:48:47.199657 Resetting (removing) rate limits for peer VX/MZKsOZRd5hBcnXLi8Lv0YmA40Kg0T9p1PbkfMXQY= on interface TP_95703...
+2026/06/10 12:48:47.199706 Starting rate limit removal for peer VX/MZKsOZRd5hBcnXLi8Lv0YmA40Kg0T9p1PbkfMXQY= on TP_95703
+2026/06/10 12:48:47.200949 Found 0 filters to remove on TP_95703 for IP 10.8.0.2
+2026/06/10 12:48:47.204067 Found 0 filters to remove on ifb-TP_95703 for IP 10.8.0.2
+2026/06/10 12:48:47.208322 Successfully removed class 1:94f2 on TP_95703
+2026/06/10 12:48:47.210839 Successfully removed rate limits for peer VX/MZKsOZRd5hBcnXLi8Lv0YmA40Kg0T9p1PbkfMXQY= on interface TP_95703
+2026/06/10 12:59:26.076550 Starting traffic-weir...
+2026/06/10 12:59:26.076700 Acquired lock for nuking interface TF_96356
+2026/06/10 12:59:26.076727 Nuking all traffic control on interface TF_96356...
+2026/06/10 12:59:26.077563 NOTE: Removing ingress qdisc returned: Output: Error: Cannot find specified qdisc on specified device.
+ (may not exist)
+2026/06/10 12:59:26.078245 NOTE: Removing root qdisc returned: Output: Error: Cannot delete qdisc with handle of zero.
+ (may not exist)
+2026/06/10 12:59:26.079854 NOTE: Removing IFB qdisc returned: Output: Cannot find device "ifb-TF_96356"
+ (may not exist)
+2026/06/10 12:59:26.081244 NOTE: Removing IFB device returned: Output: Cannot find device "ifb-TF_96356"
+ (may not exist)
+2026/06/10 12:59:26.081290 Successfully nuked all traffic control on interface TF_96356
+2026/06/10 13:00:00.253079 Starting traffic-weir...
+2026/06/10 13:00:00.254620 Detected 64-bit rate limit support
+2026/06/10 13:00:00.254676 System supports 64-bit rate limits
+2026/06/10 13:00:00.254701 System capabilities: 64-bit rates: true, max rate: 4194303 Kbps, scheduler: htb
+2026/06/10 13:00:00.254723 Using manually selected scheduler type: htb
+2026/06/10 13:00:00.254748 Configuration: interface=TP_96380, peer=jJxeNDy6pJOKIC5WZ4aspOcawgUUzrxQonJmf48qLzw=, upload-rate=5, download-rate=10, protocol=wg, remove=false
+2026/06/10 13:00:00.254778 Using provided allowed IPs: [10.175.0.2/32]
+2026/06/10 13:00:00.254804 Checking existing traffic control setup on main interface...
+2026/06/10 13:00:00.254826 Acquired lock for interface TP_96380
+2026/06/10 13:00:00.255472 Setting up htb qdisc on TP_96380...
+2026/06/10 13:00:00.255527 Setting up root HTB qdisc on TP_96380...
+2026/06/10 13:00:00.256760 Created root class 1:1 on TP_96380 with rate 10gbit
+2026/06/10 13:00:00.257705 Created default class 1:99 on TP_96380
+2026/06/10 13:00:00.259451 Successfully added dual-stack support to qdisc on TP_96380
+2026/06/10 13:00:00.259572 Successfully set up root qdisc on TP_96380
+2026/06/10 13:00:00.259607 Setting up download rate limit: 10 Kbps
+2026/06/10 13:00:00.259632 Acquired scheduler lock for device TP_96380
+2026/06/10 13:00:00.259655 Creating class on device TP_96380 with classID 1:2892 and rate 10 Kbps
+2026/06/10 13:00:00.261032 Successfully created class 1:2892 on device TP_96380
+2026/06/10 13:00:00.261078 Adding filters on device TP_96380 for peer 10.175.0.2/32 (upload: 0, download: 10)
+2026/06/10 13:00:00.261108 Adding download filter for 10.175.0.2/32 on TP_96380 (flowid 1:2892)
+2026/06/10 13:00:00.263327 Successfully added download filter for 10.175.0.2/32 on TP_96380
+2026/06/10 13:00:00.263381 Successfully added all filters for peer 10.175.0.2/32 on device TP_96380
+2026/06/10 13:00:00.263418 Setting up upload rate limit: 5 Kbps
+2026/06/10 13:00:00.263449 Setting up IFB device ifb-TP_96380 for interface TP_96380
+2026/06/10 13:00:00.265279 WARNING: IFB not supported, falling back to basic tc shaping
+2026/06/10 13:00:00.265399 Setting up basic tc shaping on TP_96380 for IP 10.175.0.2/32 at 5 Kbps
+2026/06/10 13:00:00.267225 Successfully configured rate limiting for peer jJxeNDy6pJOKIC5WZ4aspOcawgUUzrxQonJmf48qLzw= on interface TP_96380
+2026/06/10 13:00:00.267324 === TC DEBUG: Current configuration on TP_96380 ===
+2026/06/10 13:00:00.268135 Qdisc:
+qdisc htb 1: root refcnt 2 r2q 10 default 0x99 direct_packets_stat 0 direct_qlen 1000
+qdisc ingress ffff: parent ffff:fff1 ---------------- 
+
+2026/06/10 13:00:00.268846 Classes:
+class htb 1:99 parent 1:1 prio 0 rate 10Gbit ceil 10Gbit burst 1251600b cburst 1251600b
+class htb 1:2892 parent 1:1 prio 0 rate 10Kbit ceil 10Kbit burst 15Kb cburst 1601b
+class htb 1:1 root rate 10Gbit ceil 10Gbit burst 1251600b cburst 1251600b
+
+2026/06/10 13:00:00.269544 Filters:
+filter parent 1: protocol ip pref 1 u32 chain 0 
+filter parent 1: protocol ip pref 1 u32 chain 0 fh 802: ht divisor 1 
+filter parent 1: protocol ip pref 1 u32 chain 0 fh 802::800 order 2048 key ht 802 bkt 0 flowid 1:2892 not_in_hw 
+  match 0aaf0002/ffffffff at 16
+filter parent 1: protocol ip pref 100 u32 chain 0 
+filter parent 1: protocol ip pref 100 u32 chain 0 fh 800: ht divisor 1 
+filter parent 1: protocol ip pref 100 u32 chain 0 fh 800::800 order 2048 key ht 800 bkt 0 flowid 1:99 not_in_hw 
+  match 00000000/00000000 at 0
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 fh 801: ht divisor 1 
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 fh 801::800 order 2048 key ht 801 bkt 0 flowid 1:99 not_in_hw 
+
+2026/06/10 13:00:00.270224 Ingress Filters:
+filter protocol ip pref 1 u32 chain 0 
+filter protocol ip pref 1 u32 chain 0 fh 800: ht divisor 1 
+filter protocol ip pref 1 u32 chain 0 fh 800::800 order 2048 key ht 800 bkt 0 flowid :1 not_in_hw 
+  match 0aaf0002/ffffffff at 12
+ police 0x1 rate 5Kbit burst 625b mtu 2Kb action drop overhead 0b 
+	ref 1 bind 1 
+
+
+2026/06/10 13:00:00.270275 === End TC DEBUG ===
+2026/06/10 13:00:00.271889 === TC DEBUG: Current configuration on ifb-TP_96380 ===
+2026/06/10 13:00:00.271959 Qdisc:
+Cannot find device "ifb-TP_96380"
+
+2026/06/10 13:00:00.273917 Classes:
+Cannot find device "ifb-TP_96380"
+
+2026/06/10 13:00:00.276171 Filters:
+Cannot find device "ifb-TP_96380"
+
+2026/06/10 13:00:00.276255 === End TC DEBUG for ifb-TP_96380 ===
+2026/06/10 13:00:01.446868 Starting traffic-weir...
+2026/06/10 13:00:01.448335 Detected 64-bit rate limit support
+2026/06/10 13:00:01.448388 System supports 64-bit rate limits
+2026/06/10 13:00:01.448415 System capabilities: 64-bit rates: true, max rate: 4194303 Kbps, scheduler: htb
+2026/06/10 13:00:01.448441 Using manually selected scheduler type: htb
+2026/06/10 13:00:01.448465 Configuration: interface=TP_96380, peer=jJxeNDy6pJOKIC5WZ4aspOcawgUUzrxQonJmf48qLzw=, upload-rate=4194303, download-rate=4194303, protocol=wg, remove=true
+2026/06/10 13:00:01.448496 Using provided allowed IPs: [10.175.0.2/32]
+2026/06/10 13:00:01.448522 Resetting (removing) rate limits for peer jJxeNDy6pJOKIC5WZ4aspOcawgUUzrxQonJmf48qLzw= on interface TP_96380...
+2026/06/10 13:00:01.448571 Starting rate limit removal for peer jJxeNDy6pJOKIC5WZ4aspOcawgUUzrxQonJmf48qLzw= on TP_96380
+2026/06/10 13:00:01.449394 Found 0 filters to remove on TP_96380 for IP 10.175.0.2
+2026/06/10 13:00:01.452206 Found 0 filters to remove on ifb-TP_96380 for IP 10.175.0.2
+2026/06/10 13:00:01.456620 Successfully removed class 1:2892 on TP_96380
+2026/06/10 13:00:01.459987 Successfully removed rate limits for peer jJxeNDy6pJOKIC5WZ4aspOcawgUUzrxQonJmf48qLzw= on interface TP_96380
+2026/06/10 13:00:01.543283 Starting traffic-weir...
+2026/06/10 13:00:01.543413 Acquired lock for nuking interface TP_96380
+2026/06/10 13:00:01.543439 Nuking all traffic control on interface TP_96380...
+2026/06/10 13:00:01.544214 Successfully removed ingress qdisc from TP_96380
+2026/06/10 13:00:01.544979 Successfully removed root qdisc from TP_96380
+2026/06/10 13:00:01.546655 NOTE: Removing IFB qdisc returned: Output: Cannot find device "ifb-TP_96380"
+ (may not exist)
+2026/06/10 13:00:01.548201 NOTE: Removing IFB device returned: Output: Cannot find device "ifb-TP_96380"
+ (may not exist)
+2026/06/10 13:00:01.548248 Successfully nuked all traffic control on interface TP_96380
+2026/06/10 13:00:02.593728 Starting traffic-weir...
+2026/06/10 13:00:02.595210 Detected 64-bit rate limit support
+2026/06/10 13:00:02.595266 System supports 64-bit rate limits
+2026/06/10 13:00:02.595294 System capabilities: 64-bit rates: true, max rate: 4194303 Kbps, scheduler: hfsc
+2026/06/10 13:00:02.595346 Using manually selected scheduler type: hfsc
+2026/06/10 13:00:02.595371 Configuration: interface=TP_96380, peer=jJxeNDy6pJOKIC5WZ4aspOcawgUUzrxQonJmf48qLzw=, upload-rate=5, download-rate=10, protocol=wg, remove=false
+2026/06/10 13:00:02.595397 Using provided allowed IPs: [10.175.0.2/32]
+2026/06/10 13:00:02.595421 Checking existing traffic control setup on main interface...
+2026/06/10 13:00:02.595449 Acquired lock for interface TP_96380
+2026/06/10 13:00:02.596081 Setting up hfsc qdisc on TP_96380...
+2026/06/10 13:00:02.596121 Setting up root HFSC qdisc on TP_96380...
+2026/06/10 13:00:02.597375 Created root class 1:1 on TP_96380 with rate 10gbit
+2026/06/10 13:00:02.597978 Created default class 1:99 on TP_96380
+2026/06/10 13:00:02.599136 Successfully added dual-stack support to qdisc on TP_96380
+2026/06/10 13:00:02.599181 Successfully set up root qdisc on TP_96380
+2026/06/10 13:00:02.599213 Setting up download rate limit: 10 Kbps
+2026/06/10 13:00:02.599239 Acquired scheduler lock for device TP_96380
+2026/06/10 13:00:02.599267 Creating class on device TP_96380 with classID 1:2892 and rate 10 Kbps
+2026/06/10 13:00:02.600416 Successfully created class 1:2892 on device TP_96380
+2026/06/10 13:00:02.600459 Adding filters on device TP_96380 for peer 10.175.0.2/32 (upload: 0, download: 10)
+2026/06/10 13:00:02.600488 Adding download filter for 10.175.0.2/32 on TP_96380 (flowid 1:2892)
+2026/06/10 13:00:02.602573 Successfully added download filter for 10.175.0.2/32 on TP_96380
+2026/06/10 13:00:02.602622 Successfully added all filters for peer 10.175.0.2/32 on device TP_96380
+2026/06/10 13:00:02.602646 Setting up upload rate limit: 5 Kbps
+2026/06/10 13:00:02.602667 Setting up IFB device ifb-TP_96380 for interface TP_96380
+2026/06/10 13:00:02.604271 WARNING: IFB not supported, falling back to basic tc shaping
+2026/06/10 13:00:02.604329 Setting up basic tc shaping on TP_96380 for IP 10.175.0.2/32 at 5 Kbps
+2026/06/10 13:00:02.605650 Successfully configured rate limiting for peer jJxeNDy6pJOKIC5WZ4aspOcawgUUzrxQonJmf48qLzw= on interface TP_96380
+2026/06/10 13:00:02.605732 === TC DEBUG: Current configuration on TP_96380 ===
+2026/06/10 13:00:02.606319 Qdisc:
+qdisc hfsc 1: root refcnt 2 default 99 
+qdisc ingress ffff: parent ffff:fff1 ---------------- 
+
+2026/06/10 13:00:02.607056 Classes:
+class hfsc 1: root 
+class hfsc 1:99 parent 1:1 ls m1 0bit d 0us m2 10Gbit ul m1 0bit d 0us m2 10Gbit 
+class hfsc 1:1 parent 1: ls m1 0bit d 0us m2 10Gbit ul m1 0bit d 0us m2 10Gbit 
+class hfsc 1:2892 parent 1:1 ls m1 0bit d 0us m2 10Kbit ul m1 0bit d 0us m2 10Kbit 
+
+2026/06/10 13:00:02.607946 Filters:
+filter parent 1: protocol ip pref 1 u32 chain 0 
+filter parent 1: protocol ip pref 1 u32 chain 0 fh 802: ht divisor 1 
+filter parent 1: protocol ip pref 1 u32 chain 0 fh 802::800 order 2048 key ht 802 bkt 0 flowid 1:2892 not_in_hw 
+  match 0aaf0002/ffffffff at 16
+filter parent 1: protocol ip pref 100 u32 chain 0 
+filter parent 1: protocol ip pref 100 u32 chain 0 fh 800: ht divisor 1 
+filter parent 1: protocol ip pref 100 u32 chain 0 fh 800::800 order 2048 key ht 800 bkt 0 flowid 1:99 not_in_hw 
+  match 00000000/00000000 at 0
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 fh 801: ht divisor 1 
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 fh 801::800 order 2048 key ht 801 bkt 0 flowid 1:99 not_in_hw 
+
+2026/06/10 13:00:02.608753 Ingress Filters:
+filter protocol ip pref 1 u32 chain 0 
+filter protocol ip pref 1 u32 chain 0 fh 800: ht divisor 1 
+filter protocol ip pref 1 u32 chain 0 fh 800::800 order 2048 key ht 800 bkt 0 flowid :1 not_in_hw 
+  match 0aaf0002/ffffffff at 12
+ police 0x1 rate 5Kbit burst 625b mtu 2Kb action drop overhead 0b 
+	ref 1 bind 1 
+
+
+2026/06/10 13:00:02.608827 === End TC DEBUG ===
+2026/06/10 13:00:02.610419 === TC DEBUG: Current configuration on ifb-TP_96380 ===
+2026/06/10 13:00:02.610474 Qdisc:
+Cannot find device "ifb-TP_96380"
+
+2026/06/10 13:00:02.612047 Classes:
+Cannot find device "ifb-TP_96380"
+
+2026/06/10 13:00:02.613637 Filters:
+Cannot find device "ifb-TP_96380"
+
+2026/06/10 13:00:02.613683 === End TC DEBUG for ifb-TP_96380 ===
+2026/06/10 13:00:03.781113 Starting traffic-weir...
+2026/06/10 13:00:03.782625 Detected 64-bit rate limit support
+2026/06/10 13:00:03.782668 System supports 64-bit rate limits
+2026/06/10 13:00:03.782687 System capabilities: 64-bit rates: true, max rate: 4194303 Kbps, scheduler: hfsc
+2026/06/10 13:00:03.782704 Using manually selected scheduler type: hfsc
+2026/06/10 13:00:03.782720 Configuration: interface=TP_96380, peer=jJxeNDy6pJOKIC5WZ4aspOcawgUUzrxQonJmf48qLzw=, upload-rate=4194303, download-rate=4194303, protocol=wg, remove=true
+2026/06/10 13:00:03.782744 Using provided allowed IPs: [10.175.0.2/32]
+2026/06/10 13:00:03.782763 Resetting (removing) rate limits for peer jJxeNDy6pJOKIC5WZ4aspOcawgUUzrxQonJmf48qLzw= on interface TP_96380...
+2026/06/10 13:00:03.782795 Starting rate limit removal for peer jJxeNDy6pJOKIC5WZ4aspOcawgUUzrxQonJmf48qLzw= on TP_96380
+2026/06/10 13:00:03.783485 Found 0 filters to remove on TP_96380 for IP 10.175.0.2
+2026/06/10 13:00:03.786351 Found 0 filters to remove on ifb-TP_96380 for IP 10.175.0.2
+2026/06/10 13:00:03.790556 Successfully removed class 1:2892 on TP_96380
+2026/06/10 13:00:03.793712 Successfully removed rate limits for peer jJxeNDy6pJOKIC5WZ4aspOcawgUUzrxQonJmf48qLzw= on interface TP_96380
+2026/06/10 21:01:07.322107 Starting traffic-weir...
+2026/06/10 21:01:07.322264 Acquired lock for nuking interface TF_25256
+2026/06/10 21:01:07.322310 Nuking all traffic control on interface TF_25256...
+2026/06/10 21:01:07.323077 NOTE: Removing ingress qdisc returned: Output: Error: Cannot find specified qdisc on specified device.
+ (may not exist)
+2026/06/10 21:01:07.323771 NOTE: Removing root qdisc returned: Output: Error: Cannot delete qdisc with handle of zero.
+ (may not exist)
+2026/06/10 21:01:07.325934 NOTE: Removing IFB qdisc returned: Output: Cannot find device "ifb-TF_25256"
+ (may not exist)
+2026/06/10 21:01:07.327524 NOTE: Removing IFB device returned: Output: Cannot find device "ifb-TF_25256"
+ (may not exist)
+2026/06/10 21:01:07.327582 Successfully nuked all traffic control on interface TF_25256
+2026/06/10 21:01:41.510070 Starting traffic-weir...
+2026/06/10 21:01:41.511551 Detected 64-bit rate limit support
+2026/06/10 21:01:41.511591 System supports 64-bit rate limits
+2026/06/10 21:01:41.511611 System capabilities: 64-bit rates: true, max rate: 4194303 Kbps, scheduler: htb
+2026/06/10 21:01:41.511628 Using manually selected scheduler type: htb
+2026/06/10 21:01:41.511646 Configuration: interface=TP_25281, peer=HxytbyZknv2VDssOVZWhzjOYatyCVuOyNSnVVT9rR1A=, upload-rate=5, download-rate=10, protocol=wg, remove=false
+2026/06/10 21:01:41.511667 Using provided allowed IPs: [10.6.0.2/32]
+2026/06/10 21:01:41.511700 Checking existing traffic control setup on main interface...
+2026/06/10 21:01:41.511721 Acquired lock for interface TP_25281
+2026/06/10 21:01:41.512380 Setting up htb qdisc on TP_25281...
+2026/06/10 21:01:41.512427 Setting up root HTB qdisc on TP_25281...
+2026/06/10 21:01:41.513642 Created root class 1:1 on TP_25281 with rate 10gbit
+2026/06/10 21:01:41.514317 Created default class 1:99 on TP_25281
+2026/06/10 21:01:41.515658 Successfully added dual-stack support to qdisc on TP_25281
+2026/06/10 21:01:41.515716 Successfully set up root qdisc on TP_25281
+2026/06/10 21:01:41.515741 Setting up download rate limit: 10 Kbps
+2026/06/10 21:01:41.515759 Acquired scheduler lock for device TP_25281
+2026/06/10 21:01:41.515776 Creating class on device TP_25281 with classID 1:c952 and rate 10 Kbps
+2026/06/10 21:01:41.517007 Successfully created class 1:c952 on device TP_25281
+2026/06/10 21:01:41.517055 Adding filters on device TP_25281 for peer 10.6.0.2/32 (upload: 0, download: 10)
+2026/06/10 21:01:41.517091 Adding download filter for 10.6.0.2/32 on TP_25281 (flowid 1:c952)
+2026/06/10 21:01:41.519319 Successfully added download filter for 10.6.0.2/32 on TP_25281
+2026/06/10 21:01:41.519402 Successfully added all filters for peer 10.6.0.2/32 on device TP_25281
+2026/06/10 21:01:41.519471 Setting up upload rate limit: 5 Kbps
+2026/06/10 21:01:41.519498 Setting up IFB device ifb-TP_25281 for interface TP_25281
+2026/06/10 21:01:41.521141 WARNING: IFB not supported, falling back to basic tc shaping
+2026/06/10 21:01:41.521192 Setting up basic tc shaping on TP_25281 for IP 10.6.0.2/32 at 5 Kbps
+2026/06/10 21:01:41.522521 Successfully configured rate limiting for peer HxytbyZknv2VDssOVZWhzjOYatyCVuOyNSnVVT9rR1A= on interface TP_25281
+2026/06/10 21:01:41.522578 === TC DEBUG: Current configuration on TP_25281 ===
+2026/06/10 21:01:41.523159 Qdisc:
+qdisc htb 1: root refcnt 2 r2q 10 default 0x99 direct_packets_stat 0 direct_qlen 1000
+qdisc ingress ffff: parent ffff:fff1 ---------------- 
+
+2026/06/10 21:01:41.523936 Classes:
+class htb 1:99 parent 1:1 prio 0 rate 10Gbit ceil 10Gbit burst 1251600b cburst 1251600b
+class htb 1:1 root rate 10Gbit ceil 10Gbit burst 1251600b cburst 1251600b
+class htb 1:c952 parent 1:1 prio 0 rate 10Kbit ceil 10Kbit burst 15Kb cburst 1601b
+
+2026/06/10 21:01:41.524865 Filters:
+filter parent 1: protocol ip pref 1 u32 chain 0 
+filter parent 1: protocol ip pref 1 u32 chain 0 fh 802: ht divisor 1 
+filter parent 1: protocol ip pref 1 u32 chain 0 fh 802::800 order 2048 key ht 802 bkt 0 flowid 1:c952 not_in_hw 
+  match 0a060002/ffffffff at 16
+filter parent 1: protocol ip pref 100 u32 chain 0 
+filter parent 1: protocol ip pref 100 u32 chain 0 fh 800: ht divisor 1 
+filter parent 1: protocol ip pref 100 u32 chain 0 fh 800::800 order 2048 key ht 800 bkt 0 flowid 1:99 not_in_hw 
+  match 00000000/00000000 at 0
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 fh 801: ht divisor 1 
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 fh 801::800 order 2048 key ht 801 bkt 0 flowid 1:99 not_in_hw 
+
+2026/06/10 21:01:41.525831 Ingress Filters:
+filter protocol ip pref 1 u32 chain 0 
+filter protocol ip pref 1 u32 chain 0 fh 800: ht divisor 1 
+filter protocol ip pref 1 u32 chain 0 fh 800::800 order 2048 key ht 800 bkt 0 flowid :1 not_in_hw 
+  match 0a060002/ffffffff at 12
+ police 0x1 rate 5Kbit burst 625b mtu 2Kb action drop overhead 0b 
+	ref 1 bind 1 
+
+
+2026/06/10 21:01:41.525928 === End TC DEBUG ===
+2026/06/10 21:01:41.527613 === TC DEBUG: Current configuration on ifb-TP_25281 ===
+2026/06/10 21:01:41.527655 Qdisc:
+Cannot find device "ifb-TP_25281"
+
+2026/06/10 21:01:41.529173 Classes:
+Cannot find device "ifb-TP_25281"
+
+2026/06/10 21:01:41.530717 Filters:
+Cannot find device "ifb-TP_25281"
+
+2026/06/10 21:01:41.530759 === End TC DEBUG for ifb-TP_25281 ===
+2026/06/10 21:01:42.698058 Starting traffic-weir...
+2026/06/10 21:01:42.699497 Detected 64-bit rate limit support
+2026/06/10 21:01:42.699547 System supports 64-bit rate limits
+2026/06/10 21:01:42.699578 System capabilities: 64-bit rates: true, max rate: 4194303 Kbps, scheduler: htb
+2026/06/10 21:01:42.699607 Using manually selected scheduler type: htb
+2026/06/10 21:01:42.699632 Configuration: interface=TP_25281, peer=HxytbyZknv2VDssOVZWhzjOYatyCVuOyNSnVVT9rR1A=, upload-rate=4194303, download-rate=4194303, protocol=wg, remove=true
+2026/06/10 21:01:42.699663 Using provided allowed IPs: [10.6.0.2/32]
+2026/06/10 21:01:42.699686 Resetting (removing) rate limits for peer HxytbyZknv2VDssOVZWhzjOYatyCVuOyNSnVVT9rR1A= on interface TP_25281...
+2026/06/10 21:01:42.699731 Starting rate limit removal for peer HxytbyZknv2VDssOVZWhzjOYatyCVuOyNSnVVT9rR1A= on TP_25281
+2026/06/10 21:01:42.700503 Found 0 filters to remove on TP_25281 for IP 10.6.0.2
+2026/06/10 21:01:42.703211 Found 0 filters to remove on ifb-TP_25281 for IP 10.6.0.2
+2026/06/10 21:01:42.707424 Successfully removed class 1:c952 on TP_25281
+2026/06/10 21:01:42.710668 Successfully removed rate limits for peer HxytbyZknv2VDssOVZWhzjOYatyCVuOyNSnVVT9rR1A= on interface TP_25281
+2026/06/10 21:01:42.795822 Starting traffic-weir...
+2026/06/10 21:01:42.795938 Acquired lock for nuking interface TP_25281
+2026/06/10 21:01:42.795966 Nuking all traffic control on interface TP_25281...
+2026/06/10 21:01:42.796819 Successfully removed ingress qdisc from TP_25281
+2026/06/10 21:01:42.797515 Successfully removed root qdisc from TP_25281
+2026/06/10 21:01:42.799158 NOTE: Removing IFB qdisc returned: Output: Cannot find device "ifb-TP_25281"
+ (may not exist)
+2026/06/10 21:01:42.800618 NOTE: Removing IFB device returned: Output: Cannot find device "ifb-TP_25281"
+ (may not exist)
+2026/06/10 21:01:42.800651 Successfully nuked all traffic control on interface TP_25281
+2026/06/10 21:01:43.846285 Starting traffic-weir...
+2026/06/10 21:01:43.847692 Detected 64-bit rate limit support
+2026/06/10 21:01:43.847742 System supports 64-bit rate limits
+2026/06/10 21:01:43.847772 System capabilities: 64-bit rates: true, max rate: 4194303 Kbps, scheduler: hfsc
+2026/06/10 21:01:43.847799 Using manually selected scheduler type: hfsc
+2026/06/10 21:01:43.847828 Configuration: interface=TP_25281, peer=HxytbyZknv2VDssOVZWhzjOYatyCVuOyNSnVVT9rR1A=, upload-rate=5, download-rate=10, protocol=wg, remove=false
+2026/06/10 21:01:43.847859 Using provided allowed IPs: [10.6.0.2/32]
+2026/06/10 21:01:43.847893 Checking existing traffic control setup on main interface...
+2026/06/10 21:01:43.847928 Acquired lock for interface TP_25281
+2026/06/10 21:01:43.848620 Setting up hfsc qdisc on TP_25281...
+2026/06/10 21:01:43.848663 Setting up root HFSC qdisc on TP_25281...
+2026/06/10 21:01:43.849981 Created root class 1:1 on TP_25281 with rate 10gbit
+2026/06/10 21:01:43.850627 Created default class 1:99 on TP_25281
+2026/06/10 21:01:43.851765 Successfully added dual-stack support to qdisc on TP_25281
+2026/06/10 21:01:43.851809 Successfully set up root qdisc on TP_25281
+2026/06/10 21:01:43.851851 Setting up download rate limit: 10 Kbps
+2026/06/10 21:01:43.851877 Acquired scheduler lock for device TP_25281
+2026/06/10 21:01:43.851912 Creating class on device TP_25281 with classID 1:c952 and rate 10 Kbps
+2026/06/10 21:01:43.853064 Successfully created class 1:c952 on device TP_25281
+2026/06/10 21:01:43.853110 Adding filters on device TP_25281 for peer 10.6.0.2/32 (upload: 0, download: 10)
+2026/06/10 21:01:43.853151 Adding download filter for 10.6.0.2/32 on TP_25281 (flowid 1:c952)
+2026/06/10 21:01:43.855400 Successfully added download filter for 10.6.0.2/32 on TP_25281
+2026/06/10 21:01:43.855457 Successfully added all filters for peer 10.6.0.2/32 on device TP_25281
+2026/06/10 21:01:43.855485 Setting up upload rate limit: 5 Kbps
+2026/06/10 21:01:43.855507 Setting up IFB device ifb-TP_25281 for interface TP_25281
+2026/06/10 21:01:43.857200 WARNING: IFB not supported, falling back to basic tc shaping
+2026/06/10 21:01:43.857264 Setting up basic tc shaping on TP_25281 for IP 10.6.0.2/32 at 5 Kbps
+2026/06/10 21:01:43.858886 Successfully configured rate limiting for peer HxytbyZknv2VDssOVZWhzjOYatyCVuOyNSnVVT9rR1A= on interface TP_25281
+2026/06/10 21:01:43.858980 === TC DEBUG: Current configuration on TP_25281 ===
+2026/06/10 21:01:43.859801 Qdisc:
+qdisc hfsc 1: root refcnt 2 default 99 
+qdisc ingress ffff: parent ffff:fff1 ---------------- 
+
+2026/06/10 21:01:43.860528 Classes:
+class hfsc 1: root 
+class hfsc 1:99 parent 1:1 ls m1 0bit d 0us m2 10Gbit ul m1 0bit d 0us m2 10Gbit 
+class hfsc 1:1 parent 1: ls m1 0bit d 0us m2 10Gbit ul m1 0bit d 0us m2 10Gbit 
+class hfsc 1:c952 parent 1:1 ls m1 0bit d 0us m2 10Kbit ul m1 0bit d 0us m2 10Kbit 
+
+2026/06/10 21:01:43.861258 Filters:
+filter parent 1: protocol ip pref 1 u32 chain 0 
+filter parent 1: protocol ip pref 1 u32 chain 0 fh 802: ht divisor 1 
+filter parent 1: protocol ip pref 1 u32 chain 0 fh 802::800 order 2048 key ht 802 bkt 0 flowid 1:c952 not_in_hw 
+  match 0a060002/ffffffff at 16
+filter parent 1: protocol ip pref 100 u32 chain 0 
+filter parent 1: protocol ip pref 100 u32 chain 0 fh 800: ht divisor 1 
+filter parent 1: protocol ip pref 100 u32 chain 0 fh 800::800 order 2048 key ht 800 bkt 0 flowid 1:99 not_in_hw 
+  match 00000000/00000000 at 0
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 fh 801: ht divisor 1 
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 fh 801::800 order 2048 key ht 801 bkt 0 flowid 1:99 not_in_hw 
+
+2026/06/10 21:01:43.862025 Ingress Filters:
+filter protocol ip pref 1 u32 chain 0 
+filter protocol ip pref 1 u32 chain 0 fh 800: ht divisor 1 
+filter protocol ip pref 1 u32 chain 0 fh 800::800 order 2048 key ht 800 bkt 0 flowid :1 not_in_hw 
+  match 0a060002/ffffffff at 12
+ police 0x1 rate 5Kbit burst 625b mtu 2Kb action drop overhead 0b 
+	ref 1 bind 1 
+
+
+2026/06/10 21:01:43.862071 === End TC DEBUG ===
+2026/06/10 21:01:43.863762 === TC DEBUG: Current configuration on ifb-TP_25281 ===
+2026/06/10 21:01:43.863812 Qdisc:
+Cannot find device "ifb-TP_25281"
+
+2026/06/10 21:01:43.865467 Classes:
+Cannot find device "ifb-TP_25281"
+
+2026/06/10 21:01:43.866972 Filters:
+Cannot find device "ifb-TP_25281"
+
+2026/06/10 21:01:43.867020 === End TC DEBUG for ifb-TP_25281 ===
+2026/06/10 21:01:45.024003 Starting traffic-weir...
+2026/06/10 21:01:45.025747 Detected 64-bit rate limit support
+2026/06/10 21:01:45.025863 System supports 64-bit rate limits
+2026/06/10 21:01:45.025923 System capabilities: 64-bit rates: true, max rate: 4194303 Kbps, scheduler: hfsc
+2026/06/10 21:01:45.025950 Using manually selected scheduler type: hfsc
+2026/06/10 21:01:45.025975 Configuration: interface=TP_25281, peer=HxytbyZknv2VDssOVZWhzjOYatyCVuOyNSnVVT9rR1A=, upload-rate=4194303, download-rate=4194303, protocol=wg, remove=true
+2026/06/10 21:01:45.026006 Using provided allowed IPs: [10.6.0.2/32]
+2026/06/10 21:01:45.026030 Resetting (removing) rate limits for peer HxytbyZknv2VDssOVZWhzjOYatyCVuOyNSnVVT9rR1A= on interface TP_25281...
+2026/06/10 21:01:45.026072 Starting rate limit removal for peer HxytbyZknv2VDssOVZWhzjOYatyCVuOyNSnVVT9rR1A= on TP_25281
+2026/06/10 21:01:45.026894 Found 0 filters to remove on TP_25281 for IP 10.6.0.2
+2026/06/10 21:01:45.029744 Found 0 filters to remove on ifb-TP_25281 for IP 10.6.0.2
+2026/06/10 21:01:45.033881 Successfully removed class 1:c952 on TP_25281
+2026/06/10 21:01:45.036413 Successfully removed rate limits for peer HxytbyZknv2VDssOVZWhzjOYatyCVuOyNSnVVT9rR1A= on interface TP_25281
+2026/06/10 21:04:04.562259 Starting traffic-weir...
+2026/06/10 21:04:04.562397 Acquired lock for nuking interface TF_25434
+2026/06/10 21:04:04.562422 Nuking all traffic control on interface TF_25434...
+2026/06/10 21:04:04.563637 NOTE: Removing ingress qdisc returned: Output: Error: Cannot find specified qdisc on specified device.
+ (may not exist)
+2026/06/10 21:04:04.564351 NOTE: Removing root qdisc returned: Output: Error: Cannot delete qdisc with handle of zero.
+ (may not exist)
+2026/06/10 21:04:04.566114 NOTE: Removing IFB qdisc returned: Output: Cannot find device "ifb-TF_25434"
+ (may not exist)
+2026/06/10 21:04:04.567554 NOTE: Removing IFB device returned: Output: Cannot find device "ifb-TF_25434"
+ (may not exist)
+2026/06/10 21:04:04.567606 Successfully nuked all traffic control on interface TF_25434
+2026/06/10 21:04:38.728991 Starting traffic-weir...
+2026/06/10 21:04:38.730424 Detected 64-bit rate limit support
+2026/06/10 21:04:38.730497 System supports 64-bit rate limits
+2026/06/10 21:04:38.730524 System capabilities: 64-bit rates: true, max rate: 4194303 Kbps, scheduler: htb
+2026/06/10 21:04:38.730550 Using manually selected scheduler type: htb
+2026/06/10 21:04:38.730574 Configuration: interface=TP_25458, peer=aBpxmxyhH9Ei5UhmWuJPHSbm6bkDEdIELwRq9lkT9S8=, upload-rate=5, download-rate=10, protocol=wg, remove=false
+2026/06/10 21:04:38.730603 Using provided allowed IPs: [10.183.0.2/32]
+2026/06/10 21:04:38.730625 Checking existing traffic control setup on main interface...
+2026/06/10 21:04:38.730646 Acquired lock for interface TP_25458
+2026/06/10 21:04:38.731275 Setting up htb qdisc on TP_25458...
+2026/06/10 21:04:38.731324 Setting up root HTB qdisc on TP_25458...
+2026/06/10 21:04:38.732512 Created root class 1:1 on TP_25458 with rate 10gbit
+2026/06/10 21:04:38.733123 Created default class 1:99 on TP_25458
+2026/06/10 21:04:38.734344 Successfully added dual-stack support to qdisc on TP_25458
+2026/06/10 21:04:38.734415 Successfully set up root qdisc on TP_25458
+2026/06/10 21:04:38.734443 Setting up download rate limit: 10 Kbps
+2026/06/10 21:04:38.734463 Acquired scheduler lock for device TP_25458
+2026/06/10 21:04:38.734506 Creating class on device TP_25458 with classID 1:a952 and rate 10 Kbps
+2026/06/10 21:04:38.735715 Successfully created class 1:a952 on device TP_25458
+2026/06/10 21:04:38.735758 Adding filters on device TP_25458 for peer 10.183.0.2/32 (upload: 0, download: 10)
+2026/06/10 21:04:38.735783 Adding download filter for 10.183.0.2/32 on TP_25458 (flowid 1:a952)
+2026/06/10 21:04:38.737931 Successfully added download filter for 10.183.0.2/32 on TP_25458
+2026/06/10 21:04:38.737979 Successfully added all filters for peer 10.183.0.2/32 on device TP_25458
+2026/06/10 21:04:38.738002 Setting up upload rate limit: 5 Kbps
+2026/06/10 21:04:38.738027 Setting up IFB device ifb-TP_25458 for interface TP_25458
+2026/06/10 21:04:38.739642 WARNING: IFB not supported, falling back to basic tc shaping
+2026/06/10 21:04:38.739679 Setting up basic tc shaping on TP_25458 for IP 10.183.0.2/32 at 5 Kbps
+2026/06/10 21:04:38.740850 Successfully configured rate limiting for peer aBpxmxyhH9Ei5UhmWuJPHSbm6bkDEdIELwRq9lkT9S8= on interface TP_25458
+2026/06/10 21:04:38.740909 === TC DEBUG: Current configuration on TP_25458 ===
+2026/06/10 21:04:38.741566 Qdisc:
+qdisc htb 1: root refcnt 2 r2q 10 default 0x99 direct_packets_stat 0 direct_qlen 1000
+qdisc ingress ffff: parent ffff:fff1 ---------------- 
+
+2026/06/10 21:04:38.742171 Classes:
+class htb 1:a952 parent 1:1 prio 0 rate 10Kbit ceil 10Kbit burst 15Kb cburst 1601b
+class htb 1:99 parent 1:1 prio 0 rate 10Gbit ceil 10Gbit burst 1251600b cburst 1251600b
+class htb 1:1 root rate 10Gbit ceil 10Gbit burst 1251600b cburst 1251600b
+
+2026/06/10 21:04:38.743034 Filters:
+filter parent 1: protocol ip pref 1 u32 chain 0 
+filter parent 1: protocol ip pref 1 u32 chain 0 fh 802: ht divisor 1 
+filter parent 1: protocol ip pref 1 u32 chain 0 fh 802::800 order 2048 key ht 802 bkt 0 flowid 1:a952 not_in_hw 
+  match 0ab70002/ffffffff at 16
+filter parent 1: protocol ip pref 100 u32 chain 0 
+filter parent 1: protocol ip pref 100 u32 chain 0 fh 800: ht divisor 1 
+filter parent 1: protocol ip pref 100 u32 chain 0 fh 800::800 order 2048 key ht 800 bkt 0 flowid 1:99 not_in_hw 
+  match 00000000/00000000 at 0
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 fh 801: ht divisor 1 
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 fh 801::800 order 2048 key ht 801 bkt 0 flowid 1:99 not_in_hw 
+
+2026/06/10 21:04:38.743803 Ingress Filters:
+filter protocol ip pref 1 u32 chain 0 
+filter protocol ip pref 1 u32 chain 0 fh 800: ht divisor 1 
+filter protocol ip pref 1 u32 chain 0 fh 800::800 order 2048 key ht 800 bkt 0 flowid :1 not_in_hw 
+  match 0ab70002/ffffffff at 12
+ police 0x1 rate 5Kbit burst 625b mtu 2Kb action drop overhead 0b 
+	ref 1 bind 1 
+
+
+2026/06/10 21:04:38.743888 === End TC DEBUG ===
+2026/06/10 21:04:38.745712 === TC DEBUG: Current configuration on ifb-TP_25458 ===
+2026/06/10 21:04:38.745780 Qdisc:
+Cannot find device "ifb-TP_25458"
+
+2026/06/10 21:04:38.747439 Classes:
+Cannot find device "ifb-TP_25458"
+
+2026/06/10 21:04:38.748985 Filters:
+Cannot find device "ifb-TP_25458"
+
+2026/06/10 21:04:38.749031 === End TC DEBUG for ifb-TP_25458 ===
+2026/06/10 21:04:39.915564 Starting traffic-weir...
+2026/06/10 21:04:39.917072 Detected 64-bit rate limit support
+2026/06/10 21:04:39.917123 System supports 64-bit rate limits
+2026/06/10 21:04:39.917150 System capabilities: 64-bit rates: true, max rate: 4194303 Kbps, scheduler: htb
+2026/06/10 21:04:39.917185 Using manually selected scheduler type: htb
+2026/06/10 21:04:39.917209 Configuration: interface=TP_25458, peer=aBpxmxyhH9Ei5UhmWuJPHSbm6bkDEdIELwRq9lkT9S8=, upload-rate=4194303, download-rate=4194303, protocol=wg, remove=true
+2026/06/10 21:04:39.917236 Using provided allowed IPs: [10.183.0.2/32]
+2026/06/10 21:04:39.917257 Resetting (removing) rate limits for peer aBpxmxyhH9Ei5UhmWuJPHSbm6bkDEdIELwRq9lkT9S8= on interface TP_25458...
+2026/06/10 21:04:39.917295 Starting rate limit removal for peer aBpxmxyhH9Ei5UhmWuJPHSbm6bkDEdIELwRq9lkT9S8= on TP_25458
+2026/06/10 21:04:39.918043 Found 0 filters to remove on TP_25458 for IP 10.183.0.2
+2026/06/10 21:04:39.920775 Found 0 filters to remove on ifb-TP_25458 for IP 10.183.0.2
+2026/06/10 21:04:39.924836 Successfully removed class 1:a952 on TP_25458
+2026/06/10 21:04:39.927671 Successfully removed rate limits for peer aBpxmxyhH9Ei5UhmWuJPHSbm6bkDEdIELwRq9lkT9S8= on interface TP_25458
+2026/06/10 21:04:40.011584 Starting traffic-weir...
+2026/06/10 21:04:40.011713 Acquired lock for nuking interface TP_25458
+2026/06/10 21:04:40.011739 Nuking all traffic control on interface TP_25458...
+2026/06/10 21:04:40.012634 Successfully removed ingress qdisc from TP_25458
+2026/06/10 21:04:40.013341 Successfully removed root qdisc from TP_25458
+2026/06/10 21:04:40.014995 NOTE: Removing IFB qdisc returned: Output: Cannot find device "ifb-TP_25458"
+ (may not exist)
+2026/06/10 21:04:40.016373 NOTE: Removing IFB device returned: Output: Cannot find device "ifb-TP_25458"
+ (may not exist)
+2026/06/10 21:04:40.016418 Successfully nuked all traffic control on interface TP_25458
+2026/06/10 21:04:41.061913 Starting traffic-weir...
+2026/06/10 21:04:41.063391 Detected 64-bit rate limit support
+2026/06/10 21:04:41.063451 System supports 64-bit rate limits
+2026/06/10 21:04:41.063472 System capabilities: 64-bit rates: true, max rate: 4194303 Kbps, scheduler: hfsc
+2026/06/10 21:04:41.063490 Using manually selected scheduler type: hfsc
+2026/06/10 21:04:41.063523 Configuration: interface=TP_25458, peer=aBpxmxyhH9Ei5UhmWuJPHSbm6bkDEdIELwRq9lkT9S8=, upload-rate=5, download-rate=10, protocol=wg, remove=false
+2026/06/10 21:04:41.063564 Using provided allowed IPs: [10.183.0.2/32]
+2026/06/10 21:04:41.063586 Checking existing traffic control setup on main interface...
+2026/06/10 21:04:41.063619 Acquired lock for interface TP_25458
+2026/06/10 21:04:41.064261 Setting up hfsc qdisc on TP_25458...
+2026/06/10 21:04:41.064294 Setting up root HFSC qdisc on TP_25458...
+2026/06/10 21:04:41.065560 Created root class 1:1 on TP_25458 with rate 10gbit
+2026/06/10 21:04:41.066251 Created default class 1:99 on TP_25458
+2026/06/10 21:04:41.067464 Successfully added dual-stack support to qdisc on TP_25458
+2026/06/10 21:04:41.067498 Successfully set up root qdisc on TP_25458
+2026/06/10 21:04:41.067529 Setting up download rate limit: 10 Kbps
+2026/06/10 21:04:41.067550 Acquired scheduler lock for device TP_25458
+2026/06/10 21:04:41.067572 Creating class on device TP_25458 with classID 1:a952 and rate 10 Kbps
+2026/06/10 21:04:41.068837 Successfully created class 1:a952 on device TP_25458
+2026/06/10 21:04:41.068886 Adding filters on device TP_25458 for peer 10.183.0.2/32 (upload: 0, download: 10)
+2026/06/10 21:04:41.068922 Adding download filter for 10.183.0.2/32 on TP_25458 (flowid 1:a952)
+2026/06/10 21:04:41.071075 Successfully added download filter for 10.183.0.2/32 on TP_25458
+2026/06/10 21:04:41.071134 Successfully added all filters for peer 10.183.0.2/32 on device TP_25458
+2026/06/10 21:04:41.071166 Setting up upload rate limit: 5 Kbps
+2026/06/10 21:04:41.071197 Setting up IFB device ifb-TP_25458 for interface TP_25458
+2026/06/10 21:04:41.072804 WARNING: IFB not supported, falling back to basic tc shaping
+2026/06/10 21:04:41.072850 Setting up basic tc shaping on TP_25458 for IP 10.183.0.2/32 at 5 Kbps
+2026/06/10 21:04:41.074227 Successfully configured rate limiting for peer aBpxmxyhH9Ei5UhmWuJPHSbm6bkDEdIELwRq9lkT9S8= on interface TP_25458
+2026/06/10 21:04:41.074296 === TC DEBUG: Current configuration on TP_25458 ===
+2026/06/10 21:04:41.074965 Qdisc:
+qdisc hfsc 1: root refcnt 2 default 99 
+qdisc ingress ffff: parent ffff:fff1 ---------------- 
+
+2026/06/10 21:04:41.075734 Classes:
+class hfsc 1: root 
+class hfsc 1:99 parent 1:1 ls m1 0bit d 0us m2 10Gbit ul m1 0bit d 0us m2 10Gbit 
+class hfsc 1:1 parent 1: ls m1 0bit d 0us m2 10Gbit ul m1 0bit d 0us m2 10Gbit 
+class hfsc 1:a952 parent 1:1 ls m1 0bit d 0us m2 10Kbit ul m1 0bit d 0us m2 10Kbit 
+
+2026/06/10 21:04:41.076591 Filters:
+filter parent 1: protocol ip pref 1 u32 chain 0 
+filter parent 1: protocol ip pref 1 u32 chain 0 fh 802: ht divisor 1 
+filter parent 1: protocol ip pref 1 u32 chain 0 fh 802::800 order 2048 key ht 802 bkt 0 flowid 1:a952 not_in_hw 
+  match 0ab70002/ffffffff at 16
+filter parent 1: protocol ip pref 100 u32 chain 0 
+filter parent 1: protocol ip pref 100 u32 chain 0 fh 800: ht divisor 1 
+filter parent 1: protocol ip pref 100 u32 chain 0 fh 800::800 order 2048 key ht 800 bkt 0 flowid 1:99 not_in_hw 
+  match 00000000/00000000 at 0
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 fh 801: ht divisor 1 
+filter parent 1: protocol ipv6 pref 101 u32 chain 0 fh 801::800 order 2048 key ht 801 bkt 0 flowid 1:99 not_in_hw 
+
+2026/06/10 21:04:41.077350 Ingress Filters:
+filter protocol ip pref 1 u32 chain 0 
+filter protocol ip pref 1 u32 chain 0 fh 800: ht divisor 1 
+filter protocol ip pref 1 u32 chain 0 fh 800::800 order 2048 key ht 800 bkt 0 flowid :1 not_in_hw 
+  match 0ab70002/ffffffff at 12
+ police 0x1 rate 5Kbit burst 625b mtu 2Kb action drop overhead 0b 
+	ref 1 bind 1 
+
+
+2026/06/10 21:04:41.077409 === End TC DEBUG ===
+2026/06/10 21:04:41.079344 === TC DEBUG: Current configuration on ifb-TP_25458 ===
+2026/06/10 21:04:41.079451 Qdisc:
+Cannot find device "ifb-TP_25458"
+
+2026/06/10 21:04:41.081219 Classes:
+Cannot find device "ifb-TP_25458"
+
+2026/06/10 21:04:41.082813 Filters:
+Cannot find device "ifb-TP_25458"
+
+2026/06/10 21:04:41.082858 === End TC DEBUG for ifb-TP_25458 ===
+2026/06/10 21:04:42.259733 Starting traffic-weir...
+2026/06/10 21:04:42.261153 Detected 64-bit rate limit support
+2026/06/10 21:04:42.261199 System supports 64-bit rate limits
+2026/06/10 21:04:42.261221 System capabilities: 64-bit rates: true, max rate: 4194303 Kbps, scheduler: hfsc
+2026/06/10 21:04:42.261239 Using manually selected scheduler type: hfsc
+2026/06/10 21:04:42.261259 Configuration: interface=TP_25458, peer=aBpxmxyhH9Ei5UhmWuJPHSbm6bkDEdIELwRq9lkT9S8=, upload-rate=4194303, download-rate=4194303, protocol=wg, remove=true
+2026/06/10 21:04:42.261286 Using provided allowed IPs: [10.183.0.2/32]
+2026/06/10 21:04:42.261313 Resetting (removing) rate limits for peer aBpxmxyhH9Ei5UhmWuJPHSbm6bkDEdIELwRq9lkT9S8= on interface TP_25458...
+2026/06/10 21:04:42.261354 Starting rate limit removal for peer aBpxmxyhH9Ei5UhmWuJPHSbm6bkDEdIELwRq9lkT9S8= on TP_25458
+2026/06/10 21:04:42.262049 Found 0 filters to remove on TP_25458 for IP 10.183.0.2
+2026/06/10 21:04:42.264846 Found 0 filters to remove on ifb-TP_25458 for IP 10.183.0.2
+2026/06/10 21:04:42.269723 Successfully removed class 1:a952 on TP_25458
+2026/06/10 21:04:42.272536 Successfully removed rate limits for peer aBpxmxyhH9Ei5UhmWuJPHSbm6bkDEdIELwRq9lkT9S8= on interface TP_25458

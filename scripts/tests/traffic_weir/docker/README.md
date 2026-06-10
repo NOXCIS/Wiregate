@@ -49,7 +49,7 @@ This test rig provides:
 ### Basic Test (Single Client)
 
 ```bash
-cd wiregate-server/Src/traffic_weir
+cd wiregate-server/scripts/tests/traffic_weir
 
 # Build and start basic setup
 docker-compose -f docker/docker-compose.yml up --build

@@ -51,7 +51,7 @@ This test rig provides:
 ### WireGuard-Only Tests
 
 ```bash
-cd wiregate-server/Src/traffic_weir/docker
+cd wiregate-server/scripts/tests/traffic_weir/docker
 
 # Build and run basic WireGuard test environment
 docker-compose -f docker-compose.bandwidth-test.yml up --build

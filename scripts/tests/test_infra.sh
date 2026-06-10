@@ -1,29 +1,36 @@
 #!/bin/bash
 # Tier 3 infrastructure-dependent API tests (jq-free, logged) — conditional.
 #
-# These hit endpoints needing external infrastructure (SMTP, Tor, traffic-weir,
-# network egress) or that are expensive/destructive. Each group is opt-in via an
-# env var. For endpoints whose verdict depends on whether the backing service is
-# present, we use assert_well_formed (200 + valid status) to confirm the
-# endpoint handled the request, rather than asserting the feature is configured.
+# These hit endpoints needing external infrastructure (SMTP, LDAP, Tor,
+# traffic-weir, network egress) or that are expensive/destructive. Each group is
+# opt-in via an env var. For endpoints whose verdict depends on whether the
+# backing service is present, we use assert_well_formed (200 + valid status) to
+# confirm the endpoint handled the request, rather than asserting the feature is
+# configured.
 #
 #   RUN_EMAIL_TESTS=1   email send/previewBody (needs SMTP)
+#   RUN_LDAP_TESTS=1    LDAP connection/settings/login (needs OpenLDAP)
 #   RUN_TOR_TESTS=1     Tor config/process/logs (needs Tor)
 #   RUN_WEIR_TESTS=1    traffic-weir (needs the binary in-container)
 #   RUN_NUKE_TESTS=1    nuke_interface (DESTRUCTIVE)
 #   RUN_PING_TESTS=1    ping/traceroute (needs network egress + raw sockets)
 #   RUN_POOL_TESTS=1    bulk thread/process pool endpoints (expensive)
 #
-#   SPOOF_INFRA=1       Provision spoofed infrastructure so the groups run for
-#                       real instead of being skipped:
-#                         • starts a stdlib SMTP sink and points WireGate at it,
-#                           so /api/email/* complete real SMTP transactions;
+#   TEST_INFRA=1        Run the groups against the real infrastructure sidecars
+#                       (Mailpit + OpenLDAP) that the canonical runner starts:
+#                         • points WireGate's Email/* settings at Mailpit, so
+#                           /api/email/* complete real SMTP transactions, and
+#                           verifies the message landed in the Mailpit inbox;
+#                         • exercises /api/testLDAPConnection, the LDAP settings
+#                           round-trip and a real LDAP login through
+#                           /api/authenticate against OpenLDAP;
 #                         • creates a throwaway config + peer for the email
 #                           preview/attachment paths;
-#                         • enables the email, pool, ping, Tor and traffic-weir
-#                           (nuke) groups when the binary is mounted in-container;
+#                         • enables the pool, ping, Tor and traffic-weir (nuke)
+#                           groups when the binary is mounted in-container.
 #                       (Tor process/logs endpoints respond without a live
 #                       daemon, so they are asserted well-formed, not "running".)
+#                       SPOOF_INFRA is honoured as a deprecated alias.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -35,34 +42,52 @@ echo "=========================================="
 echo "Tier 3: Infrastructure-Dependent API Tests"
 echo "=========================================="
 
-SPOOF_INFRA="${SPOOF_INFRA:-0}"
-SPOOF_CONFIG=""
-SPOOF_PEER=""
-SPOOF_RECEIVER="sink@wiregate.local"
+TEST_INFRA="${TEST_INFRA:-${SPOOF_INFRA:-0}}"
+INFRA_CONFIG=""
+INFRA_PEER=""
+INFRA_RECEIVER="wiregateuser@wiregate.local"
+MAILPIT_OK=0
+LDAP_OK=0
 
-spoof_teardown() {
-    [ -n "$SPOOF_CONFIG" ] && api POST "/api/deleteConfiguration" "{\"Name\":\"${SPOOF_CONFIG}\"}" >/dev/null 2>&1
-    smtp_sink_down
+infra_teardown() {
+    [ -n "$INFRA_CONFIG" ] && api POST "/api/deleteConfiguration" "{\"Name\":\"${INFRA_CONFIG}\"}" >/dev/null 2>&1
 }
 
-if [ "$SPOOF_INFRA" = "1" ]; then
-    echo "SPOOF_INFRA=1 — provisioning spoofed infrastructure"
+# container_running NAME — true if a container with that exact name is running.
+container_running() {
+    docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^$1$"
+}
+
+# ldap_settings_json ENABLED — full LDAP settings payload pointed at the sidecar.
+# search_filter is stored through configparser (BasicInterpolation), so the
+# literal percent must be doubled as "%%s" — exactly like the shipped default
+# "(sAMAccountName=%%s)".  It is read back as "(uid=%s)" and interpolated with
+# the username at login.  In printf, "%%%%s" emits the JSON literal "%%s".
+ldap_settings_json() {
+    local enabled="$1"
+    printf '{"enabled":%s,"server":"%s","port":%s,"use_ssl":false,"bind_dn":"%s","bind_password":"%s","search_base":"%s","search_filter":"(uid=%%%%s)","attr_username":"uid","require_group":false,"group_dn":"","domain":"%s"}' \
+        "$enabled" "$WG_TEST_LDAP" "$WG_LDAP_PORT" "$WG_LDAP_ADMIN_DN" "$WG_LDAP_ADMIN_PW" "$WG_LDAP_USERS_OU" "$WG_LDAP_DOMAIN"
+}
+
+if [ "$TEST_INFRA" = "1" ]; then
+    echo "TEST_INFRA=1 — running against the real infrastructure sidecars"
 else
-    echo "Skipped by default; set RUN_*_TESTS=1, or SPOOF_INFRA=1 to provision."
+    echo "Skipped by default; set RUN_*_TESTS=1, or TEST_INFRA=1 to run against sidecars."
 fi
 echo ""
 
 ensure_session || exit 1
 echo ""
 
-# ── Spoof provisioning ───────────────────────────────────────────────────────
-if [ "$SPOOF_INFRA" = "1" ]; then
-    trap spoof_teardown EXIT
+# ── Infra provisioning ───────────────────────────────────────────────────────
+if [ "$TEST_INFRA" = "1" ]; then
+    trap infra_teardown EXIT
 
-    # SMTP sink + WireGate email settings pointing at it.
-    if smtp_sink_up; then
+    # Mailpit (real SMTP): point WireGate's email settings at it.
+    if container_running "$WG_TEST_MAILPIT"; then
+        MAILPIT_OK=1
         for kv in \
-            "server:${WG_TEST_SMTP}" \
+            "server:${WG_TEST_MAILPIT}" \
             "port:${WG_TEST_SMTP_PORT}" \
             "encryption:NONE" \
             "username:testuser" \
@@ -73,23 +98,31 @@ if [ "$SPOOF_INFRA" = "1" ]; then
         done
         RUN_EMAIL_TESTS=1
     else
-        echo "SMTP sink unavailable — email group will skip" >&2
+        echo "Mailpit not running — email group will skip" >&2
+    fi
+
+    # OpenLDAP: enable the LDAP group.
+    if container_running "$WG_TEST_LDAP"; then
+        LDAP_OK=1
+        RUN_LDAP_TESTS=1
+    else
+        echo "OpenLDAP not running — LDAP group will skip" >&2
     fi
 
     # Throwaway config + peer for the email preview/attachment paths.
-    SPOOF_CONFIG="TF_$(date +%s | cut -c6-)"
+    INFRA_CONFIG="TF_$(date +%s | cut -c6-)"
     random_octet=$(( $(date +%s) % 255 ))
     api POST "/api/addConfiguration" \
-        "{\"ConfigurationName\":\"${SPOOF_CONFIG}\",\"Address\":\"10.${random_octet}.0.1/24\",\"ListenPort\":$(( 53600 + RANDOM % 300 )),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}" >/dev/null
+        "{\"ConfigurationName\":\"${INFRA_CONFIG}\",\"Address\":\"10.${random_octet}.0.1/24\",\"ListenPort\":$(( 53600 + RANDOM % 300 )),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}" >/dev/null
     if [ "$HTTP_STATUS" = "200" ] && [ "$(json_status)" = "true" ]; then
         sleep 1
-        api POST "/api/addPeers/${SPOOF_CONFIG}" \
+        api POST "/api/addPeers/${INFRA_CONFIG}" \
             '{"bulkAdd":true,"bulkAddAmount":1,"preshared_key_bulkAdd":false}' >/dev/null
         sleep 1
-        api GET "/api/getWireguardConfigurationInfo?configurationName=${SPOOF_CONFIG}"
-        SPOOF_PEER=$(json_field_last "id")
+        api GET "/api/getWireguardConfigurationInfo?configurationName=${INFRA_CONFIG}"
+        INFRA_PEER=$(json_field_last "id")
     else
-        SPOOF_CONFIG=""
+        INFRA_CONFIG=""
     fi
 
     RUN_POOL_TESTS=1
@@ -112,21 +145,35 @@ if [ "${RUN_EMAIL_TESTS:-0}" = "1" ]; then
 
     # Plain send (no attachment).
     api POST "/api/email/send" \
-        "{\"Receiver\":\"${SPOOF_RECEIVER}\",\"Subject\":\"WireGate Test Email\",\"Body\":\"Test from suite.\"}"
-    if [ "$SPOOF_INFRA" = "1" ]; then
-        assert_ok "Email send (via SMTP sink)"
+        "{\"Receiver\":\"${INFRA_RECEIVER}\",\"Subject\":\"WireGate Test Email\",\"Body\":\"Test from suite.\"}"
+    if [ "$MAILPIT_OK" = "1" ]; then
+        if assert_ok "Email send (via Mailpit)"; then
+            sleep 1
+            if mailpit_messages_contain "WireGate Test Email"; then
+                test_pass "Email delivered to Mailpit inbox"
+            else
+                test_fail "Email delivered to Mailpit inbox" "subject not found in Mailpit messages"
+            fi
+        fi
     else
         assert_well_formed "Email send"
     fi
 
-    # Attachment + template render through a real peer (spoof only).
-    if [ "$SPOOF_INFRA" = "1" ] && [ -n "$SPOOF_PEER" ]; then
+    # Attachment + template render through a real peer.
+    if [ "$MAILPIT_OK" = "1" ] && [ -n "$INFRA_PEER" ]; then
         api POST "/api/email/send" \
-            "{\"Receiver\":\"${SPOOF_RECEIVER}\",\"Subject\":\"With attachment\",\"Body\":\"Peer {{peer.id}}\",\"ConfigurationName\":\"${SPOOF_CONFIG}\",\"Peer\":\"${SPOOF_PEER}\",\"IncludeAttachment\":true}"
-        assert_ok "Email send with peer attachment (via SMTP sink)"
+            "{\"Receiver\":\"${INFRA_RECEIVER}\",\"Subject\":\"With attachment\",\"Body\":\"Peer {{peer.id}}\",\"ConfigurationName\":\"${INFRA_CONFIG}\",\"Peer\":\"${INFRA_PEER}\",\"IncludeAttachment\":true}"
+        if assert_ok "Email send with peer attachment (via Mailpit)"; then
+            sleep 1
+            if mailpit_messages_contain "With attachment"; then
+                test_pass "Attachment email delivered to Mailpit inbox"
+            else
+                test_fail "Attachment email delivered to Mailpit inbox" "subject not found in Mailpit messages"
+            fi
+        fi
 
         api POST "/api/email/previewBody" \
-            "{\"Body\":\"Hello, peer {{peer.id}}\",\"ConfigurationName\":\"${SPOOF_CONFIG}\",\"Peer\":\"${SPOOF_PEER}\"}"
+            "{\"Body\":\"Hello, peer {{peer.id}}\",\"ConfigurationName\":\"${INFRA_CONFIG}\",\"Peer\":\"${INFRA_PEER}\"}"
         if assert_ok "Email preview body"; then
             assert_field_present "Email preview returns rendered data" "data"
         fi
@@ -138,6 +185,57 @@ if [ "${RUN_EMAIL_TESTS:-0}" = "1" ]; then
 else
     test_skip "Email send" "RUN_EMAIL_TESTS not set"
     test_skip "Email preview body" "RUN_EMAIL_TESTS not set"
+fi
+
+# ── LDAP ─────────────────────────────────────────────────────────────────────
+if [ "${RUN_LDAP_TESTS:-0}" = "1" ]; then
+    echo "--- LDAP API Tests ---"
+
+    # Connection test against the seeded OpenLDAP (admin bind + base search).
+    api POST "/api/testLDAPConnection" \
+        "{\"server\":\"${WG_TEST_LDAP}\",\"port\":${WG_LDAP_PORT},\"use_ssl\":false,\"bind_dn\":\"${WG_LDAP_ADMIN_DN}\",\"bind_password\":\"${WG_LDAP_ADMIN_PW}\",\"search_base\":\"${WG_LDAP_USERS_OU}\"}"
+    assert_ok "Test LDAP connection"
+
+    # Settings round-trip (disabled, so login flow stays under our control).
+    api POST "/api/saveLDAPSettings" "$(ldap_settings_json false)"
+    assert_ok "Save LDAP settings"
+
+    api GET "/api/getLDAPSettings"
+    if assert_ok "Get LDAP settings"; then
+        assert_field_present "LDAP settings include bind_dn" "bind_dn"
+        refute_body_contains "LDAP settings do not leak bind_password" "bind_password"
+    fi
+
+    # Real LDAP login through /api/authenticate, in an isolated throwaway
+    # session so the shared admin session is never disturbed.  Enabling LDAP
+    # routes all NEW logins through OpenLDAP (auth_api.py), so we restore
+    # enabled=false immediately afterwards.
+    api POST "/api/saveLDAPSettings" "$(ldap_settings_json true)"
+    if assert_ok "Enable LDAP authentication"; then
+        ORIG_COOKIE="$COOKIE_FILE"; ORIG_CSRF="$CSRF_TOKEN_FILE"
+        COOKIE_FILE="/tmp/wiregate_ldap_login_cookies.txt"
+        CSRF_TOKEN_FILE="/tmp/wiregate_ldap_login_csrf.txt"
+        rm -f "$COOKIE_FILE" "$CSRF_TOKEN_FILE"
+
+        api POST "/api/authenticate" \
+            "{\"username\":\"${WG_LDAP_TEST_USER}\",\"password\":\"${WG_LDAP_TEST_PW}\"}"
+        if assert_ok "LDAP user login"; then
+            api GET "/api/validateAuthentication"
+            assert_field_eq "LDAP session validates (data=true)" "data" "true"
+        fi
+
+        rm -f "$COOKIE_FILE" "$CSRF_TOKEN_FILE"
+        COOKIE_FILE="$ORIG_COOKIE"; CSRF_TOKEN_FILE="$ORIG_CSRF"
+    fi
+
+    # Restore: disable LDAP so the rest of the run authenticates locally.
+    api POST "/api/saveLDAPSettings" "$(ldap_settings_json false)"
+    assert_ok "Disable LDAP authentication (restore)"
+else
+    for t in "Test LDAP connection" "Save LDAP settings" "Get LDAP settings" \
+             "Enable LDAP authentication" "LDAP user login" "Disable LDAP authentication (restore)"; do
+        test_skip "$t" "RUN_LDAP_TESTS not set"
+    done
 fi
 
 # ── Tor ──────────────────────────────────────────────────────────────────────
@@ -171,7 +269,7 @@ if [ "${RUN_WEIR_TESTS:-0}" = "1" ]; then
     if check_container && container_exec "[ -x /WireGate/traffic-weir ]"; then
         weir_available=1
     fi
-    nuke_cfg="${SPOOF_CONFIG:-$test_config_name}"
+    nuke_cfg="${INFRA_CONFIG:-$test_config_name}"
     if [ "$weir_available" = "1" ] && [ -n "$nuke_cfg" ]; then
         if [ "${RUN_NUKE_TESTS:-0}" = "1" ]; then
             api POST "/api/nuke_interface" "{\"interface\":\"${nuke_cfg}\"}"

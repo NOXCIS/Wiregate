@@ -21,8 +21,11 @@
 #   WG_TEST_PORT        Host/container port for the ephemeral instance (16060)
 #   WG_TEST_IMAGE       WireGate test image (wiregate-test-deps:latest)
 #   TEST_USERNAME / TEST_PASSWORD   Dashboard credentials (admin / admin)
-#   SPOOF_INFRA         Provision spoofed infra for test_infra (default: 1).
-#                       Set SPOOF_INFRA=0 to leave the Tier-3 groups skipped.
+#   TEST_INFRA          Start real infra sidecars (Mailpit + OpenLDAP) and run
+#                       the Tier-3 infra suite against them (default: 1).
+#                       Set TEST_INFRA=0 to skip the sidecars and leave the
+#                       Tier-3 real-infra groups skipped.  SPOOF_INFRA is still
+#                       honoured as a deprecated alias.
 #   RUN_EMAIL_TESTS / RUN_TOR_TESTS / RUN_WEIR_TESTS / ...  passed to test_infra
 # =============================================================================
 
@@ -36,9 +39,11 @@ cd "$ROOT_DIR"
 export COOKIE_FILE="${COOKIE_FILE:-/tmp/wiregate_run_cookies.txt}"
 export CSRF_TOKEN_FILE="${CSRF_TOKEN_FILE:-/tmp/wiregate_run_csrf_token.txt}"
 
-# Provision spoofed infrastructure (SMTP sink, etc.) for the Tier-3 infra suite
-# by default so a full run exercises those endpoints for real.
-export SPOOF_INFRA="${SPOOF_INFRA:-1}"
+# Start real infrastructure sidecars (Mailpit + OpenLDAP) for the Tier-3 infra
+# suite by default so a full run exercises those endpoints for real.  Accept the
+# deprecated SPOOF_INFRA name as an alias.
+export TEST_INFRA="${TEST_INFRA:-${SPOOF_INFRA:-1}}"
+export SPOOF_INFRA="$TEST_INFRA"
 
 source "$SCRIPT_DIR/../test_helpers.sh"
 
@@ -47,6 +52,10 @@ NO_LIFECYCLE="${NO_LIFECYCLE:-0}"
 cleanup() {
     if [ "$NO_LIFECYCLE" != "1" ]; then
         wiregate_down
+    elif [ "$TEST_INFRA" = "1" ] && [ "${KEEP_CONTAINERS:-0}" != "1" ]; then
+        # In NO_LIFECYCLE mode wiregate_down is skipped, but the runner still
+        # started the sidecars, so tear them down here.
+        test_sidecars_down
     fi
     rm -f "$COOKIE_FILE" "$CSRF_TOKEN_FILE"
 }
@@ -74,6 +83,18 @@ else
         echo -e "${RED}No healthy WireGate at ${TEST_APP_URL}.${NC}" >&2
         exit 1
     fi
+fi
+
+# ── Start real infrastructure sidecars (Mailpit + OpenLDAP) ──────────────────
+if [ "$TEST_INFRA" = "1" ]; then
+    echo ""
+    echo "Starting test infrastructure sidecars (Mailpit + OpenLDAP)..."
+    if ! test_sidecars_up; then
+        echo -e "${RED}Aborting: infrastructure sidecars never became ready.${NC}" >&2
+        echo "Run with TEST_INFRA=0 to skip the Tier-3 real-infra groups." >&2
+        exit 1
+    fi
+    echo "Sidecars ready."
 fi
 
 # ── Authenticate once; the session cookie is shared across all suites ────────

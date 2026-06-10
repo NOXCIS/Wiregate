@@ -1,12 +1,13 @@
 # traffic-weir - WireGuard Server Dockerfile (Rust-built traffic-weir)
-# Expects docker-compose context to be `Src/` so that Src/rust/ is visible.
+# Expects docker-compose context to be the repository root so that both
+# Src/rust/ and scripts/tests/traffic_weir/docker/ are visible.
 
 FROM rust:1.90-alpine AS builder
 
 RUN apk add --no-cache musl-dev build-base pkgconfig
 
 WORKDIR /src
-COPY rust/ /src/
+COPY Src/rust/ /src/
 
 RUN cargo build --release --bin traffic-weir && \
     cp target/release/traffic-weir /traffic-weir
@@ -34,8 +35,8 @@ RUN apt-get update && apt-get install -y \
 COPY --from=builder /traffic-weir /usr/local/bin/traffic-weir
 RUN chmod +x /usr/local/bin/traffic-weir
 
-COPY traffic_weir/docker/wg-setup-server.sh /wg-setup-server.sh
-COPY traffic_weir/docker/entrypoint-server.sh /entrypoint.sh
+COPY scripts/tests/traffic_weir/docker/wg-setup-server.sh /wg-setup-server.sh
+COPY scripts/tests/traffic_weir/docker/entrypoint-server.sh /entrypoint.sh
 RUN chmod +x /wg-setup-server.sh /entrypoint.sh
 
 RUN mkdir -p /etc/wireguard /wg-keys /results /logs

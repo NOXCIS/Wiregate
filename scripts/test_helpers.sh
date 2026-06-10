@@ -81,6 +81,26 @@ WG_TEST_DATA_DIR="${WG_TEST_DATA_DIR:-$ROOT_DIR/.test-data/apitest}"
 WG_TEST_WEIR_BIN="${WG_TEST_WEIR_BIN:-$ROOT_DIR/.test-data/bin/traffic-weir}"
 WG_RUST_BUILDER_IMAGE="${WG_RUST_BUILDER_IMAGE:-rust:1.90-alpine}"
 
+# ── Test infrastructure sidecars (Mailpit + OpenLDAP) ───────────────────────
+# Real backing services on the test network so the Tier-3 infra suite exercises
+# email delivery and LDAP bind/search/login for real instead of mocking them.
+WG_TEST_MAILPIT="${WG_TEST_MAILPIT:-wiregate-test-mailpit}"
+WG_MAILPIT_IMAGE="${WG_MAILPIT_IMAGE:-axllent/mailpit:latest}"
+WG_TEST_SMTP_PORT="${WG_TEST_SMTP_PORT:-1025}"
+WG_MAILPIT_HTTP_PORT="${WG_MAILPIT_HTTP_PORT:-8025}"
+
+WG_TEST_LDAP="${WG_TEST_LDAP:-wiregate-test-ldap}"
+WG_LDAP_IMAGE="${WG_LDAP_IMAGE:-osixia/openldap:1.5.0}"
+WG_LDAP_PORT="${WG_LDAP_PORT:-389}"
+WG_LDAP_ORG="${WG_LDAP_ORG:-WireGate}"
+WG_LDAP_DOMAIN="${WG_LDAP_DOMAIN:-wiregate.local}"
+WG_LDAP_BASE_DN="${WG_LDAP_BASE_DN:-dc=wiregate,dc=local}"
+WG_LDAP_ADMIN_DN="${WG_LDAP_ADMIN_DN:-cn=admin,dc=wiregate,dc=local}"
+WG_LDAP_ADMIN_PW="${WG_LDAP_ADMIN_PW:-adminpass}"
+WG_LDAP_USERS_OU="${WG_LDAP_USERS_OU:-ou=users,dc=wiregate,dc=local}"
+WG_LDAP_TEST_USER="${WG_LDAP_TEST_USER:-wiregateuser}"
+WG_LDAP_TEST_PW="${WG_LDAP_TEST_PW:-testpass}"
+
 # WIREGATE_CONTAINER is the container used for `docker exec` filesystem checks.
 # When the harness owns the lifecycle it is set to WG_TEST_CONTAINER.  For
 # standalone suite runs against an already-running instance, auto-detect a
@@ -658,43 +678,107 @@ wiregate_wait_healthy() {
     return 1
 }
 
-# ── Spoofed infrastructure: SMTP sink ───────────────────────────────────────
-# A stdlib SMTP sink container on the test network, used to spoof email
-# infrastructure so /api/email/send can complete a real SMTP transaction.
-WG_TEST_SMTP="${WG_TEST_SMTP:-wiregate-test-smtp}"
-WG_TEST_SMTP_PORT="${WG_TEST_SMTP_PORT:-1025}"
-WG_SMTP_SINK_IMAGE="${WG_SMTP_SINK_IMAGE:-python:3.12-alpine}"
-
-# smtp_sink_up — start the SMTP sink on the test network.  Returns 0 on success.
-smtp_sink_up() {
-    local script="$LIB_DIR/tests/fixtures/smtp_sink.py"
-    if [ ! -f "$script" ]; then
-        echo "SMTP sink script not found at $script" >&2
-        return 1
-    fi
+# ── Test infrastructure sidecar: Mailpit (real SMTP) ────────────────────────
+# Mailpit is a real SMTP server with an HTTP API.  WireGate points its Email/*
+# settings at it and completes a real SMTP transaction; the HTTP API then lets
+# the suite verify the message actually arrived (subject/body match).
+#
+# MP_SMTP_AUTH_ACCEPT_ANY accepts any credentials (WireGate's smtplib.login() is
+# mandatory) and MP_SMTP_AUTH_ALLOW_INSECURE permits AUTH without TLS, matching
+# the encryption:NONE settings the suite configures.
+mailpit_up() {
     _ensure_network
-    docker rm -f "$WG_TEST_SMTP" >/dev/null 2>&1 || true
-    echo "Starting SMTP sink (${WG_TEST_SMTP}:${WG_TEST_SMTP_PORT})..."
-    docker run -d --name "$WG_TEST_SMTP" --network "$WG_TEST_NETWORK" \
-        -v "$script:/smtp_sink.py:ro" \
-        "$WG_SMTP_SINK_IMAGE" python3 /smtp_sink.py "$WG_TEST_SMTP_PORT" >/dev/null || return 1
-    # Wait briefly for the listener.
+    docker rm -f "$WG_TEST_MAILPIT" >/dev/null 2>&1 || true
+    echo "Starting Mailpit (${WG_TEST_MAILPIT}:${WG_TEST_SMTP_PORT})..."
+    docker run -d --name "$WG_TEST_MAILPIT" --network "$WG_TEST_NETWORK" \
+        -e MP_SMTP_AUTH_ACCEPT_ANY=1 \
+        -e MP_SMTP_AUTH_ALLOW_INSECURE=1 \
+        "$WG_MAILPIT_IMAGE" >/dev/null || return 1
+    # Wait for the HTTP API to answer.
     local i
-    for i in 1 2 3 4 5 6 7 8 9 10; do
-        if docker logs "$WG_TEST_SMTP" 2>&1 | grep -q "SMTP sink listening"; then
+    for i in $(seq 1 30); do
+        if docker exec "$WG_TEST_MAILPIT" \
+            wget -qO- "http://127.0.0.1:${WG_MAILPIT_HTTP_PORT}/api/v1/info" >/dev/null 2>&1; then
             return 0
         fi
-        sleep 0.5
+        sleep 1
     done
-    echo "SMTP sink did not report ready" >&2
+    echo "Mailpit did not become ready" >&2
+    docker logs "$WG_TEST_MAILPIT" 2>&1 | sed -n '1,20p' >&2 || true
     return 1
 }
 
-smtp_sink_down() {
-    docker rm -f "$WG_TEST_SMTP" >/dev/null 2>&1 || true
+mailpit_down() {
+    docker rm -f "$WG_TEST_MAILPIT" >/dev/null 2>&1 || true
 }
 
-# wiregate_down — tear down the ephemeral container (honours KEEP_CONTAINERS).
+# mailpit_messages_contain SUBSTR — true if any message in the Mailpit inbox
+# contains SUBSTR (matched literally against the raw /api/v1/messages JSON).
+# jq-free: queries the HTTP API from inside the container and greps the body.
+mailpit_messages_contain() {
+    local needle="$1"
+    docker exec "$WG_TEST_MAILPIT" \
+        wget -qO- "http://127.0.0.1:${WG_MAILPIT_HTTP_PORT}/api/v1/messages" 2>/dev/null \
+        | grep -qF -- "$needle"
+}
+
+# ── Test infrastructure sidecar: OpenLDAP ───────────────────────────────────
+# A real OpenLDAP server seeded with an admin, a users OU and one test account,
+# so /api/testLDAPConnection, settings round-trips and LDAP login through
+# /api/authenticate exercise the real ldap3 bind/search/login path.
+ldap_up() {
+    local ldif="$LIB_DIR/tests/fixtures/ldap/bootstrap.ldif"
+    if [ ! -f "$ldif" ]; then
+        echo "LDAP bootstrap LDIF not found at $ldif" >&2
+        return 1
+    fi
+    _ensure_network
+    docker rm -f "$WG_TEST_LDAP" >/dev/null 2>&1 || true
+    echo "Starting OpenLDAP (${WG_TEST_LDAP}:${WG_LDAP_PORT})..."
+    # osixia/openldap auto-imports *.ldif from /container/service/slapd/assets/config/bootstrap/ldif/custom
+    docker run -d --name "$WG_TEST_LDAP" --network "$WG_TEST_NETWORK" \
+        -e LDAP_ORGANISATION="$WG_LDAP_ORG" \
+        -e LDAP_DOMAIN="$WG_LDAP_DOMAIN" \
+        -e LDAP_ADMIN_PASSWORD="$WG_LDAP_ADMIN_PW" \
+        -v "$ldif:/container/service/slapd/assets/config/bootstrap/ldif/custom/bootstrap.ldif:ro" \
+        "$WG_LDAP_IMAGE" --copy-service >/dev/null || return 1
+    # Wait until an authenticated search on the seeded base DN succeeds.
+    local i
+    for i in $(seq 1 30); do
+        if docker exec "$WG_TEST_LDAP" \
+            ldapsearch -x -H "ldap://localhost:${WG_LDAP_PORT}" \
+                -D "$WG_LDAP_ADMIN_DN" -w "$WG_LDAP_ADMIN_PW" \
+                -b "$WG_LDAP_USERS_OU" "(uid=${WG_LDAP_TEST_USER})" >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 1
+    done
+    echo "OpenLDAP did not become ready (seeded user not searchable)" >&2
+    docker logs "$WG_TEST_LDAP" 2>&1 | sed -n '1,30p' >&2 || true
+    return 1
+}
+
+ldap_down() {
+    docker rm -f "$WG_TEST_LDAP" >/dev/null 2>&1 || true
+}
+
+# ── Sidecar orchestration ────────────────────────────────────────────────────
+# test_sidecars_up — start Mailpit + OpenLDAP.  Returns 0 only if BOTH are
+# ready, so the runner can fail fast rather than silently skipping infra groups.
+test_sidecars_up() {
+    local ok=0
+    mailpit_up || ok=1
+    ldap_up || ok=1
+    return $ok
+}
+
+test_sidecars_down() {
+    mailpit_down
+    ldap_down
+}
+
+# wiregate_down — tear down the ephemeral container + sidecars (honours
+# KEEP_CONTAINERS).
 wiregate_down() {
     if [ "${KEEP_CONTAINERS:-0}" = "1" ]; then
         echo "KEEP_CONTAINERS=1 — leaving ${WG_TEST_CONTAINER} running"
@@ -702,6 +786,7 @@ wiregate_down() {
     fi
     echo "Tearing down ${WG_TEST_CONTAINER}..."
     docker rm -f "$WG_TEST_CONTAINER" >/dev/null 2>&1 || true
+    test_sidecars_down
 }
 
 # ── Reporting ────────────────────────────────────────────────────────────────

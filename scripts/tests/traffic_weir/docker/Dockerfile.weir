@@ -1,14 +1,13 @@
 # traffic-weir - Builder Dockerfile (Rust)
 # Builds the traffic-weir binary for use in test containers. Expects the
-# docker-compose context to be `Src/` (one level above traffic_weir/) so
-# that Src/rust/ is visible.
+# docker-compose context to be the repository root so that Src/rust/ is visible.
 
 FROM rust:1.90-alpine AS builder
 
 RUN apk add --no-cache musl-dev build-base pkgconfig
 
 WORKDIR /src
-COPY rust/ /src/
+COPY Src/rust/ /src/
 
 RUN cargo build --release --bin traffic-weir && \
     cp target/release/traffic-weir /traffic-weir

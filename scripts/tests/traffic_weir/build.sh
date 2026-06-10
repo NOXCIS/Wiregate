@@ -12,7 +12,7 @@ echo "Building traffic-weir (rust)..."
 
 # Locate the workspace root relative to this script.
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-rust_root="$(cd "$here/../rust" && pwd)"
+rust_root="$(cd "$here/../../../Src/rust" && pwd)"
 
 (cd "$rust_root" && cargo build --release --bin traffic-weir)
 

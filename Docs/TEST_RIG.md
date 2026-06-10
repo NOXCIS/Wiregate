@@ -59,8 +59,8 @@ These suites were rebuilt to remove long-standing flaws in the old harness:
 | `WG_TEST_PORT` | `16060` | Host/container port for the ephemeral instance |
 | `WG_TEST_IMAGE` | `wiregate-test-deps:latest` | WireGate test image |
 | `TEST_USERNAME` / `TEST_PASSWORD` | `admin` / `admin` | Dashboard credentials |
-| `SPOOF_INFRA` | `1` | Provision spoofed infrastructure for the Tier-3 infra suite (see below). Set `0` to leave those groups skipped. |
-| `RUN_EMAIL_TESTS`, `RUN_TOR_TESTS`, `RUN_WEIR_TESTS`, `RUN_NUKE_TESTS`, `RUN_PING_TESTS`, `RUN_POOL_TESTS` | `0` | Opt-in groups in `test_infra.sh` (auto-enabled by `SPOOF_INFRA`, except destructive `RUN_NUKE_TESTS`) |
+| `TEST_INFRA` | `1` | Start the real infrastructure sidecars (Mailpit + OpenLDAP) and run the Tier-3 infra suite against them (see below). Set `0` to skip the sidecars and leave those groups skipped. `SPOOF_INFRA` is honoured as a deprecated alias. |
+| `RUN_EMAIL_TESTS`, `RUN_LDAP_TESTS`, `RUN_TOR_TESTS`, `RUN_WEIR_TESTS`, `RUN_NUKE_TESTS`, `RUN_PING_TESTS`, `RUN_POOL_TESTS` | `0` | Opt-in groups in `test_infra.sh` (auto-enabled by `TEST_INFRA` when the matching sidecar/binary is available) |
 
 ### traffic-weir (rate limiting)
 
@@ -71,24 +71,40 @@ The harness builds it once from `Src/rust` using a `rust:1.90-alpine` builder
 No host Rust toolchain is required. If the build is unavailable, the rate-limit
 tests skip rather than fail.
 
-### Spoofed infrastructure (`SPOOF_INFRA=1`)
+### Test infrastructure sidecars (`TEST_INFRA=1`)
 
 The Tier-3 `test_infra.sh` suite covers endpoints that normally need external
-services. With `SPOOF_INFRA=1` (the runner default) the harness provisions
-spoofed infrastructure so these run for real instead of being skipped:
+services. With `TEST_INFRA=1` (the runner default) the runner starts two real
+backing services on the test network — after WireGate is healthy — so these
+groups run for real instead of being skipped:
 
-- **Email** — a dependency-free stdlib SMTP sink
-  (`scripts/tests/fixtures/smtp_sink.py`) is started as a sidecar container on
-  the test network; WireGate's `Email/*` settings are pointed at it, and
-  `/api/email/send` (plain + peer attachment) and `/api/email/previewBody`
-  complete real SMTP transactions and assert `status=true`.
+- **Mailpit** (`axllent/mailpit:latest`, container `wiregate-test-mailpit`) — a
+  real SMTP server with an HTTP API. Started with `MP_SMTP_AUTH_ACCEPT_ANY=1`
+  and `MP_SMTP_AUTH_ALLOW_INSECURE=1` so WireGate's mandatory `smtplib.login()`
+  succeeds over a plain (`encryption:NONE`) connection. WireGate's `Email/*`
+  settings are pointed at it; `/api/email/send` (plain + peer attachment)
+  completes a real SMTP transaction and the suite then queries Mailpit's
+  `/api/v1/messages` to confirm the message actually arrived.
+- **OpenLDAP** (`osixia/openldap:1.5.0`, container `wiregate-test-ldap`) — seeded
+  from `scripts/tests/fixtures/ldap/bootstrap.ldif` with base `dc=wiregate,dc=local`,
+  admin `cn=admin,dc=wiregate,dc=local` / `adminpass`, an `ou=users` OU, and one
+  test account `uid=wiregateuser` / `testpass`. The LDAP group exercises
+  `/api/testLDAPConnection`, the `saveLDAPSettings`/`getLDAPSettings` round-trip
+  (asserting no `bind_password` leak), and a real LDAP login through
+  `/api/authenticate`. The login runs in an isolated throwaway session, and LDAP
+  is re-disabled immediately afterwards (enabling LDAP routes all new logins
+  through OpenLDAP), so the shared admin session is never disturbed.
 - **Pool / Ping** — enabled (pool needs no backing service; ping targets
   loopback `127.0.0.1`, no egress).
 - **Tor** — enabled; the config/process/logs endpoints respond correctly
   without a live daemon, so they are asserted well-formed (not "running").
-- **Nuke** — stays behind `RUN_NUKE_TESTS=1` (destructive); not auto-enabled.
+- **Nuke** — auto-enabled when the `traffic-weir` binary is mounted in the
+  container; targets the suite's throwaway config, not production data.
 
-The SMTP sink and the throwaway config it creates are torn down automatically.
+Both sidecars use a readiness probe (Mailpit's HTTP API; an authenticated
+`ldapsearch` for the seeded user) with a ~30s timeout, and are torn down
+automatically with the WireGate container. The throwaway config the suite
+creates is also removed on exit.
 
 ### Running a single suite
 

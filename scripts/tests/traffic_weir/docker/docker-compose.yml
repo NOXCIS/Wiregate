@@ -4,8 +4,8 @@
 services:
   server:
     build:
-      context: ../..
-      dockerfile: traffic_weir/docker/Dockerfile.server
+      context: ../../../..
+      dockerfile: scripts/tests/traffic_weir/docker/Dockerfile.server
     container_name: traffic-weir-server
     hostname: server
     expose:
@@ -37,8 +37,8 @@ services:
 
   client-1:
     build:
-      context: ../..
-      dockerfile: traffic_weir/docker/Dockerfile.client
+      context: ../../../..
+      dockerfile: scripts/tests/traffic_weir/docker/Dockerfile.client
     container_name: traffic-weir-client-1
     hostname: client-1
     environment:

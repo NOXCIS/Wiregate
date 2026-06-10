@@ -1,7 +1,8 @@
 #!/bin/bash
 # Miscellaneous API endpoint tests (jq-free, logged, strict)
-# Covers: database/config, locale/update, saveLDAPSettings, peer schedule jobs,
+# Covers: database/config, locale/update, peer schedule jobs,
 #          CPS adaptation trigger, wg-tcp-tunnel enable/disable.
+#          (LDAP settings/connection/login are covered in test_infra.sh.)
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -48,8 +49,8 @@ api POST "/api/locale/update" '{}'
 assert_status_false "Update locale (missing lang_id rejected)"
 
 # ── LDAP settings ────────────────────────────────────────────────────────────
-api POST "/api/saveLDAPSettings" '{"enabled":false}'
-assert_ok "Save LDAP settings"
+# Full LDAP coverage (connection, settings round-trip, and a real LDAP login)
+# lives in test_infra.sh against the OpenLDAP sidecar.
 
 # ── Peer schedule jobs ───────────────────────────────────────────────────────
 if [ -n "$test_config_name" ]; then
@@ -83,11 +84,15 @@ else
 fi
 
 # ── CPS adaptation trigger ───────────────────────────────────────────────────
-# May report false when adaptation isn't configured for this interface; verify
-# the endpoint responds correctly.
+# A wg interface has no AmneziaWG CPS adaptation, so status may be false; what we
+# must never see is a Python error (e.g. AttributeError) leaking into the body,
+# which would mean the endpoint mishandled the request rather than declining it.
 if [ -n "$test_config_name" ]; then
     api POST "/api/cps/adaptation/trigger/${test_config_name}" '{}'
-    assert_well_formed "CPS adaptation trigger"
+    if assert_well_formed "CPS adaptation trigger"; then
+        refute_body_contains "CPS adaptation trigger has no Python error" "has no attribute"
+        refute_body_contains "CPS adaptation trigger has no traceback" "Traceback"
+    fi
 else
     test_skip "CPS adaptation trigger" "no configuration available"
 fi

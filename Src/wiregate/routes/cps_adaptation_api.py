@@ -59,13 +59,17 @@ async def trigger_cps_adaptation(
         
         config = Configurations[configurationName]
         
+        # Lazily initialize the adaptation engine; the attribute is only set on
+        # demand, so access it through the initializer (as every other code path
+        # does) rather than touching config.cps_adaptation directly.
+        config._ensure_cps_adaptation_initialized()
         if not config.cps_adaptation:
             return StandardResponse(
                 status=False,
                 message="CPS adaptation not available for this configuration"
             )
         
-        adapted_patterns = config.periodic_cps_adaptation()
+        adapted_patterns = await config.periodic_cps_adaptation()
         
         if adapted_patterns:
             return StandardResponse(
@@ -108,6 +112,8 @@ async def get_cps_pattern_performance(
         
         config = Configurations[configurationName]
         
+        # Lazily initialize the adaptation engine before dereferencing it.
+        config._ensure_cps_adaptation_initialized()
         if not config.cps_adaptation:
             return StandardResponse(
                 status=False,

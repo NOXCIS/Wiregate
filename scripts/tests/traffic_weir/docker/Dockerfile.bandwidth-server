@@ -1,13 +1,14 @@
 # traffic-weir - Bandwidth Test Server Dockerfile (Rust-built traffic-weir)
 # WireGuard + AmneziaWG server with traffic-weir for rate limiting tests.
-# Expects docker-compose context to be `Src/` so that Src/rust/ is visible.
+# Expects docker-compose context to be the repository root so that both
+# Src/rust/ and scripts/tests/traffic_weir/docker/ are visible.
 
 FROM rust:1.90-alpine AS builder
 
 RUN apk add --no-cache musl-dev build-base pkgconfig
 
 WORKDIR /src
-COPY rust/ /src/
+COPY Src/rust/ /src/
 
 RUN cargo build --release --bin traffic-weir && \
     cp target/release/traffic-weir /traffic-weir
@@ -40,8 +41,8 @@ RUN chmod +x /usr/local/bin/traffic-weir
 
 RUN mkdir -p /etc/wireguard /wg-keys /results /logs /scripts/server /scripts/client /scripts/common
 
-COPY traffic_weir/docker/scripts/server/* /scripts/server/
-COPY traffic_weir/docker/scripts/common/* /scripts/common/
+COPY scripts/tests/traffic_weir/docker/scripts/server/* /scripts/server/
+COPY scripts/tests/traffic_weir/docker/scripts/common/* /scripts/common/
 
 RUN chmod +x /scripts/server/*.sh /scripts/common/*.sh /scripts/common/*.py 2>/dev/null || true
 

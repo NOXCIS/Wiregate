@@ -713,7 +713,7 @@ test_request POST "/api/refreshPublicKeys" "" "200" "Refresh public keys" > /dev
     test_pass "POST /api/refreshPublicKeys" || test_fail "POST /api/refreshPublicKeys"
 test_request POST "/api/cleanupOrphanedConfigurations" "" "200" "Cleanup orphaned" > /dev/null && \
     test_pass "POST /api/cleanupOrphanedConfigurations" || test_fail "POST /api/cleanupOrphanedConfigurations"
-test_request POST "/api/testLDAPConnection" '{"server":"ldap://localhost","bind_dn":"cn=admin","bind_password":"test","base_dn":"dc=test"}' "200" "Test LDAP" > /dev/null && \
+test_request POST "/api/testLDAPConnection" '{"server":"localhost","port":389,"use_ssl":false,"bind_dn":"cn=admin,dc=test","bind_password":"test","search_base":"dc=test"}' "200" "Test LDAP" > /dev/null && \
     test_pass "POST /api/testLDAPConnection" || test_skip "POST /api/testLDAPConnection" "no LDAP server available"
 test_request POST "/api/database/test" "{\"type\":\"sqlite\"}" "200" "Test DB conn" > /dev/null && \
     test_pass "POST /api/database/test" || test_fail "POST /api/database/test"

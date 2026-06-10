@@ -23,9 +23,9 @@ RUN apt-get update && apt-get install -y \
     python3 \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy scripts (compose context is Src/, scripts live under traffic_weir/docker/)
-COPY traffic_weir/docker/wg-setup-client.sh /wg-setup-client.sh
-COPY traffic_weir/docker/entrypoint-client.sh /entrypoint.sh
+# Copy scripts (compose context is the repo root; scripts live under scripts/tests/traffic_weir/docker/)
+COPY scripts/tests/traffic_weir/docker/wg-setup-client.sh /wg-setup-client.sh
+COPY scripts/tests/traffic_weir/docker/entrypoint-client.sh /entrypoint.sh
 RUN chmod +x /wg-setup-client.sh /entrypoint.sh
 
 # Create directories

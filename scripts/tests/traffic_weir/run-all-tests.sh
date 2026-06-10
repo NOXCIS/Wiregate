@@ -13,7 +13,7 @@ echo "=================================================="
 echo
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-rust_root="$(cd "$here/../rust" && pwd)"
+rust_root="$(cd "$here/../../../Src/rust" && pwd)"
 
 FAILED=()
 PASSED=()
