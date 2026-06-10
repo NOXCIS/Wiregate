@@ -85,10 +85,11 @@ COPY scripts/select-mirror.sh scripts/apk-with-retry.sh /tmp/
 RUN chmod +x /tmp/select-mirror.sh /tmp/apk-with-retry.sh && /tmp/select-mirror.sh && \
     /tmp/apk-with-retry.sh add --no-cache \
         py3-virtualenv py3-pip musl-dev build-base zlib-dev libffi-dev openssl-dev \
-        linux-headers rust cargo upx wget openldap-dev ccache postgresql-dev && \
+        linux-headers rust cargo upx wget openldap-dev ccache postgresql-dev \
+        wireguard-tools iproute2 iptables && \
     python3 -m venv venv && \
     venv/bin/pip install --upgrade pip && \
-    venv/bin/pip install --require-hashes -r requirements.lock
+    venv/bin/pip install --require-hashes --no-deps -r requirements.lock
 
 # rust-builder: Rust build of healthcheck/torflux/traffic-weir/wg-tcp-tunnel.
 # These were ported from Go (see Src/rust/). Static musl binaries produced

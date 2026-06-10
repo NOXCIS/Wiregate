@@ -9,6 +9,7 @@ API + WireGuard tunnel connectivity tests across the mesh.
 
 ## Table of Contents
 
+- [API Test Suite (hermetic)](#api-test-suite-hermetic)
 - [Architecture](#architecture)
 - [Topology](#topology)
 - [Quick Start](#quick-start)
@@ -19,6 +20,92 @@ API + WireGuard tunnel connectivity tests across the mesh.
 - [Reports](#reports)
 - [Troubleshooting](#troubleshooting)
 - [Custom Scenarios](#custom-scenarios)
+
+---
+
+## API Test Suite (hermetic)
+
+The endpoint test suites under `scripts/tests/test_*.sh` are driven by a single
+canonical, **hermetic** runner that owns the WireGate container lifecycle:
+
+```bash
+# Build the test image once (deps venv + bind-mounted source):
+docker build -t wiregate-test-deps:latest .
+
+# Run the whole API suite. The runner boots a fresh WireGate (+Redis),
+# waits for /api/health, runs every suite, aggregates the JSON reports,
+# then tears the container down.
+bash scripts/tests/run_all_tests.sh
+```
+
+### Design principles
+
+These suites were rebuilt to remove long-standing flaws in the old harness:
+
+| Principle | What it means |
+|-----------|---------------|
+| **Hermetic environment** | The runner starts a fresh ephemeral WireGate container per run (never "whatever is on localhost"). Each run is reproducible from a known-good boot. |
+| **No `jq`** | Every request is issued with raw `curl`. Responses are inspected via HTTP status codes + `grep`/`sed` on the raw body (see helpers in `scripts/test_helpers.sh`). No JSON-parser dependency on the host. |
+| **Full request/response logging** | Every exchange (method, URL, request headers/body, response status/headers/body) is appended to `test-results/logs/<suite>.log` — failures are diagnosed from a durable artifact, not guesswork. |
+| **Strict assertions** | Helpers assert exact expected behavior. The old "status=true OR status=false both pass" habit is gone. Endpoints whose verdict legitimately depends on the environment (optional binary absent, feature disabled) use `assert_well_formed` (200 + valid status), which documents that the verdict is intentionally not asserted. |
+| **Self-sufficient suites** | Suites that need a configuration/peer create their own and clean up, so they run meaningfully against an empty hermetic instance. |
+
+### Runner environment variables
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `KEEP_CONTAINERS` | `0` | Leave the WireGate container running after the run |
+| `NO_LIFECYCLE` | `0` | Do not manage the container; run against `TEST_APP_URL` as-is (iterate against an already-running instance) |
+| `WG_TEST_PORT` | `16060` | Host/container port for the ephemeral instance |
+| `WG_TEST_IMAGE` | `wiregate-test-deps:latest` | WireGate test image |
+| `TEST_USERNAME` / `TEST_PASSWORD` | `admin` / `admin` | Dashboard credentials |
+| `SPOOF_INFRA` | `1` | Provision spoofed infrastructure for the Tier-3 infra suite (see below). Set `0` to leave those groups skipped. |
+| `RUN_EMAIL_TESTS`, `RUN_TOR_TESTS`, `RUN_WEIR_TESTS`, `RUN_NUKE_TESTS`, `RUN_PING_TESTS`, `RUN_POOL_TESTS` | `0` | Opt-in groups in `test_infra.sh` (auto-enabled by `SPOOF_INFRA`, except destructive `RUN_NUKE_TESTS`) |
+
+### traffic-weir (rate limiting)
+
+The peer rate-limit tests need the `traffic-weir` binary inside the container.
+The harness builds it once from `Src/rust` using a `rust:1.90-alpine` builder
+(matching the production binary — a static musl build), caches it at
+`.test-data/bin/traffic-weir`, and bind-mounts it to `/WireGate/traffic-weir`.
+No host Rust toolchain is required. If the build is unavailable, the rate-limit
+tests skip rather than fail.
+
+### Spoofed infrastructure (`SPOOF_INFRA=1`)
+
+The Tier-3 `test_infra.sh` suite covers endpoints that normally need external
+services. With `SPOOF_INFRA=1` (the runner default) the harness provisions
+spoofed infrastructure so these run for real instead of being skipped:
+
+- **Email** — a dependency-free stdlib SMTP sink
+  (`scripts/tests/fixtures/smtp_sink.py`) is started as a sidecar container on
+  the test network; WireGate's `Email/*` settings are pointed at it, and
+  `/api/email/send` (plain + peer attachment) and `/api/email/previewBody`
+  complete real SMTP transactions and assert `status=true`.
+- **Pool / Ping** — enabled (pool needs no backing service; ping targets
+  loopback `127.0.0.1`, no egress).
+- **Tor** — enabled; the config/process/logs endpoints respond correctly
+  without a live daemon, so they are asserted well-formed (not "running").
+- **Nuke** — stays behind `RUN_NUKE_TESTS=1` (destructive); not auto-enabled.
+
+The SMTP sink and the throwaway config it creates are torn down automatically.
+
+### Running a single suite
+
+Each suite can run standalone against an already-running instance:
+
+```bash
+# Against the hermetic container the runner left up (KEEP_CONTAINERS=1):
+NO_LIFECYCLE=1 TEST_APP_URL=https://127.0.0.1:16060 \
+  WIREGATE_CONTAINER=wiregate-apitest \
+  bash scripts/tests/test_peers.sh
+```
+
+### Reports
+
+- Per-suite JSON: `test-results/api-tests-<suite>.json`
+- Per-suite request/response logs: `test-results/logs/<suite>.log`
+- The runner aggregates pass/fail/skip counts directly from the JSON reports.
 
 ---
 

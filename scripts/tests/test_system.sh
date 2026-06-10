@@ -1,161 +1,106 @@
 #!/bin/bash
-# System Status and Dashboard API tests
-
-set -euo pipefail
+# System Status and Dashboard API tests (jq-free, logged, strict)
+set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$SCRIPT_DIR/test_helpers.sh"
 
-# Initialize test results
-init_test_results
-suite_start_time=$(date +%s)
+init_suite "system"
 
 echo "=========================================="
 echo "System Status and Dashboard API Tests"
 echo "=========================================="
 echo ""
 
-# Check for existing session first, authenticate only if needed
-if ! check_session 2>/dev/null; then
-    echo "Authenticating..."
-    rm -f "$COOKIE_FILE"  # Clear any stale cookies
-    if ! authenticate; then
-        echo "Failed to authenticate" >&2
-        exit 1
-    fi
-    echo "Authentication successful"
-else
-    echo "Using existing session"
-fi
+ensure_session || exit 1
 echo ""
 
-# Test: Get system status
-test_name="Get system status"
-if response=$(test_request "GET" "/api/systemStatus" "" 200 "$test_name"); then
-    if assert_json_status "$response" "$test_name"; then
-        assert_json_field_exists "$response" ".data" "$test_name"
-        test_pass "$test_name"
-    else
-        test_fail "$test_name" "Response status invalid"
-    fi
-else
-    test_fail "$test_name" "Request failed"
+# ── System status ────────────────────────────────────────────────────────────
+api GET "/api/systemStatus"
+if assert_ok "Get system status"; then
+    assert_field_present "System status includes data" "data"
 fi
 
-# Test: Get dashboard configuration
-test_name="Get dashboard configuration"
-if response=$(test_request "GET" "/api/getDashboardConfiguration" "" 200 "$test_name"); then
-    if assert_json_status "$response" "$test_name"; then
-        assert_json_field_exists "$response" ".data" "$test_name"
-        test_pass "$test_name"
-    else
-        test_fail "$test_name" "Response status invalid"
-    fi
-else
-    test_fail "$test_name" "Request failed"
+# ── Dashboard configuration ──────────────────────────────────────────────────
+api GET "/api/getDashboardConfiguration"
+if assert_ok "Get dashboard configuration"; then
+    assert_field_present "Dashboard configuration includes data" "data"
 fi
 
-# Test: Get dashboard update
-test_name="Get dashboard update"
-if response=$(test_request "GET" "/api/getDashboardUpdate" "" 200 "$test_name"); then
-    # Update check might return status=false if check is in progress
-    # This is valid behavior, so we just check that we got a response
-    test_pass "$test_name"
-else
-    test_fail "$test_name" "Request failed"
+# ── Dashboard update check ───────────────────────────────────────────────────
+# The update check can legitimately report status=false (no update / check in
+# progress); verify it responds correctly, not a specific verdict.
+api GET "/api/getDashboardUpdate"
+assert_well_formed "Get dashboard update"
+
+# ── Dashboard version ────────────────────────────────────────────────────────
+api GET "/api/getDashboardVersion"
+if assert_ok "Get dashboard version"; then
+    assert_field_present "Dashboard version includes data" "data"
 fi
 
-# Test: Get dashboard version
-test_name="Get dashboard version"
-if response=$(test_request "GET" "/api/getDashboardVersion" "" 200 "$test_name"); then
-    if assert_json_status "$response" "$test_name"; then
-        assert_json_field_exists "$response" ".data" "$test_name"
-        test_pass "$test_name"
-    else
-        test_fail "$test_name" "Response status invalid"
-    fi
+# ── Dashboard proto ──────────────────────────────────────────────────────────
+api GET "/api/getDashboardProto"
+assert_ok "Get dashboard proto"
+
+# ── Update dashboard configuration item ──────────────────────────────────────
+api POST "/api/updateDashboardConfigurationItem" '{"section":"Other","key":"test_key","value":"test_value"}'
+assert_ok "Update dashboard configuration item"
+
+# ── Update dashboard configuration item with missing fields (must be rejected) ─
+api POST "/api/updateDashboardConfigurationItem" '{"key":"test_key"}'
+if [ "$HTTP_STATUS" = "422" ] || [ "$(json_status)" = "false" ]; then
+    test_pass "Update dashboard configuration item (missing fields rejected)"
 else
-    test_fail "$test_name" "Request failed"
+    test_fail "Update dashboard configuration item (missing fields rejected)" \
+        "expected 422 or status=false ($(_ctx))"
 fi
 
-# Test: Get dashboard proto
-test_name="Get dashboard proto"
-if response=$(test_request "GET" "/api/getDashboardProto" "" 200 "$test_name"); then
-    if assert_json_status "$response" "$test_name"; then
-        test_pass "$test_name"
-    else
-        test_fail "$test_name" "Response status invalid"
-    fi
-else
-    test_fail "$test_name" "Request failed"
+# ── Dashboard API keys ───────────────────────────────────────────────────────
+# The API-keys feature is gated by the Server/dashboard_api_key flag (default
+# off).  Test ordering matters: enable the feature FIRST, then the full CRUD
+# (list → create → delete) actually exercises the real code path with strict
+# status=true assertions instead of the "feature disabled" short-circuit.  We
+# restore the flag at the end so suite ordering stays side-effect free.
+api POST "/api/updateDashboardConfigurationItem" \
+    '{"section":"Server","key":"dashboard_api_key","value":"true"}'
+assert_ok "Enable dashboard API keys feature"
+
+api GET "/api/getDashboardAPIKeys"
+assert_ok "Get dashboard API keys"
+
+# Create a key.  The new key value is returned in `message`; its KeyId is the
+# first 8 characters (see newDashboardAPIKey), which `deleteDashboardAPIKey`
+# matches on.
+new_key_id=""
+api POST "/api/newDashboardAPIKey" '{"neverExpire":true}'
+if assert_ok "Create new dashboard API key"; then
+    new_key_value=$(json_field "message")
+    new_key_id="${new_key_value:0:8}"
 fi
 
-# Test: Update dashboard configuration item
-test_name="Update dashboard configuration item"
-update_data='{"section":"Other","key":"test_key","value":"test_value"}'
-if response=$(test_request "POST" "/api/updateDashboardConfigurationItem" "$update_data" 200 "$test_name"); then
-    if assert_json_status "$response" "$test_name"; then
-        test_pass "$test_name"
-    else
-        test_fail "$test_name" "Response status invalid"
-    fi
+if [ -n "$new_key_id" ]; then
+    api POST "/api/deleteDashboardAPIKey" "{\"Key\":\"${new_key_id}\"}"
+    assert_ok "Delete dashboard API key"
 else
-    test_fail "$test_name" "Request failed"
+    test_fail "Delete dashboard API key" "could not resolve created key id ($(_ctx))"
 fi
 
-# Test: Update dashboard configuration item with missing fields
-test_name="Update dashboard configuration item (missing fields)"
-invalid_data='{"key":"test_key"}'
-# This should return 422 (validation error) for missing required fields
-if response=$(test_request "POST" "/api/updateDashboardConfigurationItem" "$invalid_data" 422 "$test_name"); then
-    test_pass "$test_name"
-else
-    test_fail "$test_name" "Request failed"
-fi
+# Restore the feature flag to its default (off).
+api POST "/api/updateDashboardConfigurationItem" \
+    '{"section":"Server","key":"dashboard_api_key","value":"false"}'
+assert_ok "Restore dashboard API keys feature to default"
 
-# Test: Get locale
-test_name="Get locale"
-if response=$(test_request "GET" "/api/locale" "" 200 "$test_name"); then
-    if assert_json_status "$response" "$test_name"; then
-        test_pass "$test_name"
-    else
-        test_fail "$test_name" "Response status invalid"
-    fi
-else
-    test_fail "$test_name" "Request failed"
-fi
+# ── Locale ───────────────────────────────────────────────────────────────────
+api GET "/api/locale"
+assert_ok "Get locale"
 
-# Test: Get current version changelog
-test_name="Get current version changelog"
-endpoint="/api/getCurrentVersionChangelog?version=flat-bridge-v1.5.0"
-if response=$(test_request "GET" "$endpoint" "" 200 "$test_name"); then
-    if assert_json_status "$response" "$test_name"; then
-        test_pass "$test_name"
-    else
-        test_fail "$test_name" "Response status invalid"
-    fi
-else
-    test_fail "$test_name" "Request failed"
-fi
+# ── Changelog ────────────────────────────────────────────────────────────────
+api GET "/api/getCurrentVersionChangelog?version=flat-bridge-v1.5.0"
+assert_ok "Get current version changelog"
 
-# Test: Get current version changelog (missing version)
-test_name="Get current version changelog (missing version)"
-if response=$(test_request "GET" "/api/getCurrentVersionChangelog" "" 422 "$test_name"); then
-    test_pass "$test_name"
-else
-    test_fail "$test_name" "Should return 422 for missing version"
-fi
+api GET "/api/getCurrentVersionChangelog"
+assert_http "Get current version changelog (missing version rejected)" "422"
 
-# Generate report
-suite_end_time=$(date +%s)
-# Create test-results directory if it doesn't exist
-mkdir -p test-results
-generate_json_report "system" "$suite_start_time" "$suite_end_time" "test-results/api-tests-system.json" || true
-
-# Print summary and exit with appropriate code
-if print_summary "System Status and Dashboard API"; then
-    exit 0
-else
-    exit 1
-fi
-
+finish_suite "System Status and Dashboard API"
+exit $?

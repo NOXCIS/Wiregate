@@ -49,6 +49,8 @@ class SQLiteCursor:
 
                 class DictLikeRecord:
                     def __init__(self, data):
+                        self._data = data
+                        self._keys = list(data.keys())
                         for key, value in data.items():
                             setattr(self, str(key), value)
 
@@ -57,6 +59,10 @@ class SQLiteCursor:
 
                     def __contains__(self, key):
                         return hasattr(self, key)
+
+                    def __iter__(self):
+                        for key in self._keys:
+                            yield getattr(self, str(key))
 
                     def keys(self):
                         return [attr for attr in dir(self) if not attr.startswith('_')]
@@ -171,6 +177,8 @@ class PostgreSQLCursor:
 
                     class DictLikeRecord:
                         def __init__(self, data):
+                            self._data = data
+                            self._keys = list(data.keys())
                             for key, value in data.items():
                                 setattr(self, str(key), value)
 
@@ -179,6 +187,10 @@ class PostgreSQLCursor:
 
                         def __contains__(self, key):
                             return hasattr(self, key)
+
+                        def __iter__(self):
+                            for key in self._keys:
+                                yield getattr(self, str(key))
 
                         def keys(self):
                             return [attr for attr in dir(self) if not attr.startswith('_')]

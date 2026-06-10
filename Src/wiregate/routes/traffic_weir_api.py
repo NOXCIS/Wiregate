@@ -99,7 +99,7 @@ async def set_peer_rate_limit(
             'download_rate_limit': rate_limit_data.download_rate,
             'scheduler_type': rate_limit_data.scheduler_type
         }
-        success = manager.update_record(config.Name, peer.id, updates)
+        success = await manager.update_record(config.Name, peer.id, updates)
         if not success:
             return StandardResponse(
                 status=False,
@@ -166,10 +166,10 @@ async def get_peer_rate_limit(
         manager = await get_redis_manager()
         
         # Try main table first
-        peer_data = manager.get_record(interface, peer.id)
+        peer_data = await manager.get_record(interface, peer.id)
         if not peer_data:
             # Try restricted table
-            peer_data = manager.get_record(f"{interface}_restrict_access", peer.id)
+            peer_data = await manager.get_record(f"{interface}_restrict_access", peer.id)
         
         if peer_data:
             db_upload_rate = peer_data.get('upload_rate_limit', 0) or 0
@@ -234,7 +234,7 @@ async def remove_peer_rate_limit(
         
         # Get allowed IPs and scheduler type from database
         manager = await get_redis_manager()
-        peer_data = manager.get_record(config.Name, peer.id)
+        peer_data = await manager.get_record(config.Name, peer.id)
         
         if not peer_data:
             return StandardResponse(
@@ -258,7 +258,7 @@ async def remove_peer_rate_limit(
             'download_rate_limit': None,
             'scheduler_type': None
         }
-        success = manager.update_record(config.Name, peer.id, updates)
+        success = await manager.update_record(config.Name, peer.id, updates)
         if not success:
             return StandardResponse(
                 status=False,
@@ -319,7 +319,7 @@ async def get_interface_scheduler(
         manager = await get_redis_manager()
         
         # Get all peers from the interface
-        all_peers = manager.get_all_records(interface)
+        all_peers = await manager.get_all_records(interface)
         logger.debug(f"Found {len(all_peers)} peers in interface {interface}")
         
         # Find peers with rate limits set

@@ -86,6 +86,10 @@ class Peer:
         if 'jobs' in peer_dict and peer_dict['jobs']:
             peer_dict['jobs'] = [job.toJson() for job in peer_dict['jobs']]
         
+        # Convert ShareLink to serializable format
+        if 'ShareLink' in peer_dict and peer_dict['ShareLink']:
+            peer_dict['ShareLink'] = [link.toJson() for link in peer_dict['ShareLink']]
+        
         return peer_dict
 
     def __repr__(self):

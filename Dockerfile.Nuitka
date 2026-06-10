@@ -118,8 +118,14 @@ WORKDIR /build
 # Install Nuitka and additional dependencies
 RUN venv/bin/pip install nuitka ordered-set zstandard
 
-# Install C compiler and build tools for Nuitka
-RUN /tmp/apk-with-retry.sh add --no-cache gcc g++ ccache patchelf clang
+# Install C compiler and build tools for Nuitka.
+# Alpine ships patchelf 0.18.0, which Nuitka rejects; build 0.17.2 from source instead.
+RUN /tmp/apk-with-retry.sh add --no-cache gcc g++ ccache clang autoconf automake libtool curl && \
+    curl -fsSL -o /tmp/patchelf.tar.bz2 \
+      https://github.com/NixOS/patchelf/releases/download/0.17.2/patchelf-0.17.2.tar.bz2 && \
+    tar -xf /tmp/patchelf.tar.bz2 -C /tmp && \
+    cd /tmp/patchelf-0.17.2 && ./configure --prefix=/usr && make -j"$(nproc)" && make install && \
+    rm -rf /tmp/patchelf-0.17.2 /tmp/patchelf.tar.bz2
 
 # Set up ccache for faster rebuilds
 ENV CCACHE_DIR=/build/ccache

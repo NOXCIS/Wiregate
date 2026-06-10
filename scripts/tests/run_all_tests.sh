@@ -1,127 +1,142 @@
 #!/bin/bash
-# Test runner script that runs all tests with proper delays to avoid rate limiting
+# =============================================================================
+# Canonical WireGate API test entrypoint
+# =============================================================================
+#
+# Fully hermetic: this runner OWNS the WireGate container lifecycle.  It boots a
+# fresh ephemeral WireGate instance (+ Redis) from the test image, waits for
+# /api/health, runs every scripts/tests/test_*.sh suite against it, aggregates
+# results from the per-suite JSON reports, then tears the container down.
+#
+# This removes the previous "run against whatever happens to be on localhost"
+# footgun — every run starts from a known-good, freshly-booted instance.
+#
+# Usage:
+#   scripts/tests/run_all_tests.sh
+#
+# Environment:
+#   KEEP_CONTAINERS=1   Leave the WireGate container running after the run
+#   NO_LIFECYCLE=1      Do NOT manage the container; run against TEST_APP_URL
+#                       as-is (for iterating against an already-running instance)
+#   WG_TEST_PORT        Host/container port for the ephemeral instance (16060)
+#   WG_TEST_IMAGE       WireGate test image (wiregate-test-deps:latest)
+#   TEST_USERNAME / TEST_PASSWORD   Dashboard credentials (admin / admin)
+#   SPOOF_INFRA         Provision spoofed infra for test_infra (default: 1).
+#                       Set SPOOF_INFRA=0 to leave the Tier-3 groups skipped.
+#   RUN_EMAIL_TESTS / RUN_TOR_TESTS / RUN_WEIR_TESTS / ...  passed to test_infra
+# =============================================================================
 
-set -euo pipefail
+set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$SCRIPT_DIR/../.."
+ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+cd "$ROOT_DIR"
 
-# Source test helpers for authentication
+# Shared session/log locations for the whole run.
+export COOKIE_FILE="${COOKIE_FILE:-/tmp/wiregate_run_cookies.txt}"
+export CSRF_TOKEN_FILE="${CSRF_TOKEN_FILE:-/tmp/wiregate_run_csrf_token.txt}"
+
+# Provision spoofed infrastructure (SMTP sink, etc.) for the Tier-3 infra suite
+# by default so a full run exercises those endpoints for real.
+export SPOOF_INFRA="${SPOOF_INFRA:-1}"
+
 source "$SCRIPT_DIR/../test_helpers.sh"
 
-echo "=========================================="
-echo "Running All Test Suites"
-echo "=========================================="
-echo ""
+NO_LIFECYCLE="${NO_LIFECYCLE:-0}"
 
-# Authenticate once at the start to share session across all test suites
-echo "Authenticating once for all test suites..."
-rm -f "$COOKIE_FILE"  # Clear any stale cookies
+cleanup() {
+    if [ "$NO_LIFECYCLE" != "1" ]; then
+        wiregate_down
+    fi
+    rm -f "$COOKIE_FILE" "$CSRF_TOKEN_FILE"
+}
+trap cleanup EXIT
+
+echo "=========================================="
+echo "WireGate API Test Run"
+echo "=========================================="
+
+# ── Bring up the hermetic environment ───────────────────────────────────────
+if [ "$NO_LIFECYCLE" != "1" ]; then
+    if ! docker image inspect "$WG_TEST_IMAGE" >/dev/null 2>&1; then
+        echo -e "${RED}Test image ${WG_TEST_IMAGE} not found.${NC}" >&2
+        echo "Build it first:  docker build -t ${WG_TEST_IMAGE} ." >&2
+        exit 1
+    fi
+    wiregate_up
+    if ! wiregate_wait_healthy 90; then
+        echo -e "${RED}Aborting: WireGate never became healthy.${NC}" >&2
+        exit 1
+    fi
+else
+    echo "NO_LIFECYCLE=1 — using existing instance at ${TEST_APP_URL}"
+    if ! wiregate_wait_healthy 30; then
+        echo -e "${RED}No healthy WireGate at ${TEST_APP_URL}.${NC}" >&2
+        exit 1
+    fi
+fi
+
+# ── Authenticate once; the session cookie is shared across all suites ────────
+echo ""
+echo "Authenticating once for the whole run..."
+rm -f "$COOKIE_FILE" "$CSRF_TOKEN_FILE"
 if ! authenticate; then
-    echo "Failed to authenticate" >&2
+    echo -e "${RED}Authentication failed — cannot run suites.${NC}" >&2
     exit 1
 fi
-echo "Authentication successful - session will be shared across all test suites"
+echo "Authenticated; session shared across suites."
 echo ""
 
-# Delay between test suites (reduced since we're using shared session)
-TEST_DELAY="${TEST_DELAY:-5}"
-
-# Print the last N lines of stdin without using `tail`.
-last_n_lines() {
-    local n="${1:-10}"
-    awk -v n="$n" '
-        { buf[NR % n] = $0 }
-        END {
-            start = NR - n + 1
-            if (start < 1) start = 1
-            for (i = start; i <= NR; i++) print buf[i % n]
-        }
-    '
-}
-
-# Track overall results
-TOTAL_PASSED=0
-TOTAL_FAILED=0
-TOTAL_SKIPPED=0
+# ── Run each suite ───────────────────────────────────────────────────────────
+mkdir -p "$ROOT_DIR/test-results"
 FAILED_SUITES=()
+RAN_SUITES=()
 
-# Run each test suite
-for test_script in scripts/tests/test_*.sh; do
-    test_name=$(basename "$test_script" .sh)
+for test_script in "$SCRIPT_DIR"/test_*.sh; do
+    [ -e "$test_script" ] || continue
+    suite=$(basename "$test_script" .sh)
     echo "=========================================="
-    echo "Running $test_name"
+    echo "Running $suite"
     echo "=========================================="
-    
-    # Run the test and capture output (capture regardless of exit code)
-    set +e  # Temporarily disable exit on error to capture output even if test fails
-    output=$(bash "$test_script" 2>&1)
-    exit_code=$?
-    set -e  # Re-enable exit on error
-    
-    # Extract summary from output (macOS-compatible: use sed instead of grep -P)
-    passed=$(echo "$output" | sed -n 's/.*Passed: \([0-9]*\).*/\1/p' | head -1 || echo "0")
-    failed=$(echo "$output" | sed -n 's/.*Failed: \([0-9]*\).*/\1/p' | head -1 || echo "0")
-    skipped=$(echo "$output" | sed -n 's/.*Skipped: \([0-9]*\).*/\1/p' | head -1 || echo "0")
-    
-    # Check if we got valid test results (has "Test Summary" in output)
-    if echo "$output" | grep -q "Test Summary"; then
-        # Test suite ran successfully, even if some tests failed
-        TOTAL_PASSED=$((TOTAL_PASSED + passed))
-        TOTAL_FAILED=$((TOTAL_FAILED + failed))
-        TOTAL_SKIPPED=$((TOTAL_SKIPPED + skipped))
-        
-        if [ "$failed" -gt 0 ]; then
-            FAILED_SUITES+=("$test_name")
-        fi
-        
-        # Show summary
-        echo "$output" | grep -A 4 "Test Summary" || echo "$output" | last_n_lines 5
-    else
-        # Test suite failed to run (no summary found)
-        echo "Test suite failed to run (exit code: $exit_code)"
-        FAILED_SUITES+=("$test_name")
-        TOTAL_FAILED=$((TOTAL_FAILED + 1))
-        echo "$output" | last_n_lines 10
+
+    # Suites are resilient to a non-zero exit (they print their own summary).
+    bash "$test_script"
+    rc=$?
+    RAN_SUITES+=("$suite")
+    if [ $rc -ne 0 ]; then
+        FAILED_SUITES+=("$suite")
     fi
-    
     echo ""
-    
-    # Check if rate limiting occurred and wait longer if needed
-    if echo "$output" | grep -qi "rate limit"; then
-        echo "Rate limit detected, waiting ${TEST_DELAY}s for reset..."
-        sleep "$TEST_DELAY"
-    fi
-    
-    # Wait between tests to avoid rate limiting (except after last test)
-    if [ "$test_script" != "$(ls -t scripts/tests/test_*.sh | awk 'END{print}')" ]; then
-        echo "Waiting ${TEST_DELAY}s before next test suite..."
-        sleep "$TEST_DELAY"
-        echo ""
-    fi
 done
 
-# Print overall summary
+# ── Aggregate from the JSON reports (authoritative, not stdout scraping) ─────
+TOTAL=0; PASSED=0; FAILED=0; SKIPPED=0
+for suite in "${RAN_SUITES[@]}"; do
+    report="$ROOT_DIR/test-results/api-tests-${suite#test_}.json"
+    [ -f "$report" ] || report="$ROOT_DIR/test-results/api-tests-${suite}.json"
+    [ -f "$report" ] || continue
+    p=$(grep -Eo '"passed"[[:space:]]*:[[:space:]]*[0-9]+'  "$report" | grep -Eo '[0-9]+$'); p=${p:-0}
+    f=$(grep -Eo '"failed"[[:space:]]*:[[:space:]]*[0-9]+'  "$report" | grep -Eo '[0-9]+$'); f=${f:-0}
+    s=$(grep -Eo '"skipped"[[:space:]]*:[[:space:]]*[0-9]+' "$report" | grep -Eo '[0-9]+$'); s=${s:-0}
+    PASSED=$((PASSED + p)); FAILED=$((FAILED + f)); SKIPPED=$((SKIPPED + s))
+    TOTAL=$((TOTAL + p + f + s))
+done
+
 echo "=========================================="
 echo "Overall Test Summary"
 echo "=========================================="
-echo "Total Passed: $TOTAL_PASSED"
-echo "Total Failed: $TOTAL_FAILED"
-echo "Total Skipped: $TOTAL_SKIPPED"
+echo "Total:   $TOTAL"
+echo -e "${GREEN}Passed:  $PASSED${NC}"
+echo -e "${RED}Failed:  $FAILED${NC}"
+echo -e "${YELLOW}Skipped: $SKIPPED${NC}"
 if [ ${#FAILED_SUITES[@]} -gt 0 ]; then
     echo ""
-    echo "Failed Suites:"
-    for suite in "${FAILED_SUITES[@]}"; do
-        echo "  - $suite"
+    echo "Suites with failures:"
+    for s in "${FAILED_SUITES[@]}"; do
+        echo "  - $s"
     done
 fi
+echo "Per-suite logs: $ROOT_DIR/test-results/logs/"
 echo "=========================================="
-echo ""
 
-# Exit with error if any tests failed
-if [ $TOTAL_FAILED -gt 0 ]; then
-    exit 1
-else
-    exit 0
-fi
-
+[ $FAILED -eq 0 ] && [ ${#FAILED_SUITES[@]} -eq 0 ]

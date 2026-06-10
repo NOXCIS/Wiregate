@@ -46,7 +46,6 @@
       },
       "id": "http_get_97c75081"
     },
-
     {
       "protocol": "quic",
       "cps_pattern": "<b 0x5a154fe041b9500238bcfb1086dd600000000030113a26001901000106ac00000000000000002607fe681000f593adab2d1e95ed30cb01bbffd90030413ec9000000010008ec776881bae7e3a700401606c1f72254b377833894831a7cb58dc27c9764889f1a>",
@@ -82,7 +81,7 @@
     }
   ],
   "statistics": {
-    "total_patterns": 8,
+    "total_patterns": 7,
     "by_protocol": {
       "dns": 3,
       "http_get": 1,
