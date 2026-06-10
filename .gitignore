@@ -78,3 +78,4 @@ amneziawg-apple/
 /configs/tor-staging/*
 !/configs/tor-staging/torrc.example
 !/configs/tor-staging/dnstorrc.example
+/deepseek-cursor-proxy
