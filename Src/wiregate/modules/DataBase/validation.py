@@ -142,20 +142,20 @@ class DatabaseManagerInterface(ABC):
 
     @abstractmethod
     def insert_record(self, table_name: str, record_id: str,
-                      data: Dict[str, Any]) -> bool:
-        """Insert (or upsert) a single record."""
+                      data: Dict[str, Any], key_column: str = "id") -> bool:
+        """Insert (or upsert) a single record keyed by ``key_column``."""
         ...
 
     @abstractmethod
     def update_record(self, table_name: str, record_id: str,
-                      data: Dict[str, Any]) -> bool:
-        """Update fields of an existing record."""
+                      data: Dict[str, Any], key_column: str = "id") -> bool:
+        """Update fields of an existing record keyed by ``key_column``."""
         ...
 
     @abstractmethod
     def get_record(self, table_name: str,
-                   record_id: str) -> Optional[Dict[str, Any]]:
-        """Return a single record by id, or None."""
+                   record_id: str, key_column: str = "id") -> Optional[Dict[str, Any]]:
+        """Return a single record by ``key_column``, or None."""
         ...
 
     @abstractmethod
@@ -164,8 +164,8 @@ class DatabaseManagerInterface(ABC):
         ...
 
     @abstractmethod
-    def delete_record(self, table_name: str, record_id: str) -> bool:
-        """Delete a record by id.  Returns True when a row was removed."""
+    def delete_record(self, table_name: str, record_id: str, key_column: str = "id") -> bool:
+        """Delete a record by ``key_column``.  Returns True when a row was removed."""
         ...
 
     @abstractmethod

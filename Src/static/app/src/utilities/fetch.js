@@ -110,9 +110,10 @@ const getHeaders = (method = 'GET', {multipart = false} = {}) => {
 export const fetchGet = async (url, params=undefined, callback=undefined) => {
 	const store = DashboardConfigurationStore();
 	
-	// Allow authenticate and validateAuthentication even if session expired
+	// Allow authenticate and validateAuthentication even if session expired.
+	// Use startsWith to avoid substring matching (e.g. /api/authenticateBackdoor).
 	const exemptUrls = ['/api/authenticate', '/api/validateAuthentication'];
-	const isExempt = exemptUrls.some(exemptUrl => url.includes(exemptUrl));
+	const isExempt = exemptUrls.some(exemptUrl => url === exemptUrl || url.startsWith(exemptUrl + '?'));
 	
 	// Prevent API calls if session expired (except exempt URLs)
 	if (store.sessionExpired && !isExempt) {
@@ -236,9 +237,10 @@ export const fetchDownload = async (url, params = undefined) => {
 const sendWithBody = async (method, url, payload, callback) => {
 	const store = DashboardConfigurationStore();
 
-	// Allow authenticate and other exempt endpoints even if session expired
-	const exemptPaths = ['/api/authenticate', '/api/validate-csrf', '/api/handshake'];
-	const isExempt = exemptPaths.some(path => url.includes(path));
+	// Allow authenticate and validate-csrf even if session expired (no CSRF needed for these).
+	// handshake removed — the backend only exposes it as GET, which never needs CSRF.
+	const exemptPaths = ['/api/authenticate', '/api/validate-csrf'];
+	const isExempt = exemptPaths.some(path => url === path || url.startsWith(path + '?'));
 
 	// Prevent API calls if session expired (except exempt URLs)
 	if (store.sessionExpired && !isExempt) {

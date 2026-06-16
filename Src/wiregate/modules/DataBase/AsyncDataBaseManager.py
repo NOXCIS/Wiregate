@@ -19,7 +19,7 @@ from ..Config import (
     postgres_host, postgres_port, postgres_db, postgres_user, postgres_password, postgres_ssl_mode,
     DASHBOARD_TYPE,
 )
-from .validation import DatabaseError, validate_table_name, db_serialize_data, db_deserialize_data
+from .validation import DatabaseError, validate_table_name, validate_column_name, db_serialize_data, db_deserialize_data
 from .sqlite_manager import SQLiteDatabaseManager
 
 logger = logging.getLogger('wiregate')
@@ -222,11 +222,16 @@ class AsyncDatabaseManager:
             logger.error(f"Failed to create table {table_name}: {e}")
             raise DatabaseError(f"Failed to create table: {e}")
     
-    async def insert_record(self, table_name: str, record_id: str, data: Dict[str, Any]) -> bool:
-        """Insert a record into PostgreSQL and cache in Redis"""
+    async def insert_record(self, table_name: str, record_id: str, data: Dict[str, Any], key_column: str = "id") -> bool:
+        """Insert a record into PostgreSQL and cache in Redis.
+
+        key_column is the conflict-target / primary-key column (defaults to
+        "id") for tables keyed by another column (e.g. CPS metrics by pattern_hash).
+        """
         try:
-            # Validate table name to prevent SQL injection
+            # Validate table/column names to prevent SQL injection
             safe_table_name = validate_table_name(table_name)
+            safe_key_column = validate_column_name(key_column)
             
             async with self.pg_pool.acquire() as conn:
                 # Serialize data for database storage
@@ -241,8 +246,8 @@ class AsyncDatabaseManager:
                 insert_sql = f'''
                     INSERT INTO "{safe_table_name}" ({", ".join([f'"{col}"' for col in columns])})
                     VALUES ({", ".join(placeholders)})
-                    ON CONFLICT (id) DO UPDATE SET
-                    {", ".join([f'"{col}" = EXCLUDED."{col}"' for col in columns if col != 'id'])}
+                    ON CONFLICT ("{safe_key_column}") DO UPDATE SET
+                    {", ".join([f'"{col}" = EXCLUDED."{col}"' for col in columns if col != safe_key_column])}
                 '''
                 await conn.execute(insert_sql, *values)
                 
@@ -258,11 +263,16 @@ class AsyncDatabaseManager:
             logger.error(f"Failed to insert record {record_id} into {table_name}: {e}")
             raise DatabaseError(f"Failed to insert record: {e}")
     
-    async def update_record(self, table_name: str, record_id: str, data: Dict[str, Any]) -> bool:
-        """Update a record in PostgreSQL and cache in Redis"""
+    async def update_record(self, table_name: str, record_id: str, data: Dict[str, Any], key_column: str = "id") -> bool:
+        """Update a record in PostgreSQL and cache in Redis.
+
+        key_column selects the WHERE-clause key (defaults to "id") for tables
+        keyed by another column (e.g. the CPS metrics table keyed by pattern_hash).
+        """
         try:
-            # Validate table name to prevent SQL injection
+            # Validate table/column names to prevent SQL injection
             safe_table_name = validate_table_name(table_name)
+            safe_key_column = validate_column_name(key_column)
             
             async with self.pg_pool.acquire() as conn:
                 # Serialize data for database storage
@@ -280,7 +290,7 @@ class AsyncDatabaseManager:
                 update_sql = f'''
                     UPDATE "{safe_table_name}" 
                     SET {", ".join(set_clauses)}
-                    WHERE "id" = ${len(values)}
+                    WHERE "{safe_key_column}" = ${len(values)}
                 '''
                 await conn.execute(update_sql, *values)
                 
@@ -295,14 +305,15 @@ class AsyncDatabaseManager:
             logger.error(f"Failed to update record {record_id} in {table_name}: {e}")
             raise DatabaseError(f"Failed to update record: {e}")
     
-    async def delete_record(self, table_name: str, record_id: str) -> bool:
-        """Delete a record from PostgreSQL and invalidate cache"""
+    async def delete_record(self, table_name: str, record_id: str, key_column: str = "id") -> bool:
+        """Delete a record by its key column (defaults to "id")."""
         try:
-            # Validate table name to prevent SQL injection
+            # Validate table/column names to prevent SQL injection
             safe_table_name = validate_table_name(table_name)
+            safe_key_column = validate_column_name(key_column)
             
             async with self.pg_pool.acquire() as conn:
-                delete_sql = f'DELETE FROM "{safe_table_name}" WHERE "id" = $1'
+                delete_sql = f'DELETE FROM "{safe_table_name}" WHERE "{safe_key_column}" = $1'
                 result = await conn.execute(delete_sql, record_id)
                 
                 # Invalidate cache for this record
@@ -316,11 +327,12 @@ class AsyncDatabaseManager:
             logger.error(f"Failed to delete record {record_id} from {table_name}: {e}")
             raise DatabaseError(f"Failed to delete record: {e}")
     
-    async def get_record(self, table_name: str, record_id: str) -> Optional[Dict[str, Any]]:
-        """Get a single record from cache first, then PostgreSQL"""
+    async def get_record(self, table_name: str, record_id: str, key_column: str = "id") -> Optional[Dict[str, Any]]:
+        """Get a single record by its key column (defaults to "id"), cache first."""
         try:
-            # Validate table name to prevent SQL injection
+            # Validate table/column names to prevent SQL injection
             safe_table_name = validate_table_name(table_name)
+            safe_key_column = validate_column_name(key_column)
             
             # Try cache first
             cache_key = await self.get_cache_key(safe_table_name, record_id)
@@ -330,7 +342,7 @@ class AsyncDatabaseManager:
             
             # If not in cache, get from PostgreSQL
             async with self.pg_pool.acquire() as conn:
-                row = await conn.fetchrow(f'SELECT * FROM "{safe_table_name}" WHERE "id" = $1', record_id)
+                row = await conn.fetchrow(f'SELECT * FROM "{safe_table_name}" WHERE "{safe_key_column}" = $1', record_id)
                 
                 if row:
                     # Convert to dict, deserialize, and cache

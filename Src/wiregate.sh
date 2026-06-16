@@ -261,6 +261,9 @@ WGD_TOR_PROXY="${WGD_TOR_PROXY:-false}"
 
 
 # Default configuration paths and settings
+# Pure bash (no dirname): minimal containers may not ship coreutils on PATH.
+_wiregate_script="${BASH_SOURCE[0]:-$0}"
+WIREGATE_ROOT="$(cd "${_wiregate_script%/*}" && pwd)"
 WGD_CONF_PATH="${WGD_CONF_PATH:-/etc/wireguard}"
 WGD_TOR_PLUGIN="${WGD_TOR_PLUGIN:-obfs4}"
 # WGD_TOR_PLUGIN is interpolated into the generated torrc and into an
@@ -1232,9 +1235,16 @@ start_core() {
 		printf "[WIREGATE] %s Loading ${VPN_PROTO_TYPE} Configurations.\n" "$heavy_checkmark"
 	fi
 	
+	# wg-quick runs PostUp/PreDown with cwd = ${WGD_CONF_PATH}; symlink iptable
+	# scripts there so legacy relative paths (./iptable-rules/...) still resolve.
+	if [ -d "${WIREGATE_ROOT}/iptable-rules" ] \
+		&& [ ! -e "${WGD_CONF_PATH}/iptable-rules" ]; then
+		ln -sfn "${WIREGATE_ROOT}/iptable-rules" "${WGD_CONF_PATH}/iptable-rules"
+	fi
+
 	# Re-assign config_files to ensure it includes any newly created configurations
 	local config_files=$(secure_exec find ${WGD_CONF_PATH} -type f -name "*.conf")
-	local iptable_dir="./iptable-rules"
+	local iptable_dir="${WIREGATE_ROOT}/iptable-rules"
 	# Set file permissions
 	secure_exec find ${WGD_CONF_PATH} -type f -name "*.conf" -exec chmod 600 {} \;
 	secure_exec find "$iptable_dir" -type f -name "*.sh" -exec chmod +x {} \;
@@ -1312,15 +1322,15 @@ set_proxy () {
         postType="tor-post"
     fi
 
-	AMDpostup="./iptable-rules/Admins/${postType}up.sh"
-	GSTpostup="./iptable-rules/Guest/${postType}up.sh"
-	LANpostup="./iptable-rules/LAN-only-users/postup.sh"
-	MEMpostup="./iptable-rules/Members/${postType}up.sh"
+	AMDpostup="${WIREGATE_ROOT}/iptable-rules/Admins/${postType}up.sh"
+	GSTpostup="${WIREGATE_ROOT}/iptable-rules/Guest/${postType}up.sh"
+	LANpostup="${WIREGATE_ROOT}/iptable-rules/LAN-only-users/postup.sh"
+	MEMpostup="${WIREGATE_ROOT}/iptable-rules/Members/${postType}up.sh"
 
-	AMDpostdown="./iptable-rules/Admins/${postType}down.sh"
-	GSTpostdown="./iptable-rules/Guest/${postType}down.sh"
-	LANpostdown="./iptable-rules/LAN-only-users/postdown.sh"
-	MEMpostdown="./iptable-rules/Members/${postType}down.sh"
+	AMDpostdown="${WIREGATE_ROOT}/iptable-rules/Admins/${postType}down.sh"
+	GSTpostdown="${WIREGATE_ROOT}/iptable-rules/Guest/${postType}down.sh"
+	LANpostdown="${WIREGATE_ROOT}/iptable-rules/LAN-only-users/postdown.sh"
+	MEMpostdown="${WIREGATE_ROOT}/iptable-rules/Members/${postType}down.sh"
 }
 newconf_wgd() {
   for i in {0..3}; do
@@ -1407,7 +1417,9 @@ EOF
     fi
   fi
 
-  [ "$index" -eq 0 ] && make_master_config
+  if [ "$index" -eq 0 ]; then
+    make_master_config
+  fi
 }
 make_master_config() {
     # Ensure necessary variables are set

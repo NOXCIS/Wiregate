@@ -480,11 +480,16 @@ class DatabaseManager:
             logger.error(f"Failed to drop table {table_name}: {e}")
             raise DatabaseError(f"Failed to drop table: {e}")
     
-    def insert_record(self, table_name: str, record_id: str, data: Dict[str, Any]) -> bool:
-        """Insert a record into PostgreSQL and cache in Redis"""
+    def insert_record(self, table_name: str, record_id: str, data: Dict[str, Any], key_column: str = "id") -> bool:
+        """Insert a record into PostgreSQL and cache in Redis.
+
+        key_column is the conflict-target / primary-key column (defaults to
+        "id") for tables keyed by another column (e.g. CPS metrics by pattern_hash).
+        """
         try:
-            # Validate table name to prevent SQL injection
+            # Validate table/column names to prevent SQL injection
             safe_table_name = validate_table_name(table_name)
+            safe_key_column = validate_column_name(key_column)
             
             self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
@@ -500,8 +505,8 @@ class DatabaseManager:
                 insert_sql = f'''
                     INSERT INTO "{safe_table_name}" ({", ".join([f'"{col}"' for col in columns])})
                     VALUES ({", ".join(placeholders)})
-                    ON CONFLICT (id) DO UPDATE SET
-                    {", ".join([f'"{col}" = EXCLUDED."{col}"' for col in columns if col != 'id'])}
+                    ON CONFLICT ("{safe_key_column}") DO UPDATE SET
+                    {", ".join([f'"{col}" = EXCLUDED."{col}"' for col in columns if col != safe_key_column])}
                 '''
                 cursor.execute(insert_sql, values)
                 
@@ -517,30 +522,35 @@ class DatabaseManager:
             logger.error(f"Failed to insert record {record_id} into {table_name}: {e}")
             raise DatabaseError(f"Failed to insert record: {e}")
     
-    def update_record(self, table_name: str, record_id: str, data: Dict[str, Any]) -> bool:
-        """Update a record in PostgreSQL and cache in Redis"""
+    def update_record(self, table_name: str, record_id: str, data: Dict[str, Any], key_column: str = "id") -> bool:
+        """Update a record in PostgreSQL and cache in Redis.
+
+        key_column selects the WHERE-clause key (defaults to "id") for tables
+        keyed by another column (e.g. the CPS metrics table keyed by pattern_hash).
+        """
         try:
-            # Validate table name to prevent SQL injection
+            # Validate table/column names to prevent SQL injection
             safe_table_name = validate_table_name(table_name)
-            
+            safe_key_column = validate_column_name(key_column)
+
             self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
                 # Serialize data for database storage
                 serialized_data = self._serialize_data_for_db(data)
-                
+
                 # Build UPDATE statement
                 set_clauses = []
                 values = []
                 for field, value in serialized_data.items():
                     set_clauses.append(f'"{field}" = %s')
                     values.append(value)
-                
+
                 values.append(record_id)  # Add record_id for WHERE clause
-                
+
                 update_sql = f'''
-                    UPDATE "{safe_table_name}" 
+                    UPDATE "{safe_table_name}"
                     SET {", ".join(set_clauses)}
-                    WHERE "id" = %s
+                    WHERE "{safe_key_column}" = %s
                 '''
                 cursor.execute(update_sql, values)
                 
@@ -555,15 +565,16 @@ class DatabaseManager:
             logger.error(f"Failed to update record {record_id} in {table_name}: {e}")
             raise DatabaseError(f"Failed to update record: {e}")
     
-    def delete_record(self, table_name: str, record_id: str) -> bool:
-        """Delete a record from PostgreSQL and invalidate cache"""
+    def delete_record(self, table_name: str, record_id: str, key_column: str = "id") -> bool:
+        """Delete a record by its key column (defaults to "id")."""
         try:
-            # Validate table name to prevent SQL injection
+            # Validate table/column names to prevent SQL injection
             safe_table_name = validate_table_name(table_name)
-            
+            safe_key_column = validate_column_name(key_column)
+
             self._ensure_postgres_conn()
             with self.postgres_conn.cursor() as cursor:
-                delete_sql = f'DELETE FROM "{safe_table_name}" WHERE "id" = %s'
+                delete_sql = f'DELETE FROM "{safe_table_name}" WHERE "{safe_key_column}" = %s'
                 cursor.execute(delete_sql, (record_id,))
                 
                 # Invalidate cache for this record
@@ -577,21 +588,22 @@ class DatabaseManager:
             logger.error(f"Failed to delete record {record_id} from {table_name}: {e}")
             raise DatabaseError(f"Failed to delete record: {e}")
     
-    def get_record(self, table_name: str, record_id: str) -> Optional[Dict[str, Any]]:
-        """Get a single record from cache first, then PostgreSQL"""
+    def get_record(self, table_name: str, record_id: str, key_column: str = "id") -> Optional[Dict[str, Any]]:
+        """Get a single record by its key column (defaults to "id"), cache first."""
         try:
-            # Validate table name to prevent SQL injection
+            # Validate table/column names to prevent SQL injection
             safe_table_name = validate_table_name(table_name)
-            
+            safe_key_column = validate_column_name(key_column)
+
             # Try cache first
             cache_key = self.get_cache_key(safe_table_name, record_id)
             cached_data = self._get_from_cache(cache_key)
             if cached_data:
                 return cached_data
-            
+
             self._ensure_postgres_conn()
             with self.postgres_conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cursor:
-                cursor.execute(f'SELECT * FROM "{safe_table_name}" WHERE "id" = %s', (record_id,))
+                cursor.execute(f'SELECT * FROM "{safe_table_name}" WHERE "{safe_key_column}" = %s', (record_id,))
                 row = cursor.fetchone()
                 
                 if row:

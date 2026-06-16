@@ -5,7 +5,8 @@ WIREGUARD_INTERFACE=ADMINS
 WIREGUARD_LAN=10.0.0.1/24
 MASQUERADE_INTERFACE=eth0
 
-SCRIPT_DIR="$(dirname "$0")"
+_SCRIPT="${BASH_SOURCE[0]:-$0}"
+SCRIPT_DIR="${_SCRIPT%/*}"
 source "$SCRIPT_DIR/../_postup_base.sh"
 
 # Accept traffic from any Wireguard IP address connected to the Wireguard server

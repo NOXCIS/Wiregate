@@ -119,10 +119,16 @@ if [ ! -d "log" ]
 # RUN chmod +x /WireGate/wiregate.sh), so we no longer need a runtime
 # chmod call here.  Keeping this comment for context.
 
+# wg-quick executes PostUp/PreDown from ${WGD_CONF_PATH:-/etc/wireguard}.
+# iptable-rules live under /WireGate; symlink so relative hook paths resolve.
+wg_conf_path="${WGD_CONF_PATH:-/etc/wireguard}"
+if [ -d /WireGate/iptable-rules ] && [ ! -e "${wg_conf_path}/iptable-rules" ]; then
+    ln -sfn /WireGate/iptable-rules "${wg_conf_path}/iptable-rules"
+fi
 
-./wiregate.sh install
+bash ./wiregate.sh install
 
-./wiregate.sh start &
+bash ./wiregate.sh start &
 
 # Keep the script running to handle signals
 while true; do

@@ -29,6 +29,7 @@ RUN apk add --no-cache \
     curl \
     bash \
     procps \
+    iperf3 \
     jq \
     && rm -rf /var/cache/apk/*
 

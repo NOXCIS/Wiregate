@@ -21,11 +21,14 @@ class PeerShareLink:
         self.ExpireDate = ExpireDate
 
     def toJson(self):
+        expire = self.ExpireDate
+        if isinstance(expire, datetime):
+            expire = expire.isoformat()
         return {
             "ShareID": self.ShareID,
             "Peer": self.Peer,
             "Configuration": self.Configuration,
-            "ExpireDate": self.ExpireDate
+            "ExpireDate": expire
         }
 
 class PeerShareLinks:

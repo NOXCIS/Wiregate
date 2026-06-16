@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional
 import aiosqlite
 
 from ..Config import DB_PATH
-from .validation import DatabaseError, validate_table_name, db_serialize_data, db_deserialize_data
+from .validation import DatabaseError, validate_table_name, validate_column_name, db_serialize_data, db_deserialize_data
 
 logger = logging.getLogger('wiregate')
 
@@ -109,17 +109,24 @@ class SQLiteDatabaseManager:
             logger.error(f"Failed to create table {table_name}: {e}")
             raise DatabaseError(f"Failed to create table: {e}")
     
-    async def insert_record(self, table_name: str, record_id: str, data: Dict[str, Any]) -> bool:
-        """Insert a record into the table"""
+    async def insert_record(self, table_name: str, record_id: str, data: Dict[str, Any], key_column: str = "id") -> bool:
+        """Insert a record into the table.
+
+        key_column is the primary-key column the record_id maps to (defaults to
+        "id"); tables keyed by another column (e.g. the CPS metrics table keyed
+        by pattern_hash) pass it explicitly so we don't inject a non-existent
+        "id" column.
+        """
         try:
             if self.conn is None:
                 await self._init_sqlite()
             
-            # Validate table name to prevent SQL injection
+            # Validate table/column names to prevent SQL injection
             safe_table_name = validate_table_name(table_name)
+            validate_column_name(key_column)
             
-            # Ensure the record_id is in the data
-            data['id'] = record_id
+            # Ensure the record_id is present under its key column
+            data[key_column] = record_id
             
             # Serialize data for database storage
             serialized_data = self._serialize_data_for_db(data)
@@ -140,14 +147,20 @@ class SQLiteDatabaseManager:
             logger.error(f"Failed to insert record into {table_name}: {e}")
             raise DatabaseError(f"Failed to insert record: {e}")
     
-    async def update_record(self, table_name: str, record_id: str, data: Dict[str, Any]) -> bool:
-        """Update a record in the table"""
+    async def update_record(self, table_name: str, record_id: str, data: Dict[str, Any], key_column: str = "id") -> bool:
+        """Update a record in the table.
+
+        key_column selects the WHERE-clause key (defaults to "id"); tables keyed
+        by another column (e.g. the CPS metrics table keyed by pattern_hash)
+        pass it explicitly.
+        """
         try:
             if self.conn is None:
                 await self._init_sqlite()
             
-            # Validate table name to prevent SQL injection
+            # Validate table/column names to prevent SQL injection
             safe_table_name = validate_table_name(table_name)
+            safe_key_column = validate_column_name(key_column)
             
             # Serialize data for database storage
             serialized_data = self._serialize_data_for_db(data)
@@ -155,7 +168,7 @@ class SQLiteDatabaseManager:
             set_clauses = [f"{key} = ?" for key in serialized_data.keys()]
             values = list(serialized_data.values()) + [record_id]
             
-            update_sql = f'UPDATE "{safe_table_name}" SET {", ".join(set_clauses)} WHERE id = ?'
+            update_sql = f'UPDATE "{safe_table_name}" SET {", ".join(set_clauses)} WHERE "{safe_key_column}" = ?'
             
             cursor = await self.conn.execute(update_sql, values)
             await self.conn.commit()
@@ -167,16 +180,17 @@ class SQLiteDatabaseManager:
             logger.error(f"Failed to update record in {table_name}: {e}")
             raise DatabaseError(f"Failed to update record: {e}")
     
-    async def get_record(self, table_name: str, record_id: str) -> Optional[Dict[str, Any]]:
-        """Get a single record by ID"""
+    async def get_record(self, table_name: str, record_id: str, key_column: str = "id") -> Optional[Dict[str, Any]]:
+        """Get a single record by its key column (defaults to "id")."""
         try:
             if self.conn is None:
                 await self._init_sqlite()
             
-            # Validate table name to prevent SQL injection
+            # Validate table/column names to prevent SQL injection
             safe_table_name = validate_table_name(table_name)
+            safe_key_column = validate_column_name(key_column)
             
-            select_sql = f'SELECT * FROM "{safe_table_name}" WHERE id = ?'
+            select_sql = f'SELECT * FROM "{safe_table_name}" WHERE "{safe_key_column}" = ?'
             cursor = await self.conn.execute(select_sql, (record_id,))
             row = await cursor.fetchone()
             
@@ -212,16 +226,17 @@ class SQLiteDatabaseManager:
             logger.error(f"Failed to get records from {table_name}: {e}")
             raise DatabaseError(f"Failed to get records: {e}")
     
-    async def delete_record(self, table_name: str, record_id: str) -> bool:
-        """Delete a record from the table"""
+    async def delete_record(self, table_name: str, record_id: str, key_column: str = "id") -> bool:
+        """Delete a record by its key column (defaults to "id")."""
         try:
             if self.conn is None:
                 await self._init_sqlite()
             
-            # Validate table name to prevent SQL injection
+            # Validate table/column names to prevent SQL injection
             safe_table_name = validate_table_name(table_name)
+            safe_key_column = validate_column_name(key_column)
             
-            delete_sql = f'DELETE FROM "{safe_table_name}" WHERE id = ?'
+            delete_sql = f'DELETE FROM "{safe_table_name}" WHERE "{safe_key_column}" = ?'
             
             cursor = await self.conn.execute(delete_sql, (record_id,))
             await self.conn.commit()

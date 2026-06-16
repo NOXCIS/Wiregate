@@ -254,7 +254,7 @@ router.beforeEach(async (to, from, next) => {
 		if (!dashboardConfigurationStore.getActiveCrossServer()){
 			if (await checkAuth()){
 				await dashboardConfigurationStore.getConfiguration()
-				if (!wireguardConfigurationsStore.Configurations && to.name !== "Configuration List"){
+				if (wireguardConfigurationsStore.Configurations?.length === 0 && to.name !== "Configuration List"){
 					await wireguardConfigurationsStore.getConfigurations();
 				}
 				dashboardConfigurationStore.Redirect = undefined;
@@ -267,7 +267,7 @@ router.beforeEach(async (to, from, next) => {
 			}
 		}else{
 			await dashboardConfigurationStore.getConfiguration()
-			if (!wireguardConfigurationsStore.Configurations && to.name !== "Configuration List"){
+			if (wireguardConfigurationsStore.Configurations?.length === 0 && to.name !== "Configuration List"){
 				await wireguardConfigurationsStore.getConfigurations();
 			}
 			next()

@@ -227,8 +227,67 @@ fastapi_app = FastAPI(
     openapi_url="/api/openapi.json" if DASHBOARD_MODE == 'development' else None
 )
 
-# Generate secret key for session middleware
-SESSION_SECRET_KEY = secrets.token_urlsafe(64)
+def _load_or_create_session_secret() -> str:
+    """Return a STABLE session signing/encryption secret.
+
+    Session cookies are encrypted + signed with this key (see SessionMiddleware).
+    If the key changes between restarts, every previously issued cookie becomes
+    undecryptable and users are silently logged out (HTTP 401 on every request).
+    A freshly-generated-per-process key also breaks multi-worker deployments,
+    since each worker would sign with a different key.
+
+    Resolution order (first match wins):
+      1. ``SESSION_SECRET_KEY`` env var - lets operators pin the key explicitly
+         (recommended for HA / multi-replica deployments behind a load balancer).
+      2. A persisted key file in the DB volume - generated once with a strong
+         random value and reused on subsequent starts.
+      3. Ephemeral in-memory key - last-resort fallback if the file is unwritable
+         (logs a warning; sessions will not survive a restart in this case).
+    """
+    env_secret = os.getenv("SESSION_SECRET_KEY", "").strip()
+    if env_secret:
+        logger.info("Using session secret from SESSION_SECRET_KEY environment variable")
+        return env_secret
+
+    secret_path = os.path.join(settings.db_path, ".session_secret")
+
+    # Reuse an existing persisted key.
+    try:
+        if os.path.isfile(secret_path):
+            with open(secret_path, "r", encoding="utf-8") as fh:
+                existing = fh.read().strip()
+            if existing:
+                return existing
+    except OSError as exc:
+        logger.warning("Could not read persisted session secret (%s); will regenerate", exc)
+
+    # Generate and persist a new key (owner-only permissions).
+    new_secret = secrets.token_urlsafe(64)
+    try:
+        os.makedirs(settings.db_path, exist_ok=True)
+        try:
+            fd = os.open(secret_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            # Another worker won the race - adopt its key for consistency.
+            with open(secret_path, "r", encoding="utf-8") as fh:
+                existing = fh.read().strip()
+            if existing:
+                return existing
+            fd = os.open(secret_path, os.O_WRONLY | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(new_secret)
+        logger.info("Generated and persisted a new session secret at %s", secret_path)
+    except OSError as exc:
+        logger.warning(
+            "Could not persist session secret to %s (%s); "
+            "sessions will be invalidated on restart",
+            secret_path, exc,
+        )
+    return new_secret
+
+
+# Secret key for session middleware - persisted so sessions survive restarts.
+SESSION_SECRET_KEY = _load_or_create_session_secret()
 
 # Add middleware in reverse order (last added = first executed)
 # See Docs/ARCHITECTURE.md for detailed middleware execution order documentation

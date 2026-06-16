@@ -38,6 +38,30 @@ from .traffic_monitor import TRAFFIC_MONITOR
 
 logger = logging.getLogger('wiregate')
 
+
+def _run_coro_blocking(coro, timeout: float = 10):
+    """Run an async coroutine to completion from synchronous code.
+
+    Mirrors the established WgTcpTunnelManager._run_async idiom: if an event
+    loop is already running in this thread we cannot block it, so the coroutine
+    is executed in a separate thread with its own loop; otherwise it runs on the
+    current (or a new) loop directly.  Used so the synchronous toggle path can
+    drive the async CPS-adaptation helpers without leaving un-awaited
+    coroutines behind (which previously raised
+    "'coroutine' object has no attribute 'get'").
+    """
+    import concurrent.futures
+    try:
+        loop = asyncio.get_event_loop()
+        if loop.is_running():
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                future = pool.submit(asyncio.run, coro)
+                return future.result(timeout=timeout)
+        return loop.run_until_complete(coro)
+    except RuntimeError:
+        return asyncio.run(coro)
+
+
 class Configuration:
     class InvalidConfigurationFileException(Exception):
         def __init__(self, m):
@@ -1115,7 +1139,7 @@ class Configuration:
             # Fetch both inet (IPv4) and inet6 (IPv6) addresses
             ip_result = execute_ip_command('addr_show', self.Name)
             if not ip_result['success']:
-                return None, None
+                return None
             
             import ipaddress
             
@@ -1308,6 +1332,9 @@ class Configuration:
     def _fix_link_local_ipv6(self, interface_address):
         """Replace link-local IPv6 addresses with ULA addresses"""
         import ipaddress
+
+        if not interface_address or not isinstance(interface_address, str):
+            return interface_address
         
         addresses = [addr.strip() for addr in interface_address.split(',')]
         fixed_addresses = []
@@ -1624,7 +1651,7 @@ class Configuration:
                     record_method = getattr(type(self), '_record_cps_connection_attempt', None)
                     if record_method:
                         try:
-                            record_method(self, success=False)
+                            _run_coro_blocking(record_method(self, success=False))
                         except Exception:
                             pass
                 return False, str(exc.output.strip().decode("utf-8"))
@@ -1641,15 +1668,21 @@ class Configuration:
                     throughput_mbps = 0.0
             else:
                 throughput_mbps = 0.0
-            # Record successful connection attempt (safely access method)
+            # Record successful connection attempt (safely access method).
+            # _record_cps_connection_attempt is async, so it must be awaited via
+            # the sync->async bridge rather than called bare (which would leave
+            # an un-awaited coroutine).
             record_method = getattr(type(self), '_record_cps_connection_attempt', None)
             if record_method:
                 try:
-                    record_method(self, success=True, latency_ms=latency_ms, throughput_mbps=throughput_mbps)
+                    _run_coro_blocking(record_method(self, success=True, latency_ms=latency_ms, throughput_mbps=throughput_mbps))
                 except Exception:
                     pass
             
-            # Real-time adaptation check (safely access methods)
+            # Real-time adaptation check (safely access methods).
+            # adapt_pattern_real_time is async and returns the adapted pattern
+            # dict; run it to completion so adapted_patterns is a dict (not an
+            # un-awaited coroutine) before we inspect it below.
             init_method = getattr(type(self), '_ensure_cps_adaptation_initialized', None)
             adapted_patterns = None
             if init_method:
@@ -1658,14 +1691,14 @@ class Configuration:
                     if hasattr(self, 'cps_adaptation') and self.cps_adaptation:
                         adapt_method = getattr(self.cps_adaptation, 'adapt_pattern_real_time', None)
                         if adapt_method:
-                            adapted_patterns = adapt_method(
+                            adapted_patterns = _run_coro_blocking(adapt_method(
                                 self.I1, self.I2, self.I3, self.I4, self.I5
-                            )
+                            ))
                 except Exception:
                     pass
             
             # Apply adapted patterns if they differ
-            if adapted_patterns and (adapted_patterns.get('i1') != self.I1 or 
+            if isinstance(adapted_patterns, dict) and (adapted_patterns.get('i1') != self.I1 or 
                                      adapted_patterns.get('i2') != self.I2 or
                                      adapted_patterns.get('i3') != self.I3 or
                                      adapted_patterns.get('i4') != self.I4 or

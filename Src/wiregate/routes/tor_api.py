@@ -260,6 +260,29 @@ async def control_tor_process(
                 data={'action': control_data.action, 'configType': control_data.configType}
             )
 
+        # start/stop are idempotent: if Tor is already in the requested state
+        # (e.g. "stop" when no daemon is running), torflux returns a non-zero rc
+        # but the goal is already met — treat that as success rather than an
+        # error, so a no-op stop on an idle instance doesn't log spurious errors.
+        try:
+            running = service.get_process_status().get(control_data.configType, False)
+        except Exception:
+            running = None
+        if control_data.action == 'stop' and running is False:
+            logger.info("Tor (%s) already stopped; stop is a no-op", control_data.configType)
+            return StandardResponse(
+                status=True,
+                message="Tor process stopped successfully",
+                data={'action': control_data.action, 'configType': control_data.configType}
+            )
+        if control_data.action == 'start' and running is True:
+            logger.info("Tor (%s) already running; start is a no-op", control_data.configType)
+            return StandardResponse(
+                status=True,
+                message="Tor process started successfully",
+                data={'action': control_data.action, 'configType': control_data.configType}
+            )
+
         error_msg = f"Failed to {control_data.action} Tor: {result.get('stderr', '')}"
         logger.error("%s (rc=%s)", error_msg, result.get('returncode'))
         return StandardResponse(status=False, message=error_msg)

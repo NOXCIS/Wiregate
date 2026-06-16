@@ -13,7 +13,10 @@
     "audit": "npm audit --audit-level=low",
     "audit:fix": "npm audit fix",
     "security:check": "npm audit --audit-level=low && npm outdated",
-    "deps:update": "npm update && npm audit fix"
+    "deps:update": "npm update && npm audit fix",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
     "@vuepic/vue-datepicker": "^9.0.1",
@@ -38,8 +41,12 @@
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^5.0.0",
+    "@vue/test-utils": "2.4.11",
     "electron-builder": "^24.13.3",
+    "happy-dom": "20.10.4",
+    "msw": "2.14.6",
     "terser": "^5.37.0",
-    "vite": "^6.2.0"
+    "vite": "^6.2.0",
+    "vitest": "4.1.9"
   }
 }

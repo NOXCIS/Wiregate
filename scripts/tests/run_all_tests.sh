@@ -1,31 +1,35 @@
 #!/bin/bash
 # =============================================================================
-# Canonical WireGate API test entrypoint
+# Canonical WireGate API test entrypoint — runs against the LIVE compose stack
 # =============================================================================
 #
-# Fully hermetic: this runner OWNS the WireGate container lifecycle.  It boots a
-# fresh ephemeral WireGate instance (+ Redis) from the test image, waits for
-# /api/health, runs every scripts/tests/test_*.sh suite against it, aggregates
-# results from the per-suite JSON reports, then tears the container down.
+# Brings up the real docker-compose stack (production docker-compose.yml +
+# docker-compose.test.yml overlay with the Mailpit/OpenLDAP/client sidecars),
+# waits for the live `wiregate` dashboard to report healthy on :6060, then runs
+# every scripts/tests/test_*.sh suite against it and aggregates the per-suite
+# JSON reports.
 #
-# This removes the previous "run against whatever happens to be on localhost"
-# footgun — every run starts from a known-good, freshly-booted instance.
+# This replaces the old hermetic "build an ephemeral image, spawn a throwaway
+# container + bespoke sidecars" footgun.  Tests now exercise the production
+# image exactly as it ships, configured by .env.
+#
+# The stack is LEFT RUNNING after the run (so you can poke at it / re-run a
+# single suite).  Tear it down explicitly with:
+#   docker compose -f docker-compose.yml -f docker-compose.test.yml down -v
 #
 # Usage:
 #   scripts/tests/run_all_tests.sh
 #
 # Environment:
-#   KEEP_CONTAINERS=1   Leave the WireGate container running after the run
-#   NO_LIFECYCLE=1      Do NOT manage the container; run against TEST_APP_URL
-#                       as-is (for iterating against an already-running instance)
-#   WG_TEST_PORT        Host/container port for the ephemeral instance (16060)
-#   WG_TEST_IMAGE       WireGate test image (wiregate-test-deps:latest)
-#   TEST_USERNAME / TEST_PASSWORD   Dashboard credentials (admin / admin)
-#   TEST_INFRA          Start real infra sidecars (Mailpit + OpenLDAP) and run
-#                       the Tier-3 infra suite against them (default: 1).
-#                       Set TEST_INFRA=0 to skip the sidecars and leave the
-#                       Tier-3 real-infra groups skipped.  SPOOF_INFRA is still
-#                       honoured as a deprecated alias.
+#   NO_LIFECYCLE=1      Do NOT manage the stack; run against TEST_APP_URL as-is
+#                       (for iterating against an already-running instance)
+#   WG_TEARDOWN=1       Tear the whole stack down on exit instead of leaving it up
+#   WG_TEST_PORT        Dashboard port (default 6060)
+#   TEST_USERNAME / TEST_PASSWORD   Dashboard credentials (default: WGD_USER /
+#                       WGD_PASS from .env)
+#   TEST_INFRA          Run the Tier-3 infra suite against the Mailpit + OpenLDAP
+#                       sidecars (default: 1).  Set TEST_INFRA=0 to skip them.
+#                       SPOOF_INFRA is honoured as a deprecated alias.
 #   RUN_EMAIL_TESTS / RUN_TOR_TESTS / RUN_WEIR_TESTS / ...  passed to test_infra
 # =============================================================================
 
@@ -39,62 +43,58 @@ cd "$ROOT_DIR"
 export COOKIE_FILE="${COOKIE_FILE:-/tmp/wiregate_run_cookies.txt}"
 export CSRF_TOKEN_FILE="${CSRF_TOKEN_FILE:-/tmp/wiregate_run_csrf_token.txt}"
 
-# Start real infrastructure sidecars (Mailpit + OpenLDAP) for the Tier-3 infra
-# suite by default so a full run exercises those endpoints for real.  Accept the
-# deprecated SPOOF_INFRA name as an alias.
+# The Tier-3 infra suite runs against the compose sidecars by default.  Accept
+# the deprecated SPOOF_INFRA name as an alias.
 export TEST_INFRA="${TEST_INFRA:-${SPOOF_INFRA:-1}}"
 export SPOOF_INFRA="$TEST_INFRA"
 
 source "$SCRIPT_DIR/../test_helpers.sh"
 
 NO_LIFECYCLE="${NO_LIFECYCLE:-0}"
+WG_TEARDOWN="${WG_TEARDOWN:-0}"
 
 cleanup() {
-    if [ "$NO_LIFECYCLE" != "1" ]; then
-        wiregate_down
-    elif [ "$TEST_INFRA" = "1" ] && [ "${KEEP_CONTAINERS:-0}" != "1" ]; then
-        # In NO_LIFECYCLE mode wiregate_down is skipped, but the runner still
-        # started the sidecars, so tear them down here.
-        test_sidecars_down
+    if [ "$NO_LIFECYCLE" != "1" ] && [ "$WG_TEARDOWN" = "1" ]; then
+        compose_down
     fi
     rm -f "$COOKIE_FILE" "$CSRF_TOKEN_FILE"
 }
 trap cleanup EXIT
 
 echo "=========================================="
-echo "WireGate API Test Run"
+echo "WireGate API Test Run (live compose stack)"
 echo "=========================================="
+echo "Target:   ${TEST_APP_URL}"
+echo "Infra:    TEST_INFRA=${TEST_INFRA}"
+echo "Teardown: $([ "$WG_TEARDOWN" = "1" ] && echo "yes (WG_TEARDOWN=1)" || echo "no — stack left running")"
+echo ""
 
-# ── Bring up the hermetic environment ───────────────────────────────────────
+# ── Bring up the live stack ──────────────────────────────────────────────────
 if [ "$NO_LIFECYCLE" != "1" ]; then
-    if ! docker image inspect "$WG_TEST_IMAGE" >/dev/null 2>&1; then
-        echo -e "${RED}Test image ${WG_TEST_IMAGE} not found.${NC}" >&2
-        echo "Build it first:  docker build -t ${WG_TEST_IMAGE} ." >&2
-        exit 1
+    if [ "$TEST_INFRA" = "1" ]; then
+        compose_up
+    else
+        # Skip the Mailpit/OpenLDAP sidecars; the client sidecar stays for tunnel tests.
+        compose_up redis postgres wiregate test-client
     fi
-    wiregate_up
-    if ! wiregate_wait_healthy 90; then
+    if ! compose_wait_healthy 180; then
         echo -e "${RED}Aborting: WireGate never became healthy.${NC}" >&2
         exit 1
     fi
+    # Make sure the infra sidecars finished seeding before the infra suite runs,
+    # so it never races their initialisation.
+    if [ "$TEST_INFRA" = "1" ]; then
+        compose_wait_service_healthy "$WG_TEST_MAILPIT" 60 || \
+            echo -e "${YELLOW}Mailpit not healthy — email group may skip.${NC}" >&2
+        compose_wait_service_healthy "$WG_TEST_LDAP" 90 || \
+            echo -e "${YELLOW}OpenLDAP not healthy — LDAP group may skip.${NC}" >&2
+    fi
 else
     echo "NO_LIFECYCLE=1 — using existing instance at ${TEST_APP_URL}"
-    if ! wiregate_wait_healthy 30; then
+    if ! compose_wait_healthy 30; then
         echo -e "${RED}No healthy WireGate at ${TEST_APP_URL}.${NC}" >&2
         exit 1
     fi
-fi
-
-# ── Start real infrastructure sidecars (Mailpit + OpenLDAP) ──────────────────
-if [ "$TEST_INFRA" = "1" ]; then
-    echo ""
-    echo "Starting test infrastructure sidecars (Mailpit + OpenLDAP)..."
-    if ! test_sidecars_up; then
-        echo -e "${RED}Aborting: infrastructure sidecars never became ready.${NC}" >&2
-        echo "Run with TEST_INFRA=0 to skip the Tier-3 real-infra groups." >&2
-        exit 1
-    fi
-    echo "Sidecars ready."
 fi
 
 # ── Authenticate once; the session cookie is shared across all suites ────────
@@ -158,6 +158,11 @@ if [ ${#FAILED_SUITES[@]} -gt 0 ]; then
     done
 fi
 echo "Per-suite logs: $ROOT_DIR/test-results/logs/"
+if [ "$NO_LIFECYCLE" != "1" ] && [ "$WG_TEARDOWN" != "1" ]; then
+    echo ""
+    echo "Stack left running. Tear down with:"
+    echo "  docker compose -f docker-compose.yml -f docker-compose.test.yml down -v"
+fi
 echo "=========================================="
 
 [ $FAILED -eq 0 ] && [ ${#FAILED_SUITES[@]} -eq 0 ]

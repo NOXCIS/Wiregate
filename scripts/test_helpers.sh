@@ -3,12 +3,13 @@
 # WireGate API test library  (jq-free)
 # =============================================================================
 #
-# Design goals (replaces the previous jq-based helpers):
+# Design goals:
 #
-#   1. Hermetic environment — the harness owns the WireGate container lifecycle
-#      (wiregate_up / wiregate_wait_healthy / wiregate_down).  Tests always run
-#      against a known-good, freshly-booted instance, never "whatever is on
-#      localhost".
+#   1. Live container — the suites run against the real docker-compose stack
+#      (docker-compose.yml + docker-compose.test.yml) brought up by compose_up,
+#      reachable on the dashboard port (default 6060).  No ephemeral image
+#      builds, no bespoke container fleets: tests exercise the production image
+#      exactly as it ships.
 #
 #   2. No jq — every API call is issued with raw curl.  Responses are inspected
 #      with HTTP status codes plus grep/sed string checks on the raw body.  This
@@ -39,11 +40,57 @@ YELLOW='\033[1;33m'
 CYAN='\033[0;36m'
 NC='\033[0m'
 
+# ── Load .env ────────────────────────────────────────────────────────────────
+# Load the live stack's .env so credentials and ports come from the same
+# configuration the running container uses, rather than hard-coded guesses.
+#
+# We deliberately do NOT `source` the file: docker-compose treats env_file
+# values as literal strings, whereas `.` would run shell word-splitting and
+# command substitution over them.  A value like
+#   WGD_PEER_ENDPOINT_ALLOWED_IP=0.0.0.0/0, ::/0
+# would make bash try to execute "::/0".  Parse KEY=VALUE lines ourselves and
+# export each value verbatim instead.
+load_env() {
+    local env_file="${WG_ENV_FILE:-$ROOT_DIR/.env}"
+    [ -f "$env_file" ] || return 0
+    local line key val
+    while IFS= read -r line || [ -n "$line" ]; do
+        # Skip blank lines and comments.
+        case "$line" in
+            ''|[[:space:]]*\#*|\#*) continue ;;
+        esac
+        # Drop an optional "export " prefix.
+        line="${line#export }"
+        # Must be a KEY=VALUE assignment.
+        [ "${line%%=*}" = "$line" ] && continue
+        key="${line%%=*}"
+        val="${line#*=}"
+        # Trim surrounding whitespace from the key.
+        key="${key#"${key%%[![:space:]]*}"}"
+        key="${key%"${key##*[![:space:]]}"}"
+        # Only accept valid shell identifiers as keys.
+        case "$key" in
+            ''|[!a-zA-Z_]*|*[!a-zA-Z0-9_]*) continue ;;
+        esac
+        # Strip one layer of matching surrounding quotes from the value.
+        if [ "${val#\"}" != "$val" ] && [ "${val%\"}" != "$val" ]; then
+            val="${val#\"}"; val="${val%\"}"
+        elif [ "${val#\'}" != "$val" ] && [ "${val%\'}" != "$val" ]; then
+            val="${val#\'}"; val="${val%\'}"
+        fi
+        export "$key=$val"
+    done < "$env_file"
+}
+load_env
+
 # ── Connection configuration ────────────────────────────────────────────────
-# The dev container serves HTTPS; default to the hermetic harness port (16060).
-TEST_APP_URL="${TEST_APP_URL:-https://127.0.0.1:16060}"
-TEST_USERNAME="${TEST_USERNAME:-admin}"
-TEST_PASSWORD="${TEST_PASSWORD:-admin}"
+# The live container serves HTTPS on the dashboard port published by
+# docker-compose.yml (6060).  Credentials default to the dashboard creds from
+# .env (WGD_USER / WGD_PASS), overridable via TEST_USERNAME / TEST_PASSWORD.
+WG_TEST_PORT="${WG_TEST_PORT:-6060}"
+TEST_APP_URL="${TEST_APP_URL:-https://localhost:${WG_TEST_PORT}}"
+TEST_USERNAME="${TEST_USERNAME:-${WGD_USER:-admin}}"
+TEST_PASSWORD="${TEST_PASSWORD:-${WGD_PASS:-admin}}"
 
 COOKIE_FILE="${COOKIE_FILE:-/tmp/wiregate_test_cookies.txt}"
 CSRF_TOKEN_FILE="${CSRF_TOKEN_FILE:-/tmp/wiregate_test_csrf_token.txt}"
@@ -67,30 +114,37 @@ HTTP_HEADERS=""
 LAST_METHOD=""
 LAST_URL=""
 
-# ── Container lifecycle configuration ───────────────────────────────────────
-WG_TEST_NETWORK="${WG_TEST_NETWORK:-wiregate-test}"
-WG_TEST_REDIS="${WG_TEST_REDIS:-wiregate-test-redis}"
-WG_TEST_IMAGE="${WG_TEST_IMAGE:-wiregate-test-deps:latest}"
-WG_TEST_CONTAINER="${WG_TEST_CONTAINER:-wiregate-apitest}"
-WG_TEST_PORT="${WG_TEST_PORT:-16060}"
-WG_TEST_DATA_DIR="${WG_TEST_DATA_DIR:-$ROOT_DIR/.test-data/apitest}"
+# ── Live stack (docker compose) configuration ───────────────────────────────
+# The suites run against the real compose stack: the production
+# docker-compose.yml plus the docker-compose.test.yml overlay (sidecars).
+WG_COMPOSE_FILE="${WG_COMPOSE_FILE:-docker-compose.yml}"
+WG_COMPOSE_TEST_FILE="${WG_COMPOSE_TEST_FILE:-docker-compose.test.yml}"
+WG_COMPOSE_FILES=(-f "$WG_COMPOSE_FILE" -f "$WG_COMPOSE_TEST_FILE")
 
-# traffic-weir binary: built once from Src/rust (musl, matching production) and
-# bind-mounted into the container at /WireGate/traffic-weir so the rate-limit
-# API works in the hermetic environment.  Cached across runs.
-WG_TEST_WEIR_BIN="${WG_TEST_WEIR_BIN:-$ROOT_DIR/.test-data/bin/traffic-weir}"
-WG_RUST_BUILDER_IMAGE="${WG_RUST_BUILDER_IMAGE:-rust:1.90-alpine}"
+# WIREGATE_CONTAINER is the live dashboard container used for `docker exec`
+# filesystem/state checks.  It is the compose service container_name.
+WIREGATE_CONTAINER="${WIREGATE_CONTAINER:-wiregate}"
+export WIREGATE_CONTAINER
+
+# WG_TEST_CLIENT is the WireGuard-capable client sidecar (docker-compose.test.yml)
+# used by the tunnel / rate-limit suites.
+WG_TEST_CLIENT="${WG_TEST_CLIENT:-wiregate-test-client}"
+
+# Optional second node (docker-compose.test.yml, profile: mesh).
+WG_NODE_B_CONTAINER="${WG_NODE_B_CONTAINER:-wiregate-node-b}"
+WG_NODE_B_PORT="${WG_NODE_B_PORT:-6061}"
+WG_NODE_B_URL="${WG_NODE_B_URL:-https://localhost:${WG_NODE_B_PORT}}"
 
 # ── Test infrastructure sidecars (Mailpit + OpenLDAP) ───────────────────────
-# Real backing services on the test network so the Tier-3 infra suite exercises
-# email delivery and LDAP bind/search/login for real instead of mocking them.
+# Real backing services on the compose network so the Tier-3 infra suite
+# exercises email delivery and LDAP bind/search/login for real.  These names
+# match the docker-compose.test.yml service/container names, which the live
+# WireGate container resolves by hostname over the compose network.
 WG_TEST_MAILPIT="${WG_TEST_MAILPIT:-wiregate-test-mailpit}"
-WG_MAILPIT_IMAGE="${WG_MAILPIT_IMAGE:-axllent/mailpit:latest}"
 WG_TEST_SMTP_PORT="${WG_TEST_SMTP_PORT:-1025}"
 WG_MAILPIT_HTTP_PORT="${WG_MAILPIT_HTTP_PORT:-8025}"
 
 WG_TEST_LDAP="${WG_TEST_LDAP:-wiregate-test-ldap}"
-WG_LDAP_IMAGE="${WG_LDAP_IMAGE:-osixia/openldap:1.5.0}"
 WG_LDAP_PORT="${WG_LDAP_PORT:-389}"
 WG_LDAP_ORG="${WG_LDAP_ORG:-WireGate}"
 WG_LDAP_DOMAIN="${WG_LDAP_DOMAIN:-wiregate.local}"
@@ -100,16 +154,6 @@ WG_LDAP_ADMIN_PW="${WG_LDAP_ADMIN_PW:-adminpass}"
 WG_LDAP_USERS_OU="${WG_LDAP_USERS_OU:-ou=users,dc=wiregate,dc=local}"
 WG_LDAP_TEST_USER="${WG_LDAP_TEST_USER:-wiregateuser}"
 WG_LDAP_TEST_PW="${WG_LDAP_TEST_PW:-testpass}"
-
-# WIREGATE_CONTAINER is the container used for `docker exec` filesystem checks.
-# When the harness owns the lifecycle it is set to WG_TEST_CONTAINER.  For
-# standalone suite runs against an already-running instance, auto-detect a
-# container whose name contains "wiregate".
-if [ -z "${WIREGATE_CONTAINER:-}" ]; then
-    detected=$(docker ps --format '{{.Names}}' 2>/dev/null | { grep -i 'wiregate' || true; } | head -1)
-    WIREGATE_CONTAINER="${detected:-wiregate}"
-fi
-export WIREGATE_CONTAINER
 
 # ── Test result tracking ────────────────────────────────────────────────────
 declare -a TEST_RESULTS
@@ -385,9 +429,9 @@ refute_body_contains() {
     return 1
 }
 
-# ── Backward-compatible helpers (used by the mesh/integration rigs) ──────────
-# The multi-server rigs (mesh_test_rig.sh, multi_client_test.sh, etc.) were
-# written against the original request/assert API.  These thin, jq-free wrappers
+# ── Backward-compatible helpers (used by the mesh/multi-client rigs) ─────────
+# The rigs (mesh_server_test.sh, multi_client_test.sh, etc.) were written
+# against the original request/assert API.  These thin, jq-free wrappers
 # preserve that contract while routing through the logged api() primitive.
 
 # test_request METHOD ENDPOINT DATA EXPECTED_STATUS [NAME]
@@ -570,99 +614,27 @@ container_exec() {
     [ $rc -eq 0 ] && return 0 || return 1
 }
 
-# ── Hermetic container lifecycle ─────────────────────────────────────────────
-_ensure_network() {
-    docker network inspect "$WG_TEST_NETWORK" >/dev/null 2>&1 && return 0
-    echo "Creating docker network ${WG_TEST_NETWORK}..."
-    docker network create "$WG_TEST_NETWORK" >/dev/null
+# ── Live stack lifecycle (docker compose) ────────────────────────────────────
+# compose — run a docker compose subcommand against the merged base+test files,
+# always from the repo root so relative paths in the compose files resolve.
+compose() {
+    ( cd "$ROOT_DIR" && docker compose "${WG_COMPOSE_FILES[@]}" "$@" )
 }
 
-_ensure_redis() {
-    if docker ps --format '{{.Names}}' | grep -q "^${WG_TEST_REDIS}$"; then
-        return 0
-    fi
-    docker rm -f "$WG_TEST_REDIS" >/dev/null 2>&1 || true
-    echo "Starting Redis (${WG_TEST_REDIS})..."
-    docker run -d --name "$WG_TEST_REDIS" --network "$WG_TEST_NETWORK" \
-        redis:7-alpine redis-server --save "" --appendonly no >/dev/null
+# compose_up — bring up the live stack (+ test sidecars).  Builds the image so
+# tests always run against current sources, exactly as the production image
+# ships.  Extra args are passed through (e.g. service names, --no-build).
+compose_up() {
+    echo "=== Bringing up live WireGate stack (docker compose) ==="
+    compose up -d --build "$@"
 }
 
-# ensure_traffic_weir — build the traffic-weir musl binary if not already cached.
-# Uses a throwaway rust:alpine builder against Src/rust so the result matches the
-# production binary and needs no host Rust toolchain.  Returns 0 if the binary is
-# available afterwards, 1 otherwise (callers then skip rate-limit tests).
-ensure_traffic_weir() {
-    if [ -x "$WG_TEST_WEIR_BIN" ]; then
-        return 0
-    fi
-    if [ ! -d "$ROOT_DIR/Src/rust" ]; then
-        echo "traffic-weir: Src/rust not found; rate-limit tests will skip" >&2
-        return 1
-    fi
-    echo "Building traffic-weir (musl) via ${WG_RUST_BUILDER_IMAGE}..."
-    mkdir -p "$(dirname "$WG_TEST_WEIR_BIN")"
-    if docker run --rm -v "$ROOT_DIR/Src/rust:/src" -w /src "$WG_RUST_BUILDER_IMAGE" \
-        sh -c "apk add --no-cache musl-dev build-base pkgconfig >/dev/null 2>&1; \
-               cargo build --release --bin traffic-weir && \
-               cp target/release/traffic-weir /src/.weir-out" >>"$API_LOG" 2>&1; then
-        cp "$ROOT_DIR/Src/rust/.weir-out" "$WG_TEST_WEIR_BIN"
-        rm -f "$ROOT_DIR/Src/rust/.weir-out"
-        chmod +x "$WG_TEST_WEIR_BIN"
-        echo "traffic-weir built: $WG_TEST_WEIR_BIN"
-        return 0
-    fi
-    echo "traffic-weir build failed; rate-limit tests will skip (see ${API_LOG})" >&2
-    return 1
-}
-
-# wiregate_up — start a fresh ephemeral WireGate container (+ deps).
-wiregate_up() {
-    echo "=== Bringing up hermetic WireGate (${WG_TEST_CONTAINER}) ==="
-    _ensure_network
-    _ensure_redis
-
-    docker rm -f "$WG_TEST_CONTAINER" >/dev/null 2>&1 || true
-    rm -rf "$WG_TEST_DATA_DIR"
-    mkdir -p "$WG_TEST_DATA_DIR/db" "$WG_TEST_DATA_DIR/wg"
-
-    # Make traffic-weir available inside the container when possible.
-    local weir_mount=()
-    if ensure_traffic_weir; then
-        weir_mount=(-v "$WG_TEST_WEIR_BIN:/WireGate/traffic-weir:ro")
-    fi
-
-    docker run -d --name "$WG_TEST_CONTAINER" \
-        --network "$WG_TEST_NETWORK" \
-        --cap-add NET_ADMIN \
-        -v "$SRC_DIR:/app" \
-        -v "$ROOT_DIR/Src/sbin:/WireGate/sbin" \
-        -v "$ROOT_DIR/configs/cps_patterns:/WireGate/configs/cps_patterns" \
-        -v "$WG_TEST_DATA_DIR/db:/data" \
-        -v "$WG_TEST_DATA_DIR/wg:/etc/wireguard" \
-        "${weir_mount[@]}" \
-        -p "${WG_TEST_PORT}:${WG_TEST_PORT}" \
-        -w /app \
-        -e PYTHONPATH=/app \
-        -e CONFIGURATION_PATH=/data \
-        -e WGD_CONF_PATH=/etc/wireguard \
-        -e REDIS_HOST="$WG_TEST_REDIS" \
-        -e REDIS_PASSWORD= \
-        -e DASHBOARD_TYPE=simple \
-        -e DASHBOARD_MODE=development \
-        -e WGD_REMOTE_ENDPOINT_PORT="$WG_TEST_PORT" \
-        -e WGD_USER="$TEST_USERNAME" \
-        -e WGD_PASS="$TEST_PASSWORD" \
-        "$WG_TEST_IMAGE" /build/venv/bin/python wiregate.py --loglevel INFO >/dev/null
-
-    export WIREGATE_CONTAINER="$WG_TEST_CONTAINER"
-    export TEST_APP_URL="https://127.0.0.1:${WG_TEST_PORT}"
-}
-
-# wiregate_wait_healthy [timeout_seconds] — block until /api/health is 200.
-wiregate_wait_healthy() {
-    local timeout="${1:-90}" waited=0 code
-    echo "Waiting for WireGate to become healthy (timeout ${timeout}s)..."
-    while [ $waited -lt $timeout ]; do
+# compose_wait_healthy [timeout_seconds] — block until /api/health is 200 on
+# the live dashboard.  Dumps the wiregate service log on timeout.
+compose_wait_healthy() {
+    local timeout="${1:-120}" waited=0 code
+    echo "Waiting for WireGate to become healthy at ${TEST_APP_URL} (timeout ${timeout}s)..."
+    while [ "$waited" -lt "$timeout" ]; do
         code=$(curl "${CURL_BASE_OPTS[@]}" -o /dev/null -w '%{http_code}' \
             "${TEST_APP_URL}/api/health" 2>/dev/null || echo "000")
         if [ "$code" = "200" ]; then
@@ -673,44 +645,102 @@ wiregate_wait_healthy() {
         waited=$((waited + 2))
     done
     echo -e "${RED}WireGate did not become healthy within ${timeout}s${NC}" >&2
-    echo "--- Last 40 lines of container log ---" >&2
-    docker logs "$WG_TEST_CONTAINER" 2>&1 | sed -n "$(( $(docker logs "$WG_TEST_CONTAINER" 2>&1 | wc -l) - 40 + 1 )),\$p" >&2 || true
+    echo "--- Recent wiregate service logs ---" >&2
+    compose logs --tail 40 wiregate >&2 2>&1 || true
     return 1
+}
+
+# compose_wait_service_healthy NAME [timeout_seconds] — block until the named
+# container reports a healthy docker healthcheck.  Used for the infra sidecars
+# (Mailpit/OpenLDAP) which carry healthchecks in docker-compose.test.yml, so the
+# infra suite never races their initial seeding.
+compose_wait_service_healthy() {
+    local name="$1" timeout="${2:-90}" waited=0 status
+    echo "Waiting for ${name} to become healthy (timeout ${timeout}s)..."
+    while [ "$waited" -lt "$timeout" ]; do
+        status=$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$name" 2>/dev/null || echo "missing")
+        case "$status" in
+            healthy)
+                echo -e "${GREEN}${name} is healthy${NC} (after ${waited}s)"
+                return 0
+                ;;
+            missing)
+                echo -e "${YELLOW}${name} not found${NC}" >&2
+                return 1
+                ;;
+            none)
+                # No healthcheck defined; treat "running" as ready.
+                if docker ps --format '{{.Names}}' | grep -q "^${name}$"; then
+                    return 0
+                fi
+                ;;
+        esac
+        sleep 2
+        waited=$((waited + 2))
+    done
+    echo -e "${RED}${name} did not become healthy within ${timeout}s${NC}" >&2
+    return 1
+}
+
+# compose_down — tear the whole stack down.  NOT called automatically by the
+# runner (the stack is left up by default); invoke explicitly or via the
+# WG_TEARDOWN=1 convenience hook in a suite's cleanup.
+compose_down() {
+    echo "Tearing down the live WireGate stack..."
+    compose down -v --remove-orphans 2>/dev/null || compose down --remove-orphans 2>/dev/null || true
+}
+
+# ── WireGuard client sidecar helpers (docker exec into wiregate-test-client) ──
+client_running() {
+    docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^${WG_TEST_CLIENT}$"
+}
+
+# client_exec CMD — run CMD inside the WireGuard client sidecar.
+client_exec() {
+    docker exec "$WG_TEST_CLIENT" sh -c "$1"
+}
+
+# client_genkey / client_pubkey — WireGuard keypair generation in the sidecar
+# (which ships wireguard-tools), so the host needs no wg binary.
+client_genkey() {
+    docker exec "$WG_TEST_CLIENT" wg genkey 2>/dev/null
+}
+client_pubkey() {
+    printf '%s' "$1" | docker exec -i "$WG_TEST_CLIENT" wg pubkey 2>/dev/null
+}
+
+# client_wg_up CONF_TEXT [IFACE] — write a wg config into the sidecar and bring
+# the tunnel up with wg-quick.  Returns wg-quick's exit status.
+client_wg_up() {
+    local conf="$1" iface="${2:-wg0}"
+    printf '%s\n' "$conf" | docker exec -i "$WG_TEST_CLIENT" \
+        sh -c "cat > /etc/wireguard/${iface}.conf"
+    docker exec "$WG_TEST_CLIENT" wg-quick up "$iface"
+}
+
+# client_wg_down [IFACE] — best-effort tunnel teardown.
+client_wg_down() {
+    local iface="${1:-wg0}"
+    docker exec "$WG_TEST_CLIENT" wg-quick down "$iface" 2>/dev/null || true
+}
+
+# client_wg_show [IFACE] — raw `wg show` output from the sidecar.
+client_wg_show() {
+    local iface="${1:-wg0}"
+    docker exec "$WG_TEST_CLIENT" wg show "$iface" 2>/dev/null || true
+}
+
+# client_handshake_ok [IFACE] — true once the tunnel has a latest handshake.
+client_handshake_ok() {
+    client_wg_show "$1" | grep -q "latest handshake"
 }
 
 # ── Test infrastructure sidecar: Mailpit (real SMTP) ────────────────────────
-# Mailpit is a real SMTP server with an HTTP API.  WireGate points its Email/*
-# settings at it and completes a real SMTP transaction; the HTTP API then lets
-# the suite verify the message actually arrived (subject/body match).
-#
-# MP_SMTP_AUTH_ACCEPT_ANY accepts any credentials (WireGate's smtplib.login() is
-# mandatory) and MP_SMTP_AUTH_ALLOW_INSECURE permits AUTH without TLS, matching
-# the encryption:NONE settings the suite configures.
-mailpit_up() {
-    _ensure_network
-    docker rm -f "$WG_TEST_MAILPIT" >/dev/null 2>&1 || true
-    echo "Starting Mailpit (${WG_TEST_MAILPIT}:${WG_TEST_SMTP_PORT})..."
-    docker run -d --name "$WG_TEST_MAILPIT" --network "$WG_TEST_NETWORK" \
-        -e MP_SMTP_AUTH_ACCEPT_ANY=1 \
-        -e MP_SMTP_AUTH_ALLOW_INSECURE=1 \
-        "$WG_MAILPIT_IMAGE" >/dev/null || return 1
-    # Wait for the HTTP API to answer.
-    local i
-    for i in $(seq 1 30); do
-        if docker exec "$WG_TEST_MAILPIT" \
-            wget -qO- "http://127.0.0.1:${WG_MAILPIT_HTTP_PORT}/api/v1/info" >/dev/null 2>&1; then
-            return 0
-        fi
-        sleep 1
-    done
-    echo "Mailpit did not become ready" >&2
-    docker logs "$WG_TEST_MAILPIT" 2>&1 | sed -n '1,20p' >&2 || true
-    return 1
-}
-
-mailpit_down() {
-    docker rm -f "$WG_TEST_MAILPIT" >/dev/null 2>&1 || true
-}
+# Mailpit (docker-compose.test.yml) is a real SMTP server with an HTTP API.
+# WireGate points its Email/* settings at it and completes a real SMTP
+# transaction; the HTTP API then lets the suite verify the message actually
+# arrived (subject/body match).  The container is owned by compose, so there is
+# no start/stop helper here — only the verification query below.
 
 # mailpit_messages_contain SUBSTR — true if any message in the Mailpit inbox
 # contains SUBSTR (matched literally against the raw /api/v1/messages JSON).
@@ -723,71 +753,11 @@ mailpit_messages_contain() {
 }
 
 # ── Test infrastructure sidecar: OpenLDAP ───────────────────────────────────
-# A real OpenLDAP server seeded with an admin, a users OU and one test account,
-# so /api/testLDAPConnection, settings round-trips and LDAP login through
-# /api/authenticate exercise the real ldap3 bind/search/login path.
-ldap_up() {
-    local ldif="$LIB_DIR/tests/fixtures/ldap/bootstrap.ldif"
-    if [ ! -f "$ldif" ]; then
-        echo "LDAP bootstrap LDIF not found at $ldif" >&2
-        return 1
-    fi
-    _ensure_network
-    docker rm -f "$WG_TEST_LDAP" >/dev/null 2>&1 || true
-    echo "Starting OpenLDAP (${WG_TEST_LDAP}:${WG_LDAP_PORT})..."
-    # osixia/openldap auto-imports *.ldif from /container/service/slapd/assets/config/bootstrap/ldif/custom
-    docker run -d --name "$WG_TEST_LDAP" --network "$WG_TEST_NETWORK" \
-        -e LDAP_ORGANISATION="$WG_LDAP_ORG" \
-        -e LDAP_DOMAIN="$WG_LDAP_DOMAIN" \
-        -e LDAP_ADMIN_PASSWORD="$WG_LDAP_ADMIN_PW" \
-        -v "$ldif:/container/service/slapd/assets/config/bootstrap/ldif/custom/bootstrap.ldif:ro" \
-        "$WG_LDAP_IMAGE" --copy-service >/dev/null || return 1
-    # Wait until an authenticated search on the seeded base DN succeeds.
-    local i
-    for i in $(seq 1 30); do
-        if docker exec "$WG_TEST_LDAP" \
-            ldapsearch -x -H "ldap://localhost:${WG_LDAP_PORT}" \
-                -D "$WG_LDAP_ADMIN_DN" -w "$WG_LDAP_ADMIN_PW" \
-                -b "$WG_LDAP_USERS_OU" "(uid=${WG_LDAP_TEST_USER})" >/dev/null 2>&1; then
-            return 0
-        fi
-        sleep 1
-    done
-    echo "OpenLDAP did not become ready (seeded user not searchable)" >&2
-    docker logs "$WG_TEST_LDAP" 2>&1 | sed -n '1,30p' >&2 || true
-    return 1
-}
-
-ldap_down() {
-    docker rm -f "$WG_TEST_LDAP" >/dev/null 2>&1 || true
-}
-
-# ── Sidecar orchestration ────────────────────────────────────────────────────
-# test_sidecars_up — start Mailpit + OpenLDAP.  Returns 0 only if BOTH are
-# ready, so the runner can fail fast rather than silently skipping infra groups.
-test_sidecars_up() {
-    local ok=0
-    mailpit_up || ok=1
-    ldap_up || ok=1
-    return $ok
-}
-
-test_sidecars_down() {
-    mailpit_down
-    ldap_down
-}
-
-# wiregate_down — tear down the ephemeral container + sidecars (honours
-# KEEP_CONTAINERS).
-wiregate_down() {
-    if [ "${KEEP_CONTAINERS:-0}" = "1" ]; then
-        echo "KEEP_CONTAINERS=1 — leaving ${WG_TEST_CONTAINER} running"
-        return 0
-    fi
-    echo "Tearing down ${WG_TEST_CONTAINER}..."
-    docker rm -f "$WG_TEST_CONTAINER" >/dev/null 2>&1 || true
-    test_sidecars_down
-}
+# A real OpenLDAP server (docker-compose.test.yml) seeded with an admin, a
+# users OU and one test account, so /api/testLDAPConnection, settings
+# round-trips and LDAP login through /api/authenticate exercise the real ldap3
+# bind/search/login path.  The container is owned by compose; the infra suite
+# only needs the WG_LDAP_* configuration above to build its request payloads.
 
 # ── Reporting ────────────────────────────────────────────────────────────────
 _json_escape() {

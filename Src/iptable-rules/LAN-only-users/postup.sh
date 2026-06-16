@@ -5,7 +5,8 @@ WIREGUARD_INTERFACE=LANP2P
 WIREGUARD_LAN=172.16.0.1/24
 MASQUERADE_INTERFACE=eth0
 
-SCRIPT_DIR="$(dirname "$0")"
+_SCRIPT="${BASH_SOURCE[0]:-$0}"
+SCRIPT_DIR="${_SCRIPT%/*}"
 source "$SCRIPT_DIR/../_postup_base.sh"
 
 # Accept on connections to peers of LAN zone only

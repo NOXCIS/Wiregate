@@ -17,7 +17,7 @@
 #   RUN_POOL_TESTS=1    bulk thread/process pool endpoints (expensive)
 #
 #   TEST_INFRA=1        Run the groups against the real infrastructure sidecars
-#                       (Mailpit + OpenLDAP) that the canonical runner starts:
+#                       (Mailpit + OpenLDAP) provided by docker-compose.test.yml:
 #                         • points WireGate's Email/* settings at Mailpit, so
 #                           /api/email/* complete real SMTP transactions, and
 #                           verifies the message landed in the Mailpit inbox;
@@ -129,7 +129,7 @@ if [ "$TEST_INFRA" = "1" ]; then
     RUN_PING_TESTS=1
     RUN_TOR_TESTS=1
 
-    # traffic-weir is mounted by the hermetic runner; nuke the throwaway config.
+    # traffic-weir ships in the live image; nuke the throwaway config.
     if check_container && container_exec "[ -x /WireGate/traffic-weir ]"; then
         RUN_WEIR_TESTS=1
         RUN_NUKE_TESTS=1

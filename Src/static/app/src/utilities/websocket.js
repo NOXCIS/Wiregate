@@ -73,19 +73,10 @@ class SecureWebSocketManager {
       return `${wsProtocol}//${url.host}/api/ws/dashboard`
     }
     
-    // Same-origin connection
+    // Same-origin connection — works for both dev (through Vite proxy with ws:true)
+    // and production (direct to backend). The Vite proxy handles WebSocket upgrades
+    // when ws:true is configured and rewrites the base path.
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    
-    // In development mode, connect directly to backend to avoid proxy WebSocket issues
-    // Vite's proxy works for HTTP but has issues with WebSocket upgrades
-    if (import.meta.env.MODE === 'development') {
-      // Connect directly to backend server (bypassing Vite proxy)
-      const backendPort = '8090'
-      const backendHost = window.location.hostname
-      return `${protocol}//${backendHost}:${backendPort}/api/ws/dashboard`
-    }
-    
-    // Production mode: include the base path
     const basePath = window.location.pathname.replace(/\/+$/, '')
     return `${protocol}//${window.location.host}${basePath}/api/ws/dashboard`
   }

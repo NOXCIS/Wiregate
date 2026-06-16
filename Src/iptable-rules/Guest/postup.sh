@@ -4,9 +4,10 @@
 WIREGUARD_INTERFACE=GUESTS
 WIREGUARD_LAN=192.168.20.1/24
 MASQUERADE_INTERFACE=eth0
-DNS_SERVER=${WGD_IPTABLES_DNS}
+DNS_SERVER=1.1.1.1
 
-SCRIPT_DIR="$(dirname "$0")"
+_SCRIPT="${BASH_SOURCE[0]:-$0}"
+SCRIPT_DIR="${_SCRIPT%/*}"
 source "$SCRIPT_DIR/../_postup_base.sh"
 
 # Drop traffic to wg-dashboard

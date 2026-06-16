@@ -6,4 +6,5 @@ WIREGUARD_LAN=10.0.0.1/24
 MASQUERADE_INTERFACE=eth0
 CHAIN_NAME="WIREGUARD_$WIREGUARD_INTERFACE"
 
-source "$(dirname "$0")/../_postdown_base.sh"
+_SCRIPT="${BASH_SOURCE[0]:-$0}"
+source "${_SCRIPT%/*}/../_postdown_base.sh"

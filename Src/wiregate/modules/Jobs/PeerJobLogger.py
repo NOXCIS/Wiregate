@@ -73,7 +73,7 @@ class PeerJobLogger:
         await self._ensure_initialized()
         logs: list[Log] = []
         try:
-            from ..Core import AllPeerJobs
+            from .PeerJobs import AllPeerJobs
             allJobs = AllPeerJobs.getAllJobs(configName)
             allJobsID = [x.JobID for x in allJobs]
             

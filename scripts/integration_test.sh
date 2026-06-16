@@ -1,26 +1,25 @@
 #!/bin/bash
 # =============================================================================
-# WireGate integration smoke test — hermetic
+# WireGate integration smoke test — live compose stack
 # =============================================================================
 #
-# A focused end-to-end smoke test: boots a fresh WireGate (+Redis) via the
-# shared lifecycle helpers in test_helpers.sh, verifies the frontend SPA is
-# served and the core API surface works (read endpoints + a full create →
-# peer → delete CRUD cycle), then tears the container down.
+# A focused end-to-end smoke test against the LIVE compose stack: verifies the
+# frontend SPA is served and the core API surface works (read endpoints + a
+# full create → peer → delete CRUD cycle).
 #
-# This now shares the container lifecycle and the jq-free, logged request layer
-# with scripts/tests/run_all_tests.sh (no duplicated boot/auth logic, no jq).
-# For the full per-endpoint suite, use scripts/tests/run_all_tests.sh instead.
+# It shares the jq-free, logged request layer with scripts/tests/run_all_tests.sh
+# (no duplicated auth logic, no jq).  If the live `wiregate` container isn't up
+# yet it brings the stack up via docker compose and leaves it running.  For the
+# full per-endpoint suite, use scripts/tests/run_all_tests.sh instead.
 #
 # Usage:
 #   scripts/integration_test.sh
 #
 # Environment:
-#   WG_TEST_PORT        Host/container port (default: 16061 — distinct from the
-#                       run_all_tests default of 16060 so both can coexist)
-#   WG_TEST_IMAGE       WireGate test image (default: wiregate-test-deps:latest)
-#   TEST_USERNAME / TEST_PASSWORD   Dashboard credentials (default admin/admin)
-#   KEEP_CONTAINERS=1   Leave the container running after the run
+#   WG_TEST_PORT        Dashboard port (default 6060)
+#   TEST_USERNAME / TEST_PASSWORD   Dashboard credentials (default: WGD_USER /
+#                       WGD_PASS from .env)
+#   NO_LIFECYCLE=1      Never bring the stack up; run against TEST_APP_URL as-is
 # =============================================================================
 
 set -uo pipefail
@@ -28,9 +27,6 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(dirname "$SCRIPT_DIR")"
 
-# Use a distinct container/port/session so this can run alongside the suite runner.
-export WG_TEST_CONTAINER="${WG_TEST_CONTAINER:-wiregate-integration-test}"
-export WG_TEST_PORT="${WG_TEST_PORT:-16061}"
 export COOKIE_FILE="${COOKIE_FILE:-/tmp/wiregate_integration_cookies.txt}"
 export CSRF_TOKEN_FILE="${CSRF_TOKEN_FILE:-/tmp/wiregate_integration_csrf_token.txt}"
 
@@ -39,22 +35,23 @@ source "$SCRIPT_DIR/test_helpers.sh"
 init_suite "integration"
 
 cleanup() {
-    wiregate_down
     rm -f "$COOKIE_FILE" "$CSRF_TOKEN_FILE"
 }
 trap cleanup EXIT
 
 # ── Boot ─────────────────────────────────────────────────────────────────────
-if ! docker image inspect "$WG_TEST_IMAGE" >/dev/null 2>&1; then
-    echo -e "${RED}Test image ${WG_TEST_IMAGE} not found.${NC}" >&2
-    echo "Build it first:  docker build -t ${WG_TEST_IMAGE} ." >&2
-    exit 1
-fi
-
-wiregate_up
-if ! wiregate_wait_healthy 90; then
-    echo -e "${RED}Aborting: WireGate never became healthy.${NC}" >&2
-    exit 1
+# Run against the live stack.  If it isn't healthy yet (and we're allowed to
+# manage it), bring it up and leave it running.
+if ! compose_wait_healthy 5; then
+    if [ "${NO_LIFECYCLE:-0}" = "1" ]; then
+        echo -e "${RED}No healthy WireGate at ${TEST_APP_URL} (NO_LIFECYCLE=1).${NC}" >&2
+        exit 1
+    fi
+    compose_up
+    if ! compose_wait_healthy 180; then
+        echo -e "${RED}Aborting: WireGate never became healthy.${NC}" >&2
+        exit 1
+    fi
 fi
 
 echo ""

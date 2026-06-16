@@ -4,10 +4,11 @@
 WIREGUARD_INTERFACE=GUESTS
 WIREGUARD_LAN=192.168.20.1/24
 MASQUERADE_INTERFACE=eth0
-DNS_SERVER=${WGD_IPTABLES_DNS}
+DNS_SERVER=1.1.1.1
 CHAIN_NAME="GUEST_RULES"
 
-SCRIPT_DIR="$(dirname "$0")"
+_SCRIPT="${BASH_SOURCE[0]:-$0}"
+SCRIPT_DIR="${_SCRIPT%/*}"
 
 # DNS Redirection for UDP traffic (must be before base's proxy DNAT)
 iptables -t nat -A PREROUTING -i $WIREGUARD_INTERFACE -p udp -m multiport --dports 53,853 -j DNAT --to-destination $DNS_SERVER:53

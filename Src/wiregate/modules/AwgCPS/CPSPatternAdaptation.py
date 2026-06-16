@@ -95,8 +95,8 @@ class CPSPatternMetrics:
             pattern_hash = self._hash_pattern(i1, i2, i3, i4, i5)
             table_name = f"{self.config_name}_cps_metrics"
             
-            # Get existing metrics or create new
-            existing = await self.db.manager.get_record(table_name, pattern_hash)
+            # Get existing metrics or create new (table is keyed by pattern_hash)
+            existing = await self.db.manager.get_record(table_name, pattern_hash, key_column='pattern_hash')
             
             now = datetime.now()
             
@@ -133,7 +133,8 @@ class CPSPatternMetrics:
                         'last_used': now,
                         'last_updated': now,
                         'performance_score': performance_score
-                    }
+                    },
+                    key_column='pattern_hash'
                 )
             else:
                 # Create new metrics entry
@@ -162,7 +163,7 @@ class CPSPatternMetrics:
                     'last_updated': now,
                     'performance_score': performance_score
                 }
-                await self.db.manager.insert_record(table_name, pattern_hash, insert_data)
+                await self.db.manager.insert_record(table_name, pattern_hash, insert_data, key_column='pattern_hash')
                 
             logger.debug(f"Recorded connection attempt for pattern {pattern_hash[:8]}... (success: {success})")
         except Exception as e:
@@ -194,7 +195,7 @@ class CPSPatternMetrics:
             pattern_hash = self._hash_pattern(i1, i2, i3, i4, i5)
             table_name = f"{self.config_name}_cps_metrics"
             
-            result = await self.db.manager.get_record(table_name, pattern_hash)
+            result = await self.db.manager.get_record(table_name, pattern_hash, key_column='pattern_hash')
             
             return result if result else None
         except Exception as e:

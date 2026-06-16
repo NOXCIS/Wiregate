@@ -95,10 +95,13 @@ export const DashboardConfigurationStore = defineStore('DashboardConfigurationSt
 		},
 		async getConfiguration(){
 			this.loading.configuration = true;
-			await fetchGet(API.getDashboardConfiguration, {}, (res) => {
-				if (res.status) this.Configuration = res.data
-			});
-			this.loading.configuration = false;
+			try {
+				await fetchGet(API.getDashboardConfiguration, {}, (res) => {
+					if (res.status) this.Configuration = res.data
+				});
+			} finally {
+				this.loading.configuration = false;
+			}
 		},
 		async signOut(){
 			await fetchGet(API.signout, {}, () => {

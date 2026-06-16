@@ -108,6 +108,15 @@ if printf '%s' "$err_output" | grep -qiE 'resolvconf|init system|src_valid_mark|
         IFS="$old_ifs"
     done
 
+    # wg-quick normally runs PostUp here; the direct-setup fallback skips it.
+    postup=$(awk -F'=' '/^[[:space:]]*PostUp[[:space:]]*=/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); print $2; exit}' "$resolved")
+    if [ -n "$postup" ]; then
+        if ! (cd "$wg_conf_path" && eval "$postup"); then
+            printf '%s: PostUp hook failed after direct setup\n' "$(basename "$0")" >&2
+            exit 1
+        fi
+    fi
+
     exit 0
 fi
 

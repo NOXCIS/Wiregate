@@ -4,10 +4,11 @@
 WIREGUARD_INTERFACE=GUESTS
 WIREGUARD_LAN=192.168.20.1/24
 MASQUERADE_INTERFACE=eth0
-DNS_SERVER=${WGD_IPTABLES_DNS}
+DNS_SERVER=1.1.1.1
 DNS_UDP_PORT=53
 PROXY="$(ip -4 addr show scope global | awk '/inet /{print $2}' | cut -d/ -f1 | head -n1)"
 PROXY_PORT=59040
 CHAIN_NAME="GUEST_RULES"
 
-source "$(dirname "$0")/../_tor_postdown_base.sh"
+_SCRIPT="${BASH_SOURCE[0]:-$0}"
+source "${_SCRIPT%/*}/../_tor_postdown_base.sh"

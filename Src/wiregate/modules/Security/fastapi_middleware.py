@@ -3,6 +3,7 @@ FastAPI Middleware for Security Features
 Converts Flask-based security to FastAPI middleware
 """
 import os
+import re
 import time
 import logging
 import asyncio
@@ -309,6 +310,9 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         # - execution-while-not-rendered: Not recognized by Chrome
         # - execution-while-out-of-viewport: Not recognized by Chrome
         # - navigation-override: Not recognized by Chrome
+        # - web-share: Not implemented as a Permissions-Policy feature in Firefox
+        #   (Chrome-only), which emits "Unrecognized feature: 'web-share'". The
+        #   dashboard never calls navigator.share(), so the restriction is dropped.
         response.headers['Permissions-Policy'] = (
             'accelerometer=(), '
             'autoplay=(), '
@@ -327,8 +331,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             'publickey-credentials-get=(), '
             'screen-wake-lock=(), '
             'sync-xhr=(), '
-            'usb=(), '
-            'web-share=()'
+            'usb=()'
         )
         
         # Safari WebKit compatibility headers
@@ -350,7 +353,12 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         # Build script-src directive with nonce and optionally hashes
         # Chrome requires script-src-elem for <script> elements, but it falls back to script-src
         # We include both for maximum compatibility
-        script_src_parts = ["'self'", f"'nonce-{csp_nonce}'"]
+        # Note: 'self' is intentionally NOT included here. With CSP3 'strict-dynamic',
+        # host-source expressions like 'self' are ignored, and including it makes browsers
+        # emit: "Ignoring 'self' within script-src: 'strict-dynamic' specified". Trust is
+        # established by the nonce/hashes instead. 'self' is still kept in script-src-elem
+        # below (which does not use strict-dynamic) for same-origin <script> element loads.
+        script_src_parts = [f"'nonce-{csp_nonce}'"]
         if script_hashes:
             # Add SRI hashes as CSP hash sources (backup for strict-dynamic)
             script_src_parts.extend(script_hashes)
@@ -369,6 +377,32 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         # Note: We don't include 'strict-dynamic' in script-src-elem to allow dynamic imports
         # The 'self' restriction still ensures scripts can only come from same origin
         script_src_elem = " ".join(script_src_elem_parts)
+        
+        # WebSocket sources for connect-src.
+        # WebSocket connections (the real-time dashboard channel at /api/ws/dashboard) are
+        # governed by connect-src. The 'self' keyword is NOT reliably resolved to the ws:/wss:
+        # schemes across all browsers - MDN explicitly warns about this, and there are
+        # documented regressions (e.g. Firefox blocking same-origin ws://, Safari/older Chrome).
+        # When the WebSocket is blocked, it fails client-side (no server-side log) and the
+        # configuration list never loads. To fix this at the root we explicitly allow the
+        # SAME-ORIGIN WebSocket endpoint. It is scoped to the request's own host only - we do
+        # NOT use a bare 'wss:'/'ws:' scheme source, which would allow connections to any host.
+        # Honor X-Forwarded-Proto so reverse-proxy/TLS-terminated deployments pick wss correctly.
+        forwarded_proto = (request.headers.get('x-forwarded-proto') or request.url.scheme or '').split(',')[0].strip().lower()
+        ws_scheme = 'wss' if forwarded_proto == 'https' else 'ws'
+        ws_host = request.headers.get('host') or request.url.netloc
+        # Only reflect a well-formed host into the CSP to prevent Host-header injection into
+        # the header value (hostname[:port], including bracketed IPv6 literals).
+        if ws_host and re.fullmatch(r'[A-Za-z0-9._\-\[\]:]+', ws_host):
+            ws_self_source = f" {ws_scheme}://{ws_host}"
+        else:
+            ws_self_source = ""
+        connect_src = (
+            "'self' "
+            "https://raw.githubusercontent.com "
+            "https://tile.openstreetmap.org"
+            f"{ws_self_source}"
+        )
         
         # Content Security Policy with deny-by-default approach (default-src 'none')
         # Then explicitly allow only what's needed - more secure than default-src 'self'
@@ -392,13 +426,21 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             "default-src 'none'; "  # Deny by default - most secure
             f"script-src {script_src}; "  # Allow scripts from self, with nonce/hash for initial load, and strict-dynamic for dynamic loading
             f"script-src-elem {script_src_elem}; "  # Chrome-specific: applies to <script> elements explicitly
-            "style-src 'self'; "  # Allow styles from same origin only
+            "style-src 'self'; "  # Fallback: stylesheets from same origin only
+            "style-src-elem 'self'; "  # <style> and <link rel=stylesheet> locked to same origin
+            # style-src-attr governs inline style="..." attributes. Vue sets these constantly
+            # (:style bindings, v-show toggling display, <transition> animations) directly on
+            # elements via JS. Inline style attributes cannot carry a nonce, and Vue's values are
+            # dynamic so static hashes don't work either - 'unsafe-inline' here is the only viable
+            # option. This is low risk: CSS cannot execute JavaScript, and <style>/<link> elements
+            # remain restricted to 'self' above, so this does not weaken script-injection defenses.
+            "style-src-attr 'unsafe-inline'; "  # Allow Vue's inline style attributes
             "img-src 'self' data: https://tile.openstreetmap.org; "  # Images from self, data URIs, and OpenStreetMap tiles
             "font-src 'self'; "  # Fonts from same origin only
             "manifest-src 'self'; "  # Web manifest from same origin
             "base-uri 'self'; "  # Base URL can only be same origin
             "form-action 'self'; "  # Form submissions only to same origin
-            "connect-src 'self' https://raw.githubusercontent.com https://tile.openstreetmap.org; "  # API calls to self and allowed external APIs
+            f"connect-src {connect_src}; "  # API + same-origin WebSocket; ws(s) scheme explicit because 'self' is unreliable for WebSockets
             "frame-src 'none'; "  # No frames allowed
             "frame-ancestors 'none'; "  # Cannot be embedded in frames
             "object-src 'none'; "  # No plugins (Flash, etc.)
@@ -408,15 +450,26 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         )
         
         if is_secure or DASHBOARD_MODE == 'production':
-            # Production or HTTPS: add upgrade-insecure-requests and block-all-mixed-content
-            response.headers['Content-Security-Policy'] = (
+            # Production or HTTPS: upgrade insecure (HTTP) subresource requests to HTTPS.
+            # Note: 'block-all-mixed-content' is intentionally omitted. It is obsolete/removed
+            # from the Mixed Content spec and a no-op in modern browsers (passive mixed content
+            # is auto-upgraded, active is hard-blocked by default). upgrade-insecure-requests is
+            # evaluated first and supersedes it, so including it only triggers a console warning.
+            page_csp = (
                 f"{base_csp}; "
-                "upgrade-insecure-requests; "
-                "block-all-mixed-content"
+                "upgrade-insecure-requests"
             )
         else:
             # Development mode over HTTP: basic CSP without upgrade directives
-            response.headers['Content-Security-Policy'] = base_csp
+            page_csp = base_csp
+
+        # CSP protects HTML documents loaded in the browser. JSON API responses are consumed via
+        # fetch() from the SPA (governed by the page CSP), not rendered as documents. Applying
+        # default-src 'none' to /api/* breaks the browser's built-in JSON viewer when an
+        # operator opens an endpoint directly for debugging, and adds no meaningful XSS defense.
+        api_path_prefix = f"{APP_PREFIX}/api/" if APP_PREFIX else "/api/"
+        if not request.url.path.startswith(api_path_prefix):
+            response.headers['Content-Security-Policy'] = page_csp
         
         return response
 
@@ -479,6 +532,15 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         # Skip rate limiting in test mode
         if settings.testing_mode:
+            return await call_next(request)
+
+        # Local operator traffic: browsers hitting localhost/Docker Desktop arrive from loopback
+        # or the docker bridge (192.168.65.1). Repeated UI polling + auth retries during
+        # debugging otherwise trips auth/API limits and locks the operator out of the dashboard.
+        # This bypass applies regardless of DASHBOARD_MODE so local docker-compose runs are
+        # not affected when .env sets production credentials/settings.
+        client_ip = request.client.host if request.client else ''
+        if client_ip in ('127.0.0.1', '::1', '192.168.65.1'):
             return await call_next(request)
         
         # Skip rate limiting for static files
