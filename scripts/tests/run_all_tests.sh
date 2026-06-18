@@ -69,6 +69,46 @@ echo "Infra:    TEST_INFRA=${TEST_INFRA}"
 echo "Teardown: $([ "$WG_TEARDOWN" = "1" ] && echo "yes (WG_TEARDOWN=1)" || echo "no — stack left running")"
 echo ""
 
+# ── Suite bookkeeping + runner helper ────────────────────────────────────────
+mkdir -p "$ROOT_DIR/test-results"
+FAILED_SUITES=()
+RAN_SUITES=()
+
+# run_suite NAME — run scripts/tests/NAME.sh, record it in RAN_SUITES, and add
+# it to FAILED_SUITES on a non-zero exit.  Suites print their own summary.
+run_suite() {
+    local suite="$1" test_script
+    test_script="$SCRIPT_DIR/${suite}.sh"
+    [ -e "$test_script" ] || { echo "WARNING: $test_script not found, skipping"; return; }
+    echo "=========================================="
+    echo "Running $suite"
+    echo "=========================================="
+    bash "$test_script"
+    local rc=$?
+    RAN_SUITES+=("$suite")
+    if [ "$rc" -ne 0 ]; then
+        FAILED_SUITES+=("$suite")
+    fi
+    echo ""
+}
+
+# ── Standalone unit suites (no live stack needed) ────────────────────────────
+# The Rust workspace (cargo test) and the frontend Vitest run are self-contained
+# — they need no Docker stack, so they run first and still execute even if the
+# stack later fails to come up.  Each self-skips when its toolchain is absent.
+# Set WG_SKIP_UNIT=1 to skip them (e.g. when iterating only on the API suites).
+if [ "${WG_SKIP_UNIT:-0}" != "1" ]; then
+    echo "=========================================="
+    echo "Standalone unit suites (Rust + frontend)"
+    echo "=========================================="
+    echo ""
+    run_suite "test_rust"
+    run_suite "test_frontend"
+else
+    echo "WG_SKIP_UNIT=1 — skipping Rust + frontend unit suites."
+    echo ""
+fi
+
 # ── Bring up the live stack ──────────────────────────────────────────────────
 if [ "$NO_LIFECYCLE" != "1" ]; then
     if [ "$TEST_INFRA" = "1" ]; then
@@ -108,27 +148,46 @@ fi
 echo "Authenticated; session shared across suites."
 echo ""
 
-# ── Run each suite ───────────────────────────────────────────────────────────
-mkdir -p "$ROOT_DIR/test-results"
-FAILED_SUITES=()
-RAN_SUITES=()
+# ── Run each API suite in dependency order ───────────────────────────────────
+# Phase 1: read-only / authentication (no shared-state mutation)
+# Phase 2: self-contained suites (create + cleanup their own configs)
+# Phase 3: config-mutating but self-contained (each creates its own config)
+# Phase 4: dashboard / system mutators (run last)
+ORDERED_SUITES=(
+    # Phase 1 — read-only
+    "test_auth"
+    "test_welcome"
+    # Phase 2 — self-contained with own configs
+    "test_backups"
+    "test_rate_limit"
+    "test_mesh"
+    "test_cps"
+    "test_iptables_scripts"
+    # Phase 3 — config-mutating but self-contained
+    "test_configs"
+    "test_peers"
+    "test_peer_jobs"
+    "test_peer_jobs_exec"
+    "test_awg"
+    "test_misc"
+    "test_observability"
+    "test_sse"
+    # Phase 4 — dashboard/system mutators
+    "test_system"
+    "test_infra"
+)
 
-for test_script in "$SCRIPT_DIR"/test_*.sh; do
-    [ -e "$test_script" ] || continue
-    suite=$(basename "$test_script" .sh)
-    echo "=========================================="
-    echo "Running $suite"
-    echo "=========================================="
-
-    # Suites are resilient to a non-zero exit (they print their own summary).
-    bash "$test_script"
-    rc=$?
-    RAN_SUITES+=("$suite")
-    if [ $rc -ne 0 ]; then
-        FAILED_SUITES+=("$suite")
-    fi
-    echo ""
+for suite in "${ORDERED_SUITES[@]}"; do
+    run_suite "$suite"
 done
+
+# Phase 5 — heavy stress/load (opt-in; hammers the server, so it runs last).
+if [ "${WG_RUN_STRESS:-0}" = "1" ]; then
+    run_suite "test_stress"
+else
+    echo "WG_RUN_STRESS!=1 — skipping stress suite (set WG_RUN_STRESS=1 to enable)."
+    echo ""
+fi
 
 # ── Aggregate from the JSON reports (authoritative, not stdout scraping) ─────
 TOTAL=0; PASSED=0; FAILED=0; SKIPPED=0

@@ -104,14 +104,12 @@ else
     test_skip "Get configuration raw file" "no test configuration available"
 fi
 
-# ── Toggle configuration ─────────────────────────────────────────────────────
-api GET "/api/getConfigurations"
-toggle_cfg=$(first_config_name)
-if [ -n "$toggle_cfg" ]; then
-    api GET "/api/toggleConfiguration/?configurationName=${toggle_cfg}"
+# ── Toggle configuration (use the config we created, not a shared default) ───
+if [ -n "$config_name" ]; then
+    api GET "/api/toggleConfiguration/?configurationName=${config_name}"
     if assert_ok "Toggle configuration"; then
         sleep 1
-        interface_status "$toggle_cfg"
+        interface_status "$config_name"
         case $? in
             0) test_pass "Interface state after toggle (UP)" ;;
             1) test_pass "Interface state after toggle (DOWN/absent)" ;;
@@ -119,7 +117,7 @@ if [ -n "$toggle_cfg" ]; then
         esac
     fi
 else
-    test_skip "Toggle configuration" "no configuration available"
+    test_skip "Toggle configuration" "no test configuration available"
 fi
 
 # ── Update configuration ─────────────────────────────────────────────────────

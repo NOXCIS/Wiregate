@@ -201,7 +201,7 @@ async def InitTlsPipeServers():
     logger.info("Checking for TCP tunnel server to auto-start...")
     
     try:
-        from .WgTcpTunnelManager import get_wgtcptunnel_manager
+        from ..WgTcpTunnelManager import get_wgtcptunnel_manager
         
         # Initialize the manager - this loads routes from database automatically
         manager = get_wgtcptunnel_manager()
@@ -224,7 +224,7 @@ async def StopAllTlsPipeServers():
     """Stop the TCP tunnel servers (for shutdown)"""
     logger = logging.getLogger('wiregate')
     try:
-        from .WgTcpTunnelManager import get_wgtcptunnel_manager
+        from ..WgTcpTunnelManager import get_wgtcptunnel_manager
         manager = get_wgtcptunnel_manager()
         results = manager.stop_all()
         logger.info(f"Stopped TCP tunnel servers: {len(results)} stopped")

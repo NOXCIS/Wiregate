@@ -54,14 +54,24 @@ rl_urlenc() { printf '%s' "$1" | sed 's/+/%2B/g; s|/|%2F|g; s/=/%3D/g'; }
 ensure_session || exit 1
 echo ""
 
-# rl_ping_ok IP — ping IP from the client sidecar using ping's exit status
-# (grepping ping output is unreliable), retrying briefly for the post-handshake
-# settle.  Returns 0 on the first success.
+# rl_ping_ok IP — ICMP IP over the tunnel using WireGate's own /api/ping/execute
+# endpoint on the server, retrying briefly for the post-handshake settle.
+# The minimal WireGate images deliberately omit iputils/ping (reduced attack
+# surface), so we drive ICMP from the server via the dashboard's ping API
+# (backed by icmplib) instead of a `ping` binary in the sidecar.  Pinging the
+# client's tunnel IP sends ICMP echo over the shaped interface; the client
+# kernel auto-replies, proving the tunnel carries traffic end to end.
+# Success = is_alive true (or a non-zero received-packet count).
 rl_ping_ok() {
-    local ip="$1" i
+    local ip="$1" i alive recv
     for i in 1 2 3 4 5 6; do
-        if client_exec "ping -c 2 -W 3 ${ip} >/dev/null 2>&1"; then
-            return 0
+        api GET "/api/ping/execute?ipAddress=${ip}&count=2"
+        if [ "$HTTP_STATUS" = "200" ]; then
+            alive="$(json_field is_alive)"
+            recv="$(json_field package_received)"
+            if [ "$alive" = "true" ] || { [ -n "$recv" ] && [ "${recv%.*}" -gt 0 ] 2>/dev/null; }; then
+                return 0
+            fi
         fi
         sleep 2
     done
@@ -227,12 +237,14 @@ PersistentKeepalive = 25"
             test_fail "WireGuard handshake established" "no handshake: $(client_wg_show rlwg0)"
         fi
 
-        # ICMP over the tunnel to the server's own tunnel address.
+        # ICMP over the tunnel: the server pings the client's tunnel IP via the
+        # dashboard ping API.  Traffic traverses the shaped interface and the
+        # client kernel auto-replies, proving the data path end to end.
         if [ "$TUNNEL_UP" = "1" ]; then
-            if rl_ping_ok "${RL_SERVER_IP}"; then
-                test_pass "ICMP to server over tunnel (${RL_SERVER_IP})"
+            if rl_ping_ok "${RL_CLIENT_IP}"; then
+                test_pass "ICMP over tunnel (server → client ${RL_CLIENT_IP})"
             else
-                test_fail "ICMP to server over tunnel (${RL_SERVER_IP})" "ping through the tunnel failed"
+                test_fail "ICMP over tunnel (server → client ${RL_CLIENT_IP})" "ping through the tunnel failed"
             fi
         fi
     else
@@ -244,10 +256,10 @@ fi
 set_rate_and_verify htb
 # ICMP must still flow through the shaped tunnel (small packets, well under cap).
 if [ "$TUNNEL_UP" = "1" ]; then
-    if rl_ping_ok "${RL_SERVER_IP}"; then
-        test_pass "ICMP to server over HTB-shaped tunnel"
+    if rl_ping_ok "${RL_CLIENT_IP}"; then
+        test_pass "ICMP over HTB-shaped tunnel (server → client)"
     else
-        test_fail "ICMP to server over HTB-shaped tunnel" "ping through the shaped tunnel failed"
+        test_fail "ICMP over HTB-shaped tunnel (server → client)" "ping through the shaped tunnel failed"
     fi
 fi
 remove_limit

@@ -243,7 +243,16 @@ async def execute_ping(
                 message="Please specify an IP Address (v4/v6) and count"
             )
         
-        result = ping(ipAddress, count=count, source=None)
+        # WireGate runs as a non-root user in its containers, so it cannot open
+        # the raw ICMP sockets icmplib uses by default (privileged=True).  Use
+        # unprivileged ICMP datagram sockets (privileged=False), which work when
+        # the process GID is within net.ipv4.ping_group_range.  Fall back to
+        # privileged raw sockets for bare-metal/root deployments where
+        # unprivileged ICMP is disabled but CAP_NET_RAW is available.
+        try:
+            result = ping(ipAddress, count=count, source=None, privileged=False)
+        except Exception:
+            result = ping(ipAddress, count=count, source=None, privileged=True)
         
         data = {
             "address": result.address,
@@ -282,7 +291,12 @@ async def execute_traceroute(
         )
     
     try:
-        tracerouteResult = traceroute(ipAddress, timeout=1, max_hops=64)
+        # Non-root containers cannot open raw sockets; prefer unprivileged ICMP
+        # datagram sockets and fall back to privileged for root deployments.
+        try:
+            tracerouteResult = traceroute(ipAddress, timeout=1, max_hops=64, privileged=False)
+        except Exception:
+            tracerouteResult = traceroute(ipAddress, timeout=1, max_hops=64, privileged=True)
         result = []
         for hop in tracerouteResult:
             if len(result) > 1:

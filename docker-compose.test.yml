@@ -30,6 +30,9 @@ services:
   # overlay is the CLIENT sidecar below — Dockerfile.test-client.)
   wiregate:
     image: wiregate:prod
+    environment:
+      # Disable API rate limiting during compose test runs (see RateLimitMiddleware).
+      TESTING_MODE: "true"
 
   mailpit:
     image: axllent/mailpit:latest
@@ -74,20 +77,21 @@ services:
       start_period: 15s
 
   test-client:
-    build:
-      context: .
-      dockerfile: Dockerfile.test-client
-    image: wiregate-test-client:latest
+    # Uses the same wiregate:prod image as the server instead of a
+    # separate Dockerfile.test-client — the prod image already has
+    # wg, awg, curl, bash, iptables, iproute2, and every other tool
+    # the client sidecar needs.
+    image: wiregate:prod
     container_name: wiregate-test-client
     hostname: wiregate-test-client
     restart: unless-stopped
+    entrypoint: ["tail", "-f", "/dev/null"]
     cap_add:
       - NET_ADMIN
     devices:
       - /dev/net/tun:/dev/net/tun
     sysctls:
       - net.ipv4.conf.all.src_valid_mark=1
-    command: ["tail", "-f", "/dev/null"]
     networks:
       private_network:
         ipv4_address: 10.2.0.10
@@ -130,6 +134,7 @@ services:
     environment:
       POSTGRES_DB: wiregate_b
       REDIS_DB: "1"
+      TESTING_MODE: "true"
     ports:
       - "6061:6060/tcp"
     sysctls:

@@ -22,10 +22,20 @@ fi
 /bin/chown -R wiregate:wiregate /WireGate/dnscrypt 2>/dev/null || true
 /bin/chmod -R u+rwX /WireGate/dnscrypt 2>/dev/null || true
 
+# /WireGate/master-key: bind-mounted from host; wiregate.sh writes master.conf here.
+/bin/chown -R wiregate:wiregate /WireGate/master-key 2>/dev/null || true
+/bin/chmod -R u+rwX /WireGate/master-key 2>/dev/null || true
+
 # /etc/wireguard: wg-quick creates *.conf as root:root mode 0600; we
 # need wiregate to be able to read/write its own configs.
 /bin/chown -R wiregate:wiregate /etc/wireguard 2>/dev/null || true
 /bin/chmod -R 775 /etc/wireguard 2>/dev/null || true
+
+# /etc/amnezia/amneziawg: awg-quick cwd + entrypoint iptable-rules symlink;
+# must be writable by wiregate (see link-awg-config.sh).
+/bin/mkdir -p /etc/amnezia/amneziawg 2>/dev/null || true
+/bin/chown -R wiregate:wiregate /etc/amnezia/amneziawg 2>/dev/null || true
+/bin/chmod 755 /etc/amnezia/amneziawg 2>/dev/null || true
 
 # /WireGate/iptable-rules: shipped read-only via COPY, but bind-mountable
 # at runtime; ensure wiregate owns it either way.

@@ -6,6 +6,62 @@ import re
 
 logger = logging.getLogger('wiregate')
 
+# AmneziaWG MTU / netlink practical limit for a single I-parameter payload.
+CPS_MAX_PAYLOAD_BYTES = 1200
+
+_HEX_BLOB_RE = re.compile(r'(<b\s+0x)([0-9a-fA-F]+)(>)', re.IGNORECASE)
+_RANDOM_TAG_RE = re.compile(r'<(r|rc|rd)\s+(\d+)>', re.IGNORECASE)
+
+
+def cps_payload_byte_size(pattern: str) -> int:
+    if not pattern or not pattern.strip():
+        return 0
+    total = sum(len(m.group(2)) // 2 for m in _HEX_BLOB_RE.finditer(pattern))
+    total += sum(int(m.group(2)) for m in _RANDOM_TAG_RE.finditer(pattern))
+    total += len(re.findall(r'<t>', pattern, flags=re.IGNORECASE)) * 4
+    total += len(re.findall(r'<c>', pattern, flags=re.IGNORECASE)) * 4
+    return total
+
+
+def fit_cps_pattern(pattern: str, max_bytes: int = CPS_MAX_PAYLOAD_BYTES) -> str:
+    """Truncate oversized CPS hex blobs so I1-I5 fit netlink/MTU limits."""
+    if not pattern or not pattern.strip():
+        return pattern
+    if cps_payload_byte_size(pattern) <= max_bytes:
+        return pattern
+
+    result = pattern
+    for _ in range(256):
+        if cps_payload_byte_size(result) <= max_bytes:
+            break
+        blobs = list(_HEX_BLOB_RE.finditer(result))
+        if blobs:
+            match = max(blobs, key=lambda m: len(m.group(2)))
+            hex_val = match.group(2)
+            over = cps_payload_byte_size(result) - max_bytes
+            keep_bytes = max(1, (len(hex_val) // 2) - over)
+            new_hex = hex_val[: keep_bytes * 2]
+            if len(new_hex) < 2:
+                new_hex = hex_val[:2]
+            result = result[: match.start(2)] + new_hex + result[match.end(2) :]
+            continue
+        random_match = max(
+            _RANDOM_TAG_RE.finditer(result),
+            key=lambda m: int(m.group(2)),
+            default=None,
+        )
+        if random_match is None:
+            break
+        over = cps_payload_byte_size(result) - max_bytes
+        new_len = max(1, int(random_match.group(2)) - over)
+        result = (
+            result[: random_match.start(2)]
+            + str(new_len)
+            + result[random_match.end(2) :]
+        )
+    return result
+
+
 def scramble_cps_pattern(pattern: str, seed: str) -> str:
     """
     Scramble a CPS pattern to create variation for interface/peer obfuscation.
@@ -34,7 +90,7 @@ def scramble_cps_pattern(pattern: str, seed: str) -> str:
         tags = re.findall(r'<(b\s+0x[0-9a-fA-F]+|c|t|r\s+\d+|rc\s+\d+|rd\s+\d+)>', pattern)
         
         if not tags:
-            return pattern
+            return fit_cps_pattern(pattern)
         
         scrambled_tags = []
         for tag in tags:
@@ -97,8 +153,8 @@ def scramble_cps_pattern(pattern: str, seed: str) -> str:
             extra_length = rng.randint(8, 32)
             scrambled_tags.append(f'<{extra_tag_type} {extra_length}>')
         
-        return ''.join(scrambled_tags)
+        return fit_cps_pattern(''.join(scrambled_tags))
     
     except Exception as e:
         logger.debug(f"Failed to scramble CPS pattern, using original: {e}")
-        return pattern
+        return fit_cps_pattern(pattern)

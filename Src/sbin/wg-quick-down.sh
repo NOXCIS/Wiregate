@@ -23,7 +23,14 @@ if ! matches_regex "$iface" '[A-Za-z][A-Za-z0-9_-]{0,14}'; then
     exit 2
 fi
 
+wg_conf_path="${WGD_CONF_PATH:-/etc/wireguard}"
+awg_conf_path="/etc/amnezia/amneziawg"
+hook_cwd="$wg_conf_path"
+if [ "$variant" = "awg" ]; then
+    hook_cwd="$awg_conf_path"
+fi
+
 case "$variant" in
-    wg)  exec /usr/bin/wg-quick  down "$iface" ;;
-    awg) exec /usr/bin/awg-quick down "$iface" ;;
+    wg)  cd "$hook_cwd" && exec /usr/bin/wg-quick  down "$iface" ;;
+    awg) cd "$hook_cwd" && exec /usr/bin/awg-quick down "$iface" ;;
 esac

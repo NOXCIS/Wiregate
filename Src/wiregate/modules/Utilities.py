@@ -136,15 +136,15 @@ def NormalizeCPSFormat(cps_value: str) -> str:
     
     # If it's already in CPS tag format (contains <b, <c, <t, <r, etc.), return as-is
     if '<' in cps_value and '>' in cps_value:
-        return cps_value
+        from .core.cps_scramble import fit_cps_pattern
+        return fit_cps_pattern(cps_value)
     
     # Check if it's a raw hex value (starts with 0x)
     if cps_value.startswith('0x'):
-        # Remove the 0x prefix and wrap in <b 0x...> tag
         hex_content = cps_value[2:]
-        # Validate hex content
         if all(c in '0123456789abcdefABCDEF' for c in hex_content):
-            return f'<b 0x{hex_content}>'
+            from .core.cps_scramble import fit_cps_pattern
+            return fit_cps_pattern(f'<b 0x{hex_content}>')
     
     # If it doesn't match any known format, return as-is
     return cps_value

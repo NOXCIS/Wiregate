@@ -234,7 +234,7 @@ COPY scripts/select-mirror.sh scripts/apk-with-retry.sh /tmp/
 RUN chmod +x /tmp/select-mirror.sh /tmp/apk-with-retry.sh && /tmp/select-mirror.sh && \
     /tmp/apk-with-retry.sh add --no-cache \
         wireguard-tools iptables ip6tables iproute2 tzdata sudo tor ca-certificates \
-        net-tools bash openssl tini-static && \
+        net-tools bash openssl tini-static libpq && \
     # Verify Tor installation includes GEOIP files
     ls -la /usr/share/tor/ && \
     echo "Tor GEOIP files check:" && \
@@ -300,6 +300,7 @@ COPY --from=runtime-deps \
     /usr/lib/libmnl.so.0 /usr/lib/libnftnl.so.11 /usr/lib/libreadline.so.8 /usr/lib/libncursesw.so.6 \
     /usr/lib/liblzma.so.5 /usr/lib/libzstd.so.1 \
     /usr/lib/libseccomp.so.2 /usr/lib/libcap.so.2 /usr/lib/libelf.so.1 /usr/lib/libxtables.so.12 \
+    /usr/lib/libpq.so.5 \
     /usr/lib/
 
 COPY --from=runtime-deps /usr/lib/xtables /usr/lib/xtables
@@ -340,7 +341,7 @@ RUN /bin/echo "Defaults:wiregate !requiretty" > /etc/sudoers.d/wiregate && \
     # but the binary itself enforces no-op semantics in those cases.
     # We grant the whole binary path; argv shape is enforced by
     # SecureCommandExecutor in the dashboard.
-    /bin/echo "wiregate ALL=(root) NOPASSWD: /usr/bin/wg, /usr/bin/awg" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /usr/bin/wg, /usr/bin/awg, /usr/bin/wg-quick, /usr/bin/awg-quick" >> /etc/sudoers.d/wiregate && \
     # Long-running WireGate binaries that need root for raw sockets /
     # tc / netlink.  Argument shape is enforced inside each binary.
     /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/traffic-weir" >> /etc/sudoers.d/wiregate && \
@@ -453,8 +454,8 @@ RUN chmod +x /WireGate/wiregate /WireGate/vanguards /WireGate/torflux /WireGate/
 RUN /bin/chown -R wiregate:wiregate /WireGate && \
     # Create directories that wiregate user needs to write to
     /bin/mkdir -p /WireGate/db /WireGate/log /WireGate/SSL_CERT /etc/amnezia/amneziawg && \
-    /bin/chown -R wiregate:wiregate /WireGate/db /WireGate/log /WireGate/SSL_CERT && \
-    /bin/chmod -R 755 /WireGate/db /WireGate/log /WireGate/SSL_CERT && \
+    /bin/chown -R wiregate:wiregate /WireGate/db /WireGate/log /WireGate/SSL_CERT /etc/amnezia/amneziawg && \
+    /bin/chmod -R 755 /WireGate/db /WireGate/log /WireGate/SSL_CERT /etc/amnezia/amneziawg && \
     # Make iptable-rules writable by wiregate user
     /bin/chown -R wiregate:wiregate /WireGate/iptable-rules && \
     /bin/chmod -R 755 /WireGate/iptable-rules && \

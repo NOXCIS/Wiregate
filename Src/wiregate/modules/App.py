@@ -130,6 +130,18 @@ async def lifespan(app: FastAPI):
     logger.info("FastAPI application starting up...")
     
     try:
+        # Reclaim paths entrypoint.sh already fixed — wg-quick/awg-quick and bind
+        # mounts can reset ownership before Python reads configs or Amnezia paths.
+        from .Security.SecureCommand import fix_runtime_permissions
+        perm_result = await asyncio.to_thread(fix_runtime_permissions)
+        if perm_result.get('success'):
+            logger.info("✓ Runtime permissions reclaimed")
+        else:
+            logger.warning(
+                "Failed to reclaim runtime permissions: %s",
+                perm_result.get('error', perm_result.get('stderr', 'unknown')),
+            )
+
         # Alembic runs from wiregate.py before uvicorn binds (see wiregate.py).
         from .StartupValidation import validate_startup_config
         validation_valid, validation_report = await validate_startup_config()

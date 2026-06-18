@@ -54,8 +54,15 @@ class PeerJobs:
             return str(datetime.now().timestamp())
 
     async def __getJobs(self):
-        logger.debug(f"__getJobs called, clearing {len(self.Jobs)} existing jobs")
-        self.Jobs.clear()
+        logger.debug(f"__getJobs called, reloading from {len(self.Jobs)} existing jobs")
+        # Build the snapshot in a LOCAL list and swap it in atomically at the
+        # end.  The previous implementation cleared self.Jobs then appended in a
+        # loop; under concurrent saveJob/deleteJob calls those clear()/append
+        # operations interleaved, so the shared list accumulated duplicate jobs
+        # (each peer then appeared to own every job, and the scheduler ran the
+        # same job multiple times).  A single rebind is atomic in CPython, so a
+        # concurrent reader always sees a complete, consistent snapshot.
+        new_jobs: list[PeerJob] = []
         try:
             # Get all jobs from database
             if isinstance(self.db_manager, SQLiteDatabaseManager):
@@ -76,11 +83,12 @@ class PeerJobs:
                         record.get('ExpireDate'),
                         record.get('Action')
                     )
-                    self.Jobs.append(job)
+                    new_jobs.append(job)
                 except Exception as e:
                     logger.warning(f"Failed to parse job record: {e}")
                     continue
             
+            self.Jobs = new_jobs
             logger.debug(f"Loaded {len(self.Jobs)} jobs from database")
         except Exception as e:
             logger.error(f"Error loading jobs: {e}")
@@ -133,17 +141,29 @@ class PeerJobs:
                 'Action': Job.Action
             }
 
-            # Save to database
+            # Save to database. An existing JobID is an update (the frontend
+            # re-sends the job with its JobID + CreationDate when editing), so
+            # we must UPDATE rather than INSERT — a plain insert violates the
+            # PeerJobs.JobID primary-key/unique constraint and the edit fails.
             if isinstance(self.db_manager, SQLiteDatabaseManager):
-                await self.db_manager.insert_record('PeerJobs', Job.JobID, job_data)
+                existing = await self.db_manager.get_record('PeerJobs', Job.JobID)
+                if existing:
+                    await self.db_manager.update_record('PeerJobs', Job.JobID, job_data)
+                else:
+                    await self.db_manager.insert_record('PeerJobs', Job.JobID, job_data)
             else:
-                self.db_manager.insert_record('PeerJobs', Job.JobID, job_data)
+                existing = self.db_manager.get_record('PeerJobs', Job.JobID)
+                if existing:
+                    self.db_manager.update_record('PeerJobs', Job.JobID, job_data)
+                else:
+                    self.db_manager.insert_record('PeerJobs', Job.JobID, job_data)
 
-            # Log the action
-            if Job.CreationDate == datetime.now().strftime('%Y-%m-%d %H:%M:%S'):
-                await JobLogger.log(Job.JobID, Message=f"Job created: if {Job.Field} {Job.Operator} {Job.Value} then {Job.Action}")
-            else:
+            # Log the action (use DB presence, not CreationDate timestamp — the
+            # old second-equality check mis-labelled creates as updates).
+            if existing:
                 await JobLogger.log(Job.JobID, Message=f"Job updated: if {Job.Field} {Job.Operator} {Job.Value} then {Job.Action}")
+            else:
+                await JobLogger.log(Job.JobID, Message=f"Job created: if {Job.Field} {Job.Operator} {Job.Value} then {Job.Action}")
 
             # Reload jobs
             await self.__getJobs()
@@ -336,6 +356,13 @@ class PeerJobs:
                     result = await configuration.restrictPeersAsync([fp.id])
                     # Handle both dict (FastAPI) and Flask response
                     s = result.get_json() if hasattr(result, 'get_json') else result
+                elif job.Action == "allow":
+                    # `allow` is a selectable action (and the UI default) but had
+                    # no handler here, so it always fell through to "Unknown
+                    # action" and never ran.  Mirror the restrict branch with the
+                    # unrestrict call.
+                    result = await configuration.allowAccessPeersAsync([fp.id])
+                    s = result.get_json() if hasattr(result, 'get_json') else result
                 elif job.Action == "delete":
                     result = await configuration.deletePeersAsync([fp.id])
                     # Handle both dict (FastAPI) and Flask response
@@ -343,11 +370,19 @@ class PeerJobs:
                 elif job.Action == "rate_limit":
                     try:
                         rates = json.loads(job.Value)
-                        success = fp.set_rate_limit(
+                        # Apply the limit through the same traffic-weir helper the
+                        # /set_peer_rate_limit route uses, so a scheduled rate_limit
+                        # job behaves identically to a manual one.  (The previous
+                        # code called a non-existent Peer.set_rate_limit, so this
+                        # action never actually worked.)
+                        from ..core.traffic_weir import apply_peer_rate_limit
+                        success, message = await apply_peer_rate_limit(
+                            configuration, fp,
                             rates.get('upload_rate', 0),
-                            rates.get('download_rate', 0)
+                            rates.get('download_rate', 0),
+                            rates.get('scheduler_type', 'htb'),
                         )
-                        s = {"status": success, "message": "Rate limits applied successfully" if success else "Failed to apply rate limits"}
+                        s = {"status": success, "message": message}
                     except Exception as e:
                         s = {"status": False, "message": f"Failed to apply rate limits: {str(e)}"}
 

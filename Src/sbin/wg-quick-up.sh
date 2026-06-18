@@ -17,6 +17,8 @@ set -euo pipefail
 #   or because sysctl net.ipv4.conf.all.src_valid_mark is read-only.
 #   This script detects those failures and falls back to direct
 #   `wg setconf` + `ip` commands, skipping DNS setup entirely.
+#   For AmneziaWG without a kernel module, the fallback starts
+#   amneziawg-go in userspace before applying the config.
 . /WireGate/sbin/lib/common.sh
 
 if [ "$#" -ne 2 ]; then
@@ -45,46 +47,90 @@ if [ ! -f "$conf" ]; then
 fi
 resolved=$(resolve_and_verify_prefix "$conf" "$wg_conf_path") || exit 1
 
+awg_conf_path="/etc/amnezia/amneziawg"
+hook_cwd="$wg_conf_path"
+if [ "$variant" = "awg" ]; then
+    hook_cwd="$awg_conf_path"
+fi
+
 # Determine which tools to use
 case "$variant" in
     wg)  QUICK_CMD="/usr/bin/wg-quick";  WG_CMD="wg"  ;;
     awg) QUICK_CMD="/usr/bin/awg-quick"; WG_CMD="awg" ;;
 esac
 
+# setconf input: strip wg-quick-only keys (SaveConfig, Address, ...) but keep I1-I5.
+write_setconf_file() {
+    _target=$1
+    if (cd "$hook_cwd" && "$QUICK_CMD" strip "$iface" > "$_target" 2>/dev/null); then
+        return 0
+    fi
+    awk '
+        /^\[Interface\]/ { section = "interface"; print; next }
+        /^\[Peer\]/ { section = "peer"; print; next }
+        section == "interface" && $0 ~ /^[[:space:]]*(Address|DNS|SaveConfig|PostUp|PostDown|PreUp|PreDown|Table|MTU)[[:space:]]*=/ { next }
+        { print }
+    ' "$resolved" > "$_target"
+}
+
 # Try wg-quick first; fall back to direct setup for container environments
 # where resolvconf or sysctl may not be available.
-if err_output=$("$QUICK_CMD" up "$iface" 2>&1); then
+if err_output=$(cd "$hook_cwd" && "$QUICK_CMD" up "$iface" 2>&1); then
     exit 0
 fi
 
-# wg-quick failed — check if the failure is a container-environment issue
-# we can work around (missing resolvconf, sysctl permission denied, etc.)
-if printf '%s' "$err_output" | grep -qiE 'resolvconf|init system|src_valid_mark|permission denied'; then
-    printf '%s: wg-quick failed (container environment detected), using direct setup\n' \
-        "$(basename "$0")" >&2
-    printf '%s: wg-quick stderr:\n' "$(basename "$0")" >&2
-    printf '%s\n' "$err_output" >&2
+# wg-quick failed — work around container / setconf issues we can handle here.
+if printf '%s' "$err_output" | grep -qiE \
+    'resolvconf|init system|src_valid_mark|permission denied|Missing WireGuard|Unknown device type|Protocol not supported|amneziawg-go|Message too large|Segmentation fault|Configuration parsing error|Line unrecognized'; then
+    printf '%s: %s-quick failed, using direct setup (%s)\n' \
+        "$(basename "$0")" "$variant" \
+        "$(printf '%s' "$err_output" | head -1)" >&2
 
-    # ── Direct WireGuard setup (container-friendly, skips DNS) ─────────
     printf '[*] Bringing up %s via direct setup\n' "$iface" >&2
 
-    # Parse Address from config (may be comma-separated, e.g. "10.0.0.1/24, fd00::1/64")
     address=$(awk -F'=' '/^[[:space:]]*Address[[:space:]]*=/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); print $2; exit}' "$resolved")
-
-    # Parse MTU (default 1420 for WireGuard)
     mtu=$(awk -F'=' '/^[[:space:]]*MTU[[:space:]]*=/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); print $2; exit}' "$resolved")
     [ -z "$mtu" ] && mtu=1420
 
-    # Parse FwMark (optional, for routing policy)
-    fwmark=$(awk -F'=' '/^[[:space:]]*FwMark[[:space:]]*=/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); print $2; exit}' "$resolved")
+    if [ "$variant" = "awg" ]; then
+        if ! ip link add dev "$iface" type amneziawg 2>/dev/null; then
+            if command -v /usr/bin/amneziawg-go >/dev/null 2>&1; then
+                printf '%s: kernel amneziawg unavailable, starting amneziawg-go userspace\n' \
+                    "$(basename "$0")" >&2
+                /usr/bin/amneziawg-go "$iface" >/dev/null 2>&1 &
+                i=0
+                while [ "$i" -lt 25 ]; do
+                    if ip link show dev "$iface" >/dev/null 2>&1; then
+                        break
+                    fi
+                    i=$((i + 1))
+                    sleep 0.2
+                done
+                if ! ip link show dev "$iface" >/dev/null 2>&1; then
+                    printf '%s: amneziawg-go did not create interface %s\n' \
+                        "$(basename "$0")" "$iface" >&2
+                    exit 1
+                fi
+            else
+                printf '%s: neither kernel amneziawg nor amneziawg-go is available\n' \
+                    "$(basename "$0")" >&2
+                exit 1
+            fi
+        fi
+    else
+        ip link add dev "$iface" type wireguard 2>/dev/null || true
+    fi
 
-    # Create WireGuard interface (ignore error if already exists)
-    ip link add dev "$iface" type wireguard 2>/dev/null || true
+    setconf_file="/tmp/wg-setconf-${iface}.$$"
+    trap 'rm -f "$setconf_file"' EXIT INT HUP TERM
+    write_setconf_file "$setconf_file"
+    if ! "$WG_CMD" setconf "$iface" "$setconf_file"; then
+        printf '%s: %s setconf failed after direct setup\n' "$(basename "$0")" "$WG_CMD" >&2
+        exit 1
+    fi
+    rm -f "$setconf_file"
+    trap - EXIT INT HUP TERM
 
-    # Apply WireGuard config (keys, peers, etc.)
-    "$WG_CMD" setconf "$iface" "$resolved"
-
-    # Add IP addresses
     old_ifs="$IFS"
     IFS=','
     for addr in $address; do
@@ -93,11 +139,9 @@ if printf '%s' "$err_output" | grep -qiE 'resolvconf|init system|src_valid_mark|
     done
     IFS="$old_ifs"
 
-    # Set MTU and bring up
     ip link set mtu "$mtu" dev "$iface" 2>/dev/null || true
     ip link set up dev "$iface"
 
-    # Add routes for each peer's AllowedIPs
     awk -F'=' '/^[[:space:]]*AllowedIPs[[:space:]]*=/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); print $2}' "$resolved" | while read -r allowed_ips; do
         old_ifs="$IFS"
         IFS=','
@@ -108,10 +152,9 @@ if printf '%s' "$err_output" | grep -qiE 'resolvconf|init system|src_valid_mark|
         IFS="$old_ifs"
     done
 
-    # wg-quick normally runs PostUp here; the direct-setup fallback skips it.
     postup=$(awk -F'=' '/^[[:space:]]*PostUp[[:space:]]*=/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); print $2; exit}' "$resolved")
     if [ -n "$postup" ]; then
-        if ! (cd "$wg_conf_path" && eval "$postup"); then
+        if ! (cd "$hook_cwd" && eval "$postup"); then
             printf '%s: PostUp hook failed after direct setup\n' "$(basename "$0")" >&2
             exit 1
         fi
@@ -120,6 +163,5 @@ if printf '%s' "$err_output" | grep -qiE 'resolvconf|init system|src_valid_mark|
     exit 0
 fi
 
-# Not a container issue — propagate the original error
 printf '%s\n' "$err_output" >&2
 exit 1

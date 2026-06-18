@@ -958,6 +958,11 @@ class Configuration:
 
     async def restrictPeersAsync(self, listOfPublicKeys):
         """Async version of restrictPeers"""
+        # Reload peers first — resetPeerData / wg-quick save can leave in-memory
+        # state stale (deletePeersAsync does the same before operating).
+        await self.__getPeers()
+        await self.getRestrictedPeersList()
+
         numOfRestrictedPeers = 0
         numOfFailedToRestrictPeers = 0
         if not self.getStatus():
@@ -1197,6 +1202,12 @@ class Configuration:
 
     def patch_iface_address(self, interface_address):
         try:
+            # Guard against None/empty interface_address — can happen when the
+            # interface is down (e.g. toggleConfiguration → addPeersAsync flow).
+            if not interface_address or not isinstance(interface_address, str) or not interface_address.strip():
+                logger.debug(f"Skipping address patch for {self.Name}: no interface address available (interface may be down)")
+                return None
+            
             # Fix link-local IPv6 addresses before writing to config
             fixed_address = self._fix_link_local_ipv6(interface_address)
             
@@ -1625,6 +1636,9 @@ class Configuration:
                     if not result['success']:
                         return False, result.get('error', result.get('stderr', 'Unknown error'))
 
+                    # Fix permissions after wg-quick up (runs with sudo, leaves root-owned files)
+                    self._fix_config_file_permissions(silent=True)
+
                     try:
                         # Remove any existing IPv6 addresses for the interface
                         result = execute_ip_command('addr_flush', self.Name)
@@ -1645,6 +1659,9 @@ class Configuration:
                         result = execute_wg_quick_command('up', self.Name)
                     if not result['success']:
                         return False, result.get('error', result.get('stderr', 'Unknown error'))
+                
+                # Fix permissions after wg-quick up (runs with sudo, leaves root-owned files)
+                self._fix_config_file_permissions(silent=True)
             except subprocess.CalledProcessError as exc:
                 # Record failed connection attempt for CPS adaptation (safely access method)
                 if connection_start_time:
@@ -2149,6 +2166,8 @@ class Configuration:
             self.toggleConfiguration()
         original = []
         dataChanged = False
+        # Fix permissions before reading (wg-quick up may leave root-owned files)
+        self._fix_config_file_permissions(silent=True)
         with open(os.path.join(DashboardConfig.GetConfig("Server", "wg_conf_path")[1], f'{self.Name}.conf'), 'r') as f:
             original = f.readlines()
             original = [l.rstrip("\n") for l in original]
@@ -2501,6 +2520,8 @@ class Configuration:
         try:
             if self.getStatus():
                 self.toggleConfiguration()
+            # Fix permissions before file operations (wg-quick may leave root-owned files)
+            self._fix_config_file_permissions(silent=True)
             await self.db.create_database(newConfigurationName)
             await self.db.copy_database_to(newConfigurationName)
             # AllPeerJobs.updateJobConfigurationName is async
@@ -2515,11 +2536,11 @@ class Configuration:
         return True, None
 
     async def getAvailableIP(self, all: bool = False) -> tuple[bool, list[str]] | tuple[bool, None]:
-        if len(self.Address) < 0:
+        if not self.Address or not self.Address.strip():
             return False, None
         
         logger.debug(f" getAvailableIP for {self.Name} (all={all})")
-        address = self.Address.split(',')
+        address = [a.strip() for a in self.Address.split(',') if a.strip()]
         logger.debug(f" Interface addresses: {address}")
         
         existedAddress = []
@@ -2528,8 +2549,10 @@ class Configuration:
         # Collect existing peer addresses
         for p in self.Peers:
             if len(p.allowed_ip) > 0:
-                add = p.allowed_ip.split(',')
+                add = [a.strip() for a in p.allowed_ip.split(',') if a.strip()]
                 for i in add:
+                    if '/' not in i:
+                        continue
                     a, c = i.split('/')
                     try:
                         ip = ipaddress.ip_address(a.replace(" ", ""))
@@ -2541,8 +2564,10 @@ class Configuration:
         # Collect restricted peer addresses
         for p in await self.getRestrictedPeersList():
             if len(p.allowed_ip) > 0:
-                add = p.allowed_ip.split(',')
+                add = [a.strip() for a in p.allowed_ip.split(',') if a.strip()]
                 for i in add:
+                    if '/' not in i:
+                        continue
                     a, c = i.split('/')
                     ip = ipaddress.ip_address(a.replace(" ", ""))
                     existedAddress.append(ip)
@@ -2550,6 +2575,8 @@ class Configuration:
         
         # Add interface addresses to excluded list
         for i in address:
+            if '/' not in i:
+                continue
             addressSplit, cidr = i.split('/')
             ip = ipaddress.ip_address(addressSplit.replace(" ", ""))
             existedAddress.append(ip)

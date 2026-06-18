@@ -65,20 +65,96 @@ normalize_cps_format() {
 
     # If it's already in CPS tag format (contains < and >), return as-is
     if [[ "$cps_value" =~ \<.*\> ]]; then
-        echo "$cps_value"
+        fit_cps_pattern "$cps_value"
         return
     fi
 
     # Check if it's a raw hex value (starts with 0x)
     if [[ "$cps_value" =~ ^0x[0-9a-fA-F]+$ ]]; then
-        # Remove the 0x prefix and wrap in <b 0x...> tag
         local hex_content="${cps_value#0x}"
-        echo "<b 0x${hex_content}>"
+        fit_cps_pattern "<b 0x${hex_content}>"
         return
     fi
 
     # If it doesn't match any known format, return as-is
     echo "$cps_value"
+}
+
+CPS_MAX_PAYLOAD_BYTES=1200
+
+cps_pattern_byte_size() {
+    local pattern="$1"
+    local hex
+    hex=$(printf '%s' "$pattern" | sed -n 's/.*0x\([0-9a-fA-F]*\).*/\1/p')
+    if [ -n "$hex" ]; then
+        echo $(( ${#hex} / 2 ))
+    else
+        echo 0
+    fi
+}
+
+fit_cps_pattern() {
+    local pattern="$1"
+    local max_bytes="${2:-$CPS_MAX_PAYLOAD_BYTES}"
+    local size hex new_hex keep_bytes over
+
+    [ -z "$pattern" ] && { echo ""; return; }
+    size=$(cps_pattern_byte_size "$pattern")
+    if [ "$size" -le "$max_bytes" ]; then
+        printf '%s' "$pattern"
+        return
+    fi
+
+    hex=$(printf '%s' "$pattern" | sed -n 's/.*0x\([0-9a-fA-F]*\).*/\1/p')
+    if [ -n "$hex" ]; then
+        over=$((size - max_bytes))
+        keep_bytes=$(( ${#hex} / 2 - over ))
+        [ "$keep_bytes" -lt 1 ] && keep_bytes=1
+        new_hex=${hex:0:$((keep_bytes * 2))}
+        printf '%s' "$pattern" | sed "s/0x${hex}/0x${new_hex}/"
+        return
+    fi
+    printf '%s' "$pattern"
+}
+
+# Rewrite oversized I1-I5 lines already on disk (e.g. from prior boots).
+fit_awg_cps_in_configs() {
+    local conf_file section=0 file_changed=0 line key val fitted tmp
+
+    for conf_file in "${WGD_CONF_PATH}"/*.conf; do
+        [ -f "$conf_file" ] || continue
+        section=0
+        file_changed=0
+        tmp="${conf_file}.tmp.$$"
+        while IFS= read -r line || [ -n "$line" ]; do
+            case "$line" in
+                "[Interface]") section=1; printf '%s\n' "$line" >> "$tmp" ;;
+                "[Peer]") section=0; printf '%s\n' "$line" >> "$tmp" ;;
+                *)
+                    if [ "$section" -eq 1 ] && printf '%s' "$line" | grep -qE '^[[:space:]]*I[1-5][[:space:]]*='; then
+                        key=${line%%=*}
+                        val=${line#*=}
+                        val=$(echo "$val" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+                        fitted=$(fit_cps_pattern "$val")
+                        if [ "$fitted" != "$val" ]; then
+                            file_changed=1
+                            printf '%s = %s\n' "$(echo "$key" | sed 's/[[:space:]]*$//')" "$fitted" >> "$tmp"
+                        else
+                            printf '%s\n' "$line" >> "$tmp"
+                        fi
+                    else
+                        printf '%s\n' "$line" >> "$tmp"
+                    fi
+                    ;;
+            esac
+        done < "$conf_file"
+        if [ "$file_changed" -eq 1 ]; then
+            mv "$tmp" "$conf_file"
+            chmod 600 "$conf_file" 2>/dev/null || true
+        else
+            rm -f "$tmp"
+        fi
+    done
 }
 
 # =============================================================================
@@ -141,7 +217,6 @@ find_ssl_certificates() {
             SSL_CERT_FILE="$cert_file"
             SSL_KEY_FILE="$key_file"
             SSL_CERT_DIR="$location"
-            echo "[SSL] Found certificates in: $location"
             return 0
         fi
     done
@@ -363,7 +438,17 @@ rotate_logs() {
         
         # Find all matching files with their modification times
         # Works on both Linux (stat -c%Y) and macOS (stat -f%m)
-        # Sort by time (oldest first) and remove the oldest files
+        # Sort by time (oldest first) and remove the oldest files.
+        #
+        # The limiter is `awk 'NR<=n'`, NOT `head -n n`.  `head` exits and
+        # closes the pipe the instant it has read its n lines, which delivers
+        # SIGPIPE (exit 141) to the still-writing upstream `sort`.  Under this
+        # script's `set -o pipefail` + `set -e`, that 141 becomes the pipeline's
+        # exit status and silently aborts the whole `start` run mid-boot — the
+        # root cause of the flaky "container is up but the dashboard never
+        # starts" boots (the entrypoint backgrounds `wiregate.sh start` and
+        # never notices it died).  `awk 'NR<=n'` reads its input to EOF, so the
+        # upstream never sees SIGPIPE and the pipeline always exits cleanly.
         find "$log_dir" -maxdepth 1 -name "$pattern" -type f 2>/dev/null | \
             while IFS= read -r file; do
                 # Try Linux stat format first (more common in containers), then macOS format
@@ -372,7 +457,7 @@ rotate_logs() {
                 echo "$mtime $file"
             done | \
             sort -n | \
-            head -n "$files_to_remove" | \
+            awk -v n="$files_to_remove" 'NR<=n' | \
             while IFS= read -r line; do
                 local file="${line#* }"  # Remove timestamp prefix
                 if [ -f "$file" ]; then
@@ -814,16 +899,6 @@ generate_awgd_values() {
         if [[ -z "$WGD_I1" ]]; then
             generate_cps_packets_from_library
         fi
-        
-        # Debug: Verify I parameters were generated
-        if [[ "$AMNEZIA_WG" == "true" ]]; then
-            echo "[WIREGATE] AmneziaWG I parameter status:"
-            [[ -n "$WGD_I1" ]] && echo "[WIREGATE]   WGD_I1 = $WGD_I1" || echo "[WIREGATE]   WGD_I1 = (not set)"
-            [[ -n "$WGD_I2" ]] && echo "[WIREGATE]   WGD_I2 = $WGD_I2" || echo "[WIREGATE]   WGD_I2 = (not set)"
-            [[ -n "$WGD_I3" ]] && echo "[WIREGATE]   WGD_I3 = $WGD_I3" || echo "[WIREGATE]   WGD_I3 = (not set)"
-            [[ -n "$WGD_I4" ]] && echo "[WIREGATE]   WGD_I4 = $WGD_I4" || echo "[WIREGATE]   WGD_I4 = (not set)"
-            [[ -n "$WGD_I5" ]] && echo "[WIREGATE]   WGD_I5 = $WGD_I5" || echo "[WIREGATE]   WGD_I5 = (not set)"
-        fi
 }
 
 # Generate CPS (Custom Protocol Signature) packets from JSON library
@@ -859,9 +934,7 @@ generate_cps_packets_from_library() {
                     local selected_pattern=$(echo "$patterns" | sed -n "${line_num}p")
                     
                     if [[ -n "$selected_pattern" ]]; then
-                        # Use the pattern directly from library without randomization
-                        export "WGD_${var_name}=$selected_pattern"
-                        echo "[WIREGATE] Loaded CPS pattern for $var_name from library (protocol: $protocol)"
+                        export "WGD_${var_name}=$(fit_cps_pattern "$selected_pattern")"
                     fi
                 fi
             fi
@@ -895,9 +968,7 @@ generate_cps_packets_from_library() {
                     local selected_pattern=$(echo "$patterns" | sed -n "${line_num}p")
                     
                     if [[ -n "$selected_pattern" ]]; then
-                        # Use the pattern directly from library without randomization
-                        export "WGD_${var_name}=$selected_pattern"
-                        echo "[WIREGATE] Loaded CPS pattern for $var_name from library (protocol: $protocol)"
+                        export "WGD_${var_name}=$(fit_cps_pattern "$selected_pattern")"
                     fi
                 fi
             fi
@@ -939,7 +1010,6 @@ dashboard_start() {
     
     # Check for existing certificates (informational only)
     if find_ssl_certificates; then
-        echo "[WIREGATE] Using existing SSL certificates from: $SSL_CERT_DIR"
         # Pass explicit paths if found (highest priority)
         ./wiregate --certfile "$SSL_CERT_FILE" --keyfile "$SSL_KEY_FILE" &
     else
@@ -1220,7 +1290,13 @@ init_tor_vanguards() {
         CHILD_PIDS+=("$vanguards_pid2")
         
         printf "%s\n" "$dashes"
-        sleep 3600  # Sleep for 1 hour before updating Vanguards again
+        # Jitter the hourly re-injection so deployments do not align on the clock.
+        local vg_interval_min="${VANGUARDS_INJECTION_INTERVAL_MIN:-3000}"  # 50 min
+        local vg_interval_max="${VANGUARDS_INJECTION_INTERVAL_MAX:-4200}"  # 70 min
+        local vanguards_sleep
+        vanguards_sleep=$(secure_rand_range "$vg_interval_min" "$vg_interval_max")
+        echo "[TOR-VANGUARDS] Next vanguards update in ${vanguards_sleep}s (~$((vanguards_sleep / 60)) min)"
+        sleep "$vanguards_sleep"
     done  
 }
 start_core() {
@@ -1235,11 +1311,18 @@ start_core() {
 		printf "[WIREGATE] %s Loading ${VPN_PROTO_TYPE} Configurations.\n" "$heavy_checkmark"
 	fi
 	
-	# wg-quick runs PostUp/PreDown with cwd = ${WGD_CONF_PATH}; symlink iptable
-	# scripts there so legacy relative paths (./iptable-rules/...) still resolve.
-	if [ -d "${WIREGATE_ROOT}/iptable-rules" ] \
-		&& [ ! -e "${WGD_CONF_PATH}/iptable-rules" ]; then
-		ln -sfn "${WIREGATE_ROOT}/iptable-rules" "${WGD_CONF_PATH}/iptable-rules"
+	# wg-quick / awg-quick evaluate PostUp/PreDown relative to the caller's cwd.
+	# Symlink iptable-rules beside configs so ./iptable-rules/... hooks resolve
+	# under both ${WGD_CONF_PATH} (wg-quick) and /etc/amnezia/amneziawg (awg-quick).
+	local awg_conf_path="/etc/amnezia/amneziawg"
+	if [ -d "${WIREGATE_ROOT}/iptable-rules" ]; then
+		if [ ! -e "${WGD_CONF_PATH}/iptable-rules" ]; then
+			ln -sfn "${WIREGATE_ROOT}/iptable-rules" "${WGD_CONF_PATH}/iptable-rules"
+		fi
+		mkdir -p "$awg_conf_path"
+		if [ ! -e "${awg_conf_path}/iptable-rules" ]; then
+			ln -sfn "${WIREGATE_ROOT}/iptable-rules" "${awg_conf_path}/iptable-rules"
+		fi
 	fi
 
 	# Re-assign config_files to ensure it includes any newly created configurations
@@ -1252,18 +1335,15 @@ start_core() {
 	printf "[WIREGATE] %s Starting ${VPN_PROTO_TYPE} Configurations.\n" "$heavy_checkmark"
 	printf "%s\n" "$equals"
 
-    #Creating Symbolic Links For AmneziaWG if Enabled
-    
-	for file in ${WGD_CONF_PATH}/*; do
-    # Check if the symbolic link already exists
-    if [ -L "/etc/amnezia/amneziawg/$(basename "$file")" ]; then
-        echo "AmneziaWG Symbolic Links for $(basename "$file") already exists, skipping..."
-        continue
-    fi
-    # Create the symbolic link if it doesn't exist (helper validates basename
-    # and pins both endpoints inside /etc/wireguard and /etc/amnezia/amneziawg).
-    # Per-config best effort: a single failed link must not abort all startup.
-    sudo /WireGate/sbin/link-awg-config.sh "$(basename "$file")" || true
+	if [[ "$AMNEZIA_WG" == "true" ]]; then
+		fit_awg_cps_in_configs
+	fi
+
+	# Mirror /etc/wireguard/*.conf into /etc/amnezia/amneziawg/ for awg-quick.
+	for file in "${WGD_CONF_PATH}"/*.conf; do
+		[ -e "$file" ] || continue
+		# Per-config best effort: a single failed link must not abort all startup.
+		sudo /WireGate/sbin/link-awg-config.sh "$(basename "$file")" || true
 	done
 
 

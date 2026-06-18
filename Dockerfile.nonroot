@@ -378,8 +378,9 @@ RUN chmod +x /WireGate/wiregate /WireGate/vanguards /WireGate/torflux /WireGate/
 RUN /bin/chown -R wiregate:wiregate /WireGate && \
     # Create directories that wiregate user needs to write to
     /bin/mkdir -p /WireGate/db /WireGate/log /WireGate/SSL_CERT /etc/amnezia/amneziawg && \
-    /bin/chown -R wiregate:wiregate /WireGate/db /WireGate/log /WireGate/SSL_CERT && \
+    /bin/chown -R wiregate:wiregate /WireGate/db /WireGate/log /WireGate/SSL_CERT /etc/amnezia/amneziawg && \
     /bin/chmod -R 755 /WireGate/db /WireGate/log /WireGate/SSL_CERT && \
+    /bin/chmod 755 /etc/amnezia/amneziawg && \
     # Make iptable-rules writable by wiregate user
     /bin/chown -R wiregate:wiregate /WireGate/iptable-rules && \
     /bin/chmod -R 755 /WireGate/iptable-rules && \

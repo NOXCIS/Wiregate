@@ -34,27 +34,23 @@ echo ""
 ensure_session || exit 1
 echo ""
 
-# ── Pick (or create) a configuration to operate on ──────────────────────────
-api GET "/api/getConfigurations"
-test_config_name=$(first_config_name)
+# ── Always create our own isolated configuration ─────────────────────────────
+# Never reuse shared defaults (ADMINS, etc.) — a prior suite may have toggled
+# them off, leaving the interface in an unknown state.
 created_config=0
-if [ -z "$test_config_name" ]; then
-    # Hermetic instances start with no user configs — create our own so peer
-    # tests always run, and tear it down at the end.
-    test_config_name="TP_$(date +%s | cut -c6-)"
-    random_octet=$(( $(date +%s) % 255 ))
-    api POST "/api/addConfiguration" \
-        "{\"ConfigurationName\":\"${test_config_name}\",\"Address\":\"10.${random_octet}.0.1/24\",\"ListenPort\":$(( 52000 + (RANDOM % 800) )),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
-    if [ "$HTTP_STATUS" = "200" ] && [ "$(json_status)" = "true" ]; then
-        created_config=1
-        sleep 1
-    else
-        test_skip "All peer tests" "no configuration available and could not create one ($(_ctx))"
-        finish_suite "Peer Management API"
-        exit $?
-    fi
+test_config_name="TP_$(date +%s | cut -c6-)"
+random_octet=$(( $(date +%s) % 255 ))
+api POST "/api/addConfiguration" \
+    "{\"ConfigurationName\":\"${test_config_name}\",\"Address\":\"10.${random_octet}.0.1/24\",\"ListenPort\":$(( 52000 + (RANDOM % 800) )),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
+if [ "$HTTP_STATUS" = "200" ] && [ "$(json_status)" = "true" ]; then
+    created_config=1
+    sleep 1
+    echo "Created isolated config: $test_config_name"
+else
+    test_skip "All peer tests" "could not create isolated test configuration ($(_ctx))"
+    finish_suite "Peer Management API"
+    exit $?
 fi
-echo "Using configuration: $test_config_name (created=${created_config})"
 echo ""
 
 # ── Add a peer (bulkAdd generates keys for us) ───────────────────────────────

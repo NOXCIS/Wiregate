@@ -64,73 +64,18 @@ async def set_peer_rate_limit(
                 message=f"Peer {rate_limit_data.peer_key} not found in interface {config.Name}"
             )
         
-        # Get allowed IPs from the peer
-        allowed_ips = peer.allowed_ip
-        logger.debug(f"Getting allowed IPs for peer {peer.id}: {allowed_ips}")
-        if not allowed_ips:
-            logger.debug(f"No allowed IPs found for peer {peer.id}")
-            return StandardResponse(
-                status=False,
-                message="No allowed IPs found for peer"
-            )
-        
-        # Validate protocol
-        protocol = config.get_iface_proto()
-        if protocol is None:
-            return StandardResponse(
-                status=False,
-                message=(
-                    f"Cannot determine protocol for interface '{config.Name}': "
-                    f"the WireGuard configuration file is missing or unreadable. "
-                    f"Ensure /etc/wireguard/{config.Name}.conf exists and the wiregate "
-                    f"user has read access to it."
-                )
-            )
-        if protocol not in ["wg", "awg"]:
-            return StandardResponse(
-                status=False,
-                message=f"Invalid or unsupported protocol: {protocol}"
-            )
-            
-        # Store rates and scheduler type in database
-        manager = await get_redis_manager()
-        updates = {
-            'upload_rate_limit': rate_limit_data.upload_rate,
-            'download_rate_limit': rate_limit_data.download_rate,
-            'scheduler_type': rate_limit_data.scheduler_type
-        }
-        success = await manager.update_record(config.Name, peer.id, updates)
-        if not success:
-            return StandardResponse(
-                status=False,
-                message=f"Failed to update rate limits in database for peer {peer.id}"
-            )
-        
-        # Execute traffic-weir command
-        cmd = [
-            '/WireGate/traffic-weir',
-            '-interface', config.Name,
-            '-peer', peer.id,
-            '-upload-rate', str(rate_limit_data.upload_rate),
-            '-download-rate', str(rate_limit_data.download_rate),
-            '-protocol', protocol,
-            '-scheduler', rate_limit_data.scheduler_type,
-            '-allowed-ips', allowed_ips
-        ]
-        result = execute_secure_command(cmd[0], cmd[1:])
-        
-        success_msg = f"Successfully configured rate limiting for peer {peer.id} on interface {config.Name}"
-        if success_msg in result['stdout']:
-            return StandardResponse(status=True, message=success_msg)
-        elif result['returncode'] != 0:
-            error_msg = f"Failed to set rate limits. Exit code: {result['returncode']}\n"
-            error_msg += f"stdout: {result['stdout']}\n"
-            error_msg += f"stderr: {result['stderr']}\n"
-            error_msg += f"Command: {' '.join(cmd)}"
-            return StandardResponse(status=False, message=error_msg)
-        else:
-            return StandardResponse(status=False, message="Unexpected response from traffic-weir")
-            
+        # Apply the rate limit through the shared traffic-weir helper (the same
+        # path the PeerJobs rate_limit scheduler action uses) so behaviour can
+        # never drift between the HTTP route and the scheduler.
+        from ..modules.core.traffic_weir import apply_peer_rate_limit
+        success, message = await apply_peer_rate_limit(
+            config, peer,
+            rate_limit_data.upload_rate,
+            rate_limit_data.download_rate,
+            rate_limit_data.scheduler_type,
+        )
+        return StandardResponse(status=success, message=message)
+
     except Exception as e:
         return StandardResponse(status=False, message=f"Error setting rate limits: {str(e)}")
 

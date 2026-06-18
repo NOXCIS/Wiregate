@@ -8,16 +8,16 @@ class Locale:
     def __init__(self):
         self.localePath = './static/locale/'
         self.activeLanguages = {}
-        with open(os.path.join(f"{self.localePath}active_languages.json"), "r") as f:
-            self.activeLanguages = json.loads(''.join(f.readlines()))
+        with open(os.path.join(f"{self.localePath}active_languages.json"), "r", encoding="utf-8") as f:
+            self.activeLanguages = json.loads(f.read())
 
     def getLanguage(self) -> dict | None:
         currentLanguage = DashboardConfig.GetConfig("Server", "dashboard_language")[1]
         if currentLanguage == "en":
             return None
         if os.path.exists(os.path.join(f"{self.localePath}{currentLanguage}.json")):
-            with open(os.path.join(f"{self.localePath}{currentLanguage}.json"), "r") as f:
-                return dict(json.loads(''.join(f.readlines())))
+            with open(os.path.join(f"{self.localePath}{currentLanguage}.json"), "r", encoding="utf-8") as f:
+                return dict(json.loads(f.read()))
         else:
             return None
 

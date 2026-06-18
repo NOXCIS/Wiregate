@@ -18,21 +18,18 @@ echo ""
 ensure_session || exit 1
 echo ""
 
-# ── Ensure a configuration exists (create one if needed) ─────────────────────
-api GET "/api/getConfigurations"
-test_config_name=$(first_config_name)
+# ── Always create our own isolated configuration ─────────────────────────────
 created_config=0
-if [ -z "$test_config_name" ]; then
-    test_config_name="TM_$(date +%s | cut -c6-)"
-    random_octet=$(( $(date +%s) % 255 ))
-    api POST "/api/addConfiguration" \
-        "{\"ConfigurationName\":\"${test_config_name}\",\"Address\":\"10.${random_octet}.0.1/24\",\"ListenPort\":$(( 52800 + (RANDOM % 800) )),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
-    if [ "$HTTP_STATUS" = "200" ] && [ "$(json_status)" = "true" ]; then
-        created_config=1
-        sleep 1
-    else
-        test_config_name=""
-    fi
+test_config_name="TM_$(date +%s | cut -c6-)"
+random_octet=$(( $(date +%s) % 255 ))
+api POST "/api/addConfiguration" \
+    "{\"ConfigurationName\":\"${test_config_name}\",\"Address\":\"10.${random_octet}.0.1/24\",\"ListenPort\":$(( 52800 + (RANDOM % 800) )),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
+if [ "$HTTP_STATUS" = "200" ] && [ "$(json_status)" = "true" ]; then
+    created_config=1
+    sleep 1
+    echo "Created isolated config: $test_config_name"
+else
+    test_config_name=""
 fi
 
 # ── Database config ──────────────────────────────────────────────────────────

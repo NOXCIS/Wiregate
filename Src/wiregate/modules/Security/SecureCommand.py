@@ -508,6 +508,15 @@ class SecureCommandExecutor:
         
         return result
     
+    def fix_runtime_permissions(self) -> Dict[str, Any]:
+        """Reclaim wiregate-owned paths via the scoped fix-permissions helper.
+
+        Idempotent: safe to call from FastAPI lifespan after entrypoint.sh has
+        already run, e.g. when wg-quick/awg-quick or bind mounts reset ownership
+        on /etc/wireguard, /etc/amnezia/amneziawg, or other hard-coded paths.
+        """
+        return self.execute_command('/WireGate/sbin/fix-permissions.sh', [])
+    
     def execute_wg_quick_command(self, action: str, interface: str, **kwargs) -> Dict[str, Any]:
         """Execute wg-quick commands safely.
 
@@ -766,4 +775,8 @@ def execute_awk_command(script: str, input_data: str = None) -> Dict[str, Any]:
 def execute_grep_command(pattern: str, file_path: str = None, **kwargs) -> Dict[str, Any]:
     """Convenience function for grep command execution"""
     return secure_executor.execute_grep_command(pattern, file_path, **kwargs)
+
+def fix_runtime_permissions() -> Dict[str, Any]:
+    """Reclaim wiregate-owned filesystem paths (see fix-permissions.sh)."""
+    return secure_executor.fix_runtime_permissions()
 

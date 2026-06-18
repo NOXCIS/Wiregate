@@ -323,7 +323,7 @@ PersistentKeepalive = {str(self.keepalive)}
         
         # Add WgTcpTunnel configuration if enabled for this peer AND configuration
         try:
-            from .WgTcpTunnelManager import get_wgtcptunnel_manager
+            from ..WgTcpTunnelManager import get_wgtcptunnel_manager
             manager = get_wgtcptunnel_manager()
             route = manager.get_route(self.configuration.Name)
             

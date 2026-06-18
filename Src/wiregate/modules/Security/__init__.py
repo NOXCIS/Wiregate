@@ -22,7 +22,8 @@ from .SecureCommand import (
     execute_awg_quick_command,
     execute_ip_command,
     execute_awk_command,
-    execute_grep_command
+    execute_grep_command,
+    fix_runtime_permissions,
 )
 
 from .DistributedRateLimitConfig import (
@@ -78,6 +79,7 @@ __all__ = [
     'execute_ip_command',
     'execute_awk_command',
     'execute_grep_command',
+    'fix_runtime_permissions',
     
     # Rate limiting exports
     'DistributedRateLimitConfig',

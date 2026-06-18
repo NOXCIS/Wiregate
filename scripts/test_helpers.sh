@@ -88,7 +88,7 @@ load_env
 # docker-compose.yml (6060).  Credentials default to the dashboard creds from
 # .env (WGD_USER / WGD_PASS), overridable via TEST_USERNAME / TEST_PASSWORD.
 WG_TEST_PORT="${WG_TEST_PORT:-6060}"
-TEST_APP_URL="${TEST_APP_URL:-https://localhost:${WG_TEST_PORT}}"
+TEST_APP_URL="${TEST_APP_URL:-https://127.0.0.1:${WG_TEST_PORT}}"
 TEST_USERNAME="${TEST_USERNAME:-${WGD_USER:-admin}}"
 TEST_PASSWORD="${TEST_PASSWORD:-${WGD_PASS:-admin}}"
 
@@ -696,8 +696,11 @@ client_running() {
 }
 
 # client_exec CMD — run CMD inside the WireGuard client sidecar.
+# Runs as root: the sidecar image sets USER wiregate, but tunnel/ICMP
+# operations (wg-quick, ping with raw sockets) need root.  The sidecar is a
+# test fixture, not a security boundary, so elevating here is intentional.
 client_exec() {
-    docker exec "$WG_TEST_CLIENT" sh -c "$1"
+    docker exec -u root "$WG_TEST_CLIENT" sh -c "$1"
 }
 
 # client_genkey / client_pubkey — WireGuard keypair generation in the sidecar
@@ -713,21 +716,21 @@ client_pubkey() {
 # the tunnel up with wg-quick.  Returns wg-quick's exit status.
 client_wg_up() {
     local conf="$1" iface="${2:-wg0}"
-    printf '%s\n' "$conf" | docker exec -i "$WG_TEST_CLIENT" \
+    printf '%s\n' "$conf" | docker exec -i -u root "$WG_TEST_CLIENT" \
         sh -c "cat > /etc/wireguard/${iface}.conf"
-    docker exec "$WG_TEST_CLIENT" wg-quick up "$iface"
+    docker exec -u root "$WG_TEST_CLIENT" wg-quick up "$iface"
 }
 
 # client_wg_down [IFACE] — best-effort tunnel teardown.
 client_wg_down() {
     local iface="${1:-wg0}"
-    docker exec "$WG_TEST_CLIENT" wg-quick down "$iface" 2>/dev/null || true
+    docker exec -u root "$WG_TEST_CLIENT" wg-quick down "$iface" 2>/dev/null || true
 }
 
 # client_wg_show [IFACE] — raw `wg show` output from the sidecar.
 client_wg_show() {
     local iface="${1:-wg0}"
-    docker exec "$WG_TEST_CLIENT" wg show "$iface" 2>/dev/null || true
+    docker exec -u root "$WG_TEST_CLIENT" wg show "$iface" 2>/dev/null || true
 }
 
 # client_handshake_ok [IFACE] — true once the tunnel has a latest handshake.
