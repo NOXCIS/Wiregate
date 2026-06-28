@@ -74,3 +74,8 @@ vanguards                        # PyPI Tor vanguards (also compiled standalone 
 
 # Build-time only (PyInstaller path).  Bumped past CVE-2023-49797.
 pyinstaller>=6.4.0,<7
+
+# Optional host-only benchmark dependency (scripts/benchmark_async_concurrency.py).
+# Not installed in the container image; pip install aiohttp on the bench host for
+# lower-overhead async concurrency measurements.
+# aiohttp>=3.9.0

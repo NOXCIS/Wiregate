@@ -42,7 +42,7 @@ echo "=========================================="
 echo "Tier 3: Infrastructure-Dependent API Tests"
 echo "=========================================="
 
-TEST_INFRA="${TEST_INFRA:-${SPOOF_INFRA:-0}}"
+TEST_INFRA="${TEST_INFRA:-${SPOOF_INFRA:-1}}"
 INFRA_CONFIG=""
 INFRA_PEER=""
 INFRA_RECEIVER="wiregateuser@wiregate.local"
@@ -130,7 +130,7 @@ if [ "$TEST_INFRA" = "1" ]; then
     RUN_TOR_TESTS=1
 
     # traffic-weir ships in the live image; nuke the throwaway config.
-    if check_container && container_exec "[ -x /WireGate/traffic-weir ]"; then
+    if traffic_weir_available; then
         RUN_WEIR_TESTS=1
         RUN_NUKE_TESTS=1
     fi
@@ -265,20 +265,18 @@ fi
 # ── Traffic Weir (DESTRUCTIVE nuke) ──────────────────────────────────────────
 if [ "${RUN_WEIR_TESTS:-0}" = "1" ]; then
     echo "--- Traffic Weir API Tests ---"
-    weir_available=0
-    if check_container && container_exec "[ -x /WireGate/traffic-weir ]"; then
-        weir_available=1
-    fi
     nuke_cfg="${INFRA_CONFIG:-$test_config_name}"
-    if [ "$weir_available" = "1" ] && [ -n "$nuke_cfg" ]; then
-        if [ "${RUN_NUKE_TESTS:-0}" = "1" ]; then
+    if [ -n "$nuke_cfg" ]; then
+        if ! traffic_weir_available; then
+            test_fail "Nuke interface (DESTRUCTIVE)" "traffic-weir binary absent in ${WIREGATE_CONTAINER}"
+        elif [ "${RUN_NUKE_TESTS:-0}" = "1" ]; then
             api POST "/api/nuke_interface" "{\"interface\":\"${nuke_cfg}\"}"
             assert_well_formed "Nuke interface (DESTRUCTIVE)"
         else
             test_skip "Nuke interface" "RUN_NUKE_TESTS not set (destructive)"
         fi
     else
-        test_skip "Traffic weir tests" "traffic-weir binary absent or no configuration"
+        test_fail "Nuke interface (DESTRUCTIVE)" "no configuration available for traffic-weir nuke test"
     fi
 else
     test_skip "Nuke interface" "RUN_WEIR_TESTS not set"

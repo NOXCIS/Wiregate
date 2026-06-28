@@ -12,7 +12,7 @@ from fastapi import APIRouter, Query, Depends
 from ...models.responses import StandardResponse
 from ...models.requests import DashboardConfigUpdate
 from ...modules.Core import DashboardConfig, Configurations, InitWireguardConfigurationsList
-from ...modules.Security.fastapi_dependencies import require_authentication
+from ...modules.Security.RouteDependencies import require_authentication
 from ._error_handler import handle_errors
 
 logger = logging.getLogger('wiregate')

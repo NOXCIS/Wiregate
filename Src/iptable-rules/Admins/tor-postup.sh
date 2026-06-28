@@ -23,6 +23,4 @@ source "$SCRIPT_DIR/../_tor_postup_base.sh"
 # Masquerade WireGuard LAN traffic going out of the specified interface
 iptables -t nat -I POSTROUTING -o $MASQUERADE_INTERFACE -j MASQUERADE -s $WIREGUARD_LAN
 
-# Drop invalid TCP FIN/ACK and RST/ACK packets not from loopback
-iptables -A $CHAIN_NAME ! -o lo ! -d 127.0.0.1 ! -s 127.0.0.1 -p tcp --tcp-flags ACK,FIN ACK,FIN -j DROP
-iptables -A $CHAIN_NAME ! -o lo ! -d 127.0.0.1 ! -s 127.0.0.1 -p tcp --tcp-flags ACK,RST ACK,RST -j DROP
+tor_drop_invalid_tcp_acks "$CHAIN_NAME"

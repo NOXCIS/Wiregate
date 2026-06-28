@@ -4,6 +4,7 @@ import {API} from "@/utilities/apiRoutes.js";
 import {v4} from "uuid";
 import {GetLocale} from "@/utilities/locale.js";
 import {wsManager} from "@/utilities/websocket.js";
+import {WireguardConfigurationsStore} from "@/stores/WireguardConfigurationsStore.js";
 
 // Guard to prevent multiple $subscribe registrations for CrossServer persistence
 let _crossServerWatchRegistered = false;
@@ -142,16 +143,11 @@ export const DashboardConfigurationStore = defineStore('DashboardConfigurationSt
 				this.Peers.RefreshInterval = undefined;
 			}
 			// Also clear intervals in WireguardConfigurationsStore
-			// Use dynamic import to avoid circular dependency issues
-			import("@/stores/WireguardConfigurationsStore.js").then(({ WireguardConfigurationsStore }) => {
-				const wireguardStore = WireguardConfigurationsStore();
-				if (wireguardStore.ConfigurationListInterval) {
-					clearInterval(wireguardStore.ConfigurationListInterval);
-					wireguardStore.ConfigurationListInterval = undefined;
-				}
-			}).catch(() => {
-				// Ignore errors if store not available
-			});
+			const wireguardStore = WireguardConfigurationsStore();
+			if (wireguardStore.ConfigurationListInterval) {
+				clearInterval(wireguardStore.ConfigurationListInterval);
+				wireguardStore.ConfigurationListInterval = undefined;
+			}
 		},
 		// Handle session expiration - stop intervals, disconnect WebSocket, and set flag
 		handleSessionExpiration() {

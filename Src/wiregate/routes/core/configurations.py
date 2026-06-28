@@ -17,17 +17,22 @@ from fastapi.responses import StreamingResponse
 from ...models.responses import StandardResponse
 from ...modules.Core import (
     DashboardConfig, Configuration, Configurations,
-    InitWireguardConfigurationsList
+    InitWireguardConfigurationsList,
+    try_register_configuration,
+    register_configuration,
+    unregister_configuration,
+    check_configuration_duplicates,
+    update_configuration_indexes,
 )
-from ...modules.DataBase import sqlUpdate
+from ...modules.DataBase.Accessors import get_db
 from ...modules.Config import wgd_config_path
 from ...modules.Utilities import (
     GenerateWireguardPrivateKey,
     get_backup_paths, RegexMatch
 )
-from ...modules.Security.fastapi_dependencies import require_authentication
+from ...modules.Security.RouteDependencies import require_authentication
 
-from ._helpers import _is_safe_sql_statement, _get_cached_system_status
+from ._helpers import _is_safe_sql_statement, _get_cached_system_status, _get_cached_config_status
 from ._error_handler import handle_errors
 
 logger = logging.getLogger('wiregate')
@@ -44,13 +49,21 @@ async def get_configurations(
     user: Dict[str, Any] = Depends(require_authentication)
 ):
     """Get all WireGuard configurations"""
-    await InitWireguardConfigurationsList()
-    
-    # Process configurations in parallel for better performance
+    # Configurations are loaded at startup; rescan only via explicit maintenance endpoints.
+    import psutil
+
+    def _iface_snapshot():
+        addrs = psutil.net_if_addrs()
+        return set(addrs.keys())
+
+    iface_names = await asyncio.to_thread(_iface_snapshot)
+
     async def process_config(config):
-        return config.toJson()
-    
-    # Use asyncio.gather to process all configurations in parallel
+        return await config.toJson(
+            list_iface_names=iface_names,
+            skip_live_address=True,
+        )
+
     configs = await asyncio.gather(
         *[process_config(wc) for wc in Configurations.values()],
         return_exceptions=True
@@ -74,7 +87,7 @@ async def refresh_public_keys(
 ):
     """Force refresh public keys for all configurations"""
     from ...modules.Core import refresh_all_public_keys
-    refreshed_count = refresh_all_public_keys()
+    refreshed_count = await asyncio.to_thread(refresh_all_public_keys)
     return StandardResponse(
         status=True, 
         message=f"Refreshed public keys for {refreshed_count} configurations",
@@ -99,6 +112,7 @@ async def cleanup_orphaned_configurations(
             existing_config_files.add(i.replace('.conf', ''))
     
     await cleanup_orphaned_configurations(existing_config_files)
+    await InitWireguardConfigurationsList()
     
     return StandardResponse(
         status=True,
@@ -133,7 +147,9 @@ async def add_configuration(
     if not private_key_value or (isinstance(private_key_value, str) and private_key_value.strip() == ""):
         logger.debug("[API] PrivateKey not provided or empty, generating new key")
         try:
-            private_success, generated_private_key = GenerateWireguardPrivateKey()
+            private_success, generated_private_key = await asyncio.to_thread(
+                GenerateWireguardPrivateKey
+            )
             if not private_success:
                 logger.error(f"[API] GenerateWireguardPrivateKey returned success=False")
                 return StandardResponse(
@@ -155,32 +171,24 @@ async def add_configuration(
                 message=f"Failed to generate private key: {str(e)}"
             )
     
-    # Check duplicates
-    for i in Configurations.values():
-        if i.Name == config_data['ConfigurationName']:
-            return StandardResponse(
-                status=False,
-                message=f"Already have a configuration with the name \"{config_data['ConfigurationName']}\"",
-                data="ConfigurationName"
-            )
-        if str(i.ListenPort) == str(config_data["ListenPort"]):
-            return StandardResponse(
-                status=False,
-                message=f"Already have a configuration with the port \"{config_data['ListenPort']}\"",
-                data="ListenPort"
-            )
-        if i.Address == config_data["Address"]:
-            return StandardResponse(
-                status=False,
-                message=f"Already have a configuration with the address \"{config_data['Address']}\"",
-                data="Address"
-            )
+    # Check duplicates (O(1) indexed lookups)
+    is_duplicate, duplicate_message, duplicate_field = check_configuration_duplicates(
+        config_data['ConfigurationName'],
+        config_data['ListenPort'],
+        config_data['Address'],
+    )
+    if is_duplicate:
+        return StandardResponse(
+            status=False,
+            message=duplicate_message,
+            data=duplicate_field,
+        )
     
     # Create iptables directory
     iptables_dir = DashboardConfig.GetConfig("Server", "iptable_rules_path")[1]
     if not os.path.exists(iptables_dir):
         try:
-            os.makedirs(iptables_dir)
+            await asyncio.to_thread(os.makedirs, iptables_dir)
         except Exception as e:
             return StandardResponse(
                 status=False,
@@ -194,7 +202,7 @@ async def add_configuration(
         backup_filename = config_data["Backup"]
         
         # Validate backup filename to prevent path traversal
-        from ...modules.validation import validate_filename
+        from ...modules.Security.Validation import validate_filename
         is_valid, error_msg = validate_filename(backup_filename)
         if not is_valid:
             return StandardResponse(
@@ -250,9 +258,22 @@ async def add_configuration(
         
         # Create and initialize configuration
         try:
-            Configurations[config_data['ConfigurationName']] = await Configuration.create_async(
+            created_config = await Configuration.create_async(
                 name=config_data['ConfigurationName']
             )
+            registered, register_message, register_field = try_register_configuration(
+                config_data['ConfigurationName'],
+                config_data['ListenPort'],
+                config_data['Address'],
+                created_config,
+            )
+            if not registered:
+                await created_config.deleteConfiguration()
+                return StandardResponse(
+                    status=False,
+                    message=register_message,
+                    data=register_field,
+                )
         except Exception as e:
             if os.path.exists(wg_conf_path):
                 os.remove(wg_conf_path)
@@ -264,6 +285,7 @@ async def add_configuration(
         # Restore database if it exists
         if os.path.exists(backup_redis):
             try:
+                manager = await get_db()
                 async with aiofiles.open(backup_redis, 'r') as f:
                     content = await f.read()
                     for line in content.splitlines():
@@ -277,10 +299,10 @@ async def add_configuration(
                                 f'"{config_data["Backup"].split("_")[0]}"',
                                 f'"{config_data["ConfigurationName"]}"'
                             )
-                            await sqlUpdate(line)
+                            await manager.execute_query(line)
             except Exception as e:
                 await Configurations[config_data['ConfigurationName']].deleteConfiguration()
-                Configurations.pop(config_data['ConfigurationName'])
+                unregister_configuration(config_data['ConfigurationName'])
                 return StandardResponse(
                     status=False,
                     message=f"Failed to restore database: {str(e)}"
@@ -314,7 +336,7 @@ async def add_configuration(
                         )
             except Exception as e:
                 await Configurations[config_data['ConfigurationName']].deleteConfiguration()
-                Configurations.pop(config_data['ConfigurationName'])
+                unregister_configuration(config_data['ConfigurationName'])
                 return StandardResponse(
                     status=False,
                     message=f"Failed to restore iptables scripts: {str(e)}"
@@ -334,7 +356,7 @@ async def add_configuration(
             }
             
             config_script_dir = os.path.join(iptables_dir, config_name)
-            os.makedirs(config_script_dir, exist_ok=True)
+            await asyncio.to_thread(os.makedirs, config_script_dir, exist_ok=True)
             
             for script_type, script_name in script_types.items():
                 if script_type in config_data and config_data.get(script_type):
@@ -355,13 +377,28 @@ async def add_configuration(
             logger.debug(f"[API] PrivateKey in config_data before create_async: present={bool(config_data.get('PrivateKey'))}, length={len(config_data.get('PrivateKey', '')) if config_data.get('PrivateKey') else 0}")
             logger.debug(f"[API] Data being passed to create_async (excluding PrivateKey): {json.dumps({k: v for k, v in config_data.items() if k != 'PrivateKey'}, indent=2)}")
             
-            Configurations[config_name] = await Configuration.create_async(
+            created_config = await Configuration.create_async(
                 name=config_name,
                 data=config_data
             )
+            registered, register_message, register_field = try_register_configuration(
+                config_name,
+                config_data['ListenPort'],
+                config_data['Address'],
+                created_config,
+            )
+            if not registered:
+                await created_config.deleteConfiguration()
+                return StandardResponse(
+                    status=False,
+                    message=register_message,
+                    data=register_field,
+                )
             
             logger.info(f"[API] Successfully created configuration: {config_name}")
             logger.debug(f"[API] Final Protocol value: {Configurations[config_name].Protocol}")
+            from ...modules.CORE.WorkerCoordination import notify_configuration_changed
+            await notify_configuration_changed(config_name)
             
         except Exception as e:
             logger.error(f"[API] Error creating configuration {config_name}: {str(e)}", exc_info=True)
@@ -452,11 +489,23 @@ async def update_configuration(
             message="Configuration does not exist"
         )
     
-    status, msg = Configurations[name].updateConfigurationSettings(update_data)
+    config = Configurations[name]
+    old_port = str(config.ListenPort)
+    old_address = config.Address
+    status, msg = config.updateConfigurationSettings(update_data)
+    if status and ("ListenPort" in update_data or "Address" in update_data):
+        update_configuration_indexes(
+            name,
+            old_port,
+            old_address,
+            name,
+            str(config.ListenPort),
+            config.Address,
+        )
     
     # Safely get JSON data
     try:
-        json_data = Configurations[name].toJson()
+        json_data = await Configurations[name].toJson()
     except Exception as e:
         logger.error(f"Failed to serialize configuration {name} to JSON: {e}", exc_info=True)
         # Return success but without data if toJson fails
@@ -569,7 +618,9 @@ async def delete_configuration(
     status = await Configurations[config_name].deleteConfiguration()
     
     if status:
-        Configurations.pop(config_name)
+        unregister_configuration(config_name)
+        from ...modules.CORE.WorkerCoordination import notify_configuration_changed
+        await notify_configuration_changed(config_name)
     
     return StandardResponse(status=status)
 
@@ -589,15 +640,13 @@ async def rename_configuration(
                 message="Please provide the configuration name you want to rename"
             )
     
-    status, message = await Configurations[rename_data.get("Name")].renameConfigurationAsync(
-        rename_data.get("NewConfigurationName")
-    )
+    old_name = rename_data.get("Name")
+    new_name = rename_data.get("NewConfigurationName")
+    status, message = await Configurations[old_name].renameConfigurationAsync(new_name)
     if status:
-        Configurations.pop(rename_data.get("Name"))
-        # Create new configuration using async factory
-        Configurations[rename_data.get("NewConfigurationName")] = await Configuration.create_async(
-            name=rename_data.get("NewConfigurationName")
-        )
+        unregister_configuration(old_name)
+        renamed_config = await Configuration.create_async(name=new_name)
+        register_configuration(new_name, renamed_config)
     
     return StandardResponse(status=status, message=message)
 
@@ -616,54 +665,60 @@ async def get_wireguard_configuration_info(
             message="Please provide configuration name"
         )
     
-    # Refresh peer jobs
+    # Ensure peer jobs are loaded once (no full-table reload on every info request)
     from ...modules.Jobs import AllPeerJobs
-    logger.debug(f"Refreshing AllPeerJobs data...")
-    await AllPeerJobs._ensure_initialized()  # Ensure initialized and refresh jobs
-    logger.debug(f"AllPeerJobs now has {len(AllPeerJobs.Jobs)} total jobs")
+    await AllPeerJobs._ensure_initialized()
+    logger.debug(f"AllPeerJobs has {len(AllPeerJobs.Jobs)} total jobs")
     
-    # Get configuration and peers
+    # Get configuration and peers — refresh WireGuard stats via TTL cache
+    # so rapid UI refreshes don't hammer 'wg show' on every request.
+    from ...dashboard import get_peer_data_cache
     config = Configurations[configurationName]
+    await get_peer_data_cache().refresh_if_stale(config)
     peers = await config.getPeersList()
     restricted_peers = await config.getRestrictedPeersList()
     
     logger.debug(f"Found {len(peers)} peers for configuration {configurationName}")
     
-    # Convert peers to JSON
+    async def _peer_to_json(peer):
+        try:
+            await peer.getShareLink()
+        except Exception as e:
+            logger.warning(f"Failed to get share link for peer {peer.id}: {e}")
+        return await peer.toJson()
+
+    # Convert peers to JSON in parallel
+    peer_json_results = await asyncio.gather(
+        *[_peer_to_json(peer) for peer in peers],
+        return_exceptions=True,
+    )
     peers_json = []
-    for i, peer in enumerate(peers):
-        try:
-            logger.debug(f"Processing peer {i+1}: {peer.id}")
-            # Handle async getShareLink before toJson
-            try:
-                await peer.getShareLink()
-            except Exception as e:
-                logger.warning(f"Failed to get share link for peer {peer.id}: {e}")
-            peer_json = peer.toJson()
-            logger.debug(f"Peer {peer.id} jobs: {len(peer_json.get('jobs', []))}")
-            peers_json.append(peer_json)
-        except Exception as e:
-            logger.error(f"Error processing peer {i+1} ({getattr(peer, 'id', 'unknown')}): {e}", exc_info=True)
-            # Continue with other peers even if one fails
-    
+    for i, result in enumerate(peer_json_results):
+        if isinstance(result, Exception):
+            peer_id = getattr(peers[i], 'id', 'unknown')
+            logger.error(f"Error processing peer {i+1} ({peer_id}): {result}", exc_info=True)
+            continue
+        logger.debug(f"Peer {peers[i].id} jobs: {len(result.get('jobs', []))}")
+        peers_json.append(result)
+
+    restricted_json_results = await asyncio.gather(
+        *[_peer_to_json(peer) for peer in restricted_peers],
+        return_exceptions=True,
+    )
     restricted_peers_json = []
-    for peer in restricted_peers:
-        try:
-            # Handle async getShareLink before toJson
-            try:
-                await peer.getShareLink()
-            except Exception as e:
-                logger.warning(f"Failed to get share link for restricted peer {peer.id}: {e}")
-            restricted_peers_json.append(peer.toJson())
-        except Exception as e:
-            logger.error(f"Error processing restricted peer {getattr(peer, 'id', 'unknown')}: {e}", exc_info=True)
+    for i, result in enumerate(restricted_json_results):
+        if isinstance(result, Exception):
+            peer_id = getattr(restricted_peers[i], 'id', 'unknown')
+            logger.error(f"Error processing restricted peer {peer_id}: {result}", exc_info=True)
+            continue
+        restricted_peers_json.append(result)
     
     logger.debug(f"Returning {len(peers_json)} peers with jobs data")
     
     return StandardResponse(
         status=True,
         data={
-            "configurationInfo": config.toJson(),
+            "configurationInfo": await config.toJson(),
             "configurationPeers": peers_json,
             "configurationRestrictedPeers": restricted_peers_json
         }
@@ -701,10 +756,9 @@ async def stream_config_status(
     """Stream configuration status updates via Server-Sent Events"""
     async def event_generator():
         while True:
-            # Get all configuration statuses
-            configs = {name: config.getStatus() for name, config in Configurations.items()}
+            configs = await _get_cached_config_status()
             yield f"data: {json.dumps(configs)}\n\n"
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(1.5)
     
     return StreamingResponse(
         event_generator(),

@@ -1,6 +1,7 @@
 """
 Secure command execution module to prevent command injection
 """
+import asyncio
 import subprocess
 import os
 import re
@@ -9,6 +10,19 @@ from typing import List, Dict, Any, Tuple
 import logging
 
 logger = logging.getLogger('wiregate')
+
+
+def _warn_if_sync_from_async_loop(caller: str) -> None:
+    """Dev-time guard: sync subprocess from a running event loop blocks the loop."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    logger.warning(
+        "Blocking SecureCommand.%s called from running event loop; "
+        "use async_execute_* or asyncio.to_thread to avoid blocking",
+        caller,
+    )
 
 class SecureCommandExecutor:
     """Secure command execution with input validation and sanitization"""
@@ -30,18 +44,6 @@ class SecureCommandExecutor:
         'awg-quick': {
             'allowed_args': ['up', 'down', 'save', 'strip'],
             'max_args': 10
-        },
-        'ip': {
-            'allowed_args': ['link', 'addr', 'route', 'rule'],
-            'max_args': 15
-        },
-        'iptables': {
-            'allowed_args': ['-A', '-D', '-I', '-F', '-L', '-N', '-X', '-P'],
-            'max_args': 25
-        },
-        'tc': {
-            'allowed_args': ['qdisc', 'class', 'filter', 'show'],
-            'max_args': 20
         },
         'tail': {
             'allowed_args': ['-n', '-f'],
@@ -116,7 +118,7 @@ class SecureCommandExecutor:
             'max_args': 10
         },
         'traffic-weir': {
-            'allowed_args': ['-interface', '-peer', '-upload-rate', '-download-rate', '-protocol', '-scheduler', '-allowed-ips', '-remove', '-nuke', '--interface', '--peer', '--upload-rate', '--download-rate', '--protocol', '--scheduler', '--allowed-ips', '--remove', '--nuke'],
+            'allowed_args': ['-interface', '-peer', '-upload-rate', '-download-rate', '-protocol', '-scheduler', '-allowed-ips', '-remove', '-nuke', '-batch', '--interface', '--peer', '--upload-rate', '--download-rate', '--protocol', '--scheduler', '--allowed-ips', '--remove', '--nuke', '--batch'],
             'max_args': 15
         },
         'torflux': {
@@ -127,6 +129,7 @@ class SecureCommandExecutor:
         # has its own internal argument whitelist; we accept any
         # alphanumeric token at the SecureCommandExecutor layer and
         # let the helper script reject malformed input.
+        'ip-netlink.sh':     {'allowed_args': ['addr-show', 'addr-flush', 'addr-add'], 'max_args': 4},
         'wg-quick-up.sh':    {'allowed_args': ['wg', 'awg'], 'max_args': 2},
         'wg-quick-down.sh':  {'allowed_args': ['wg', 'awg'], 'max_args': 2},
         'fix-permissions.sh':  {'allowed_args': [], 'max_args': 0},
@@ -299,9 +302,10 @@ class SecureCommandExecutor:
         safe_chars = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_')
         return all(char in safe_chars for char in s)
     
-    def execute_command(self, command: str, args: List[str] = None, 
+    def execute_command(self, command: str, args: List[str] = None,
                        timeout: int = None, cwd: str = None, stdin_input: str = None) -> Dict[str, Any]:
-        """Execute command securely with validation"""
+        """Execute command securely with validation (blocking — prefer execute_command_async)."""
+        _warn_if_sync_from_async_loop("execute_command")
         if args is None:
             args = []
         
@@ -331,9 +335,10 @@ class SecureCommandExecutor:
         command_name = os.path.basename(command)
         privileged = command_name in {
             'wg', 'awg',
-            'ip', 'iptables', 'ip6tables', 'tc', 'modprobe',
+            'modprobe',
             'traffic-weir', 'torflux',
             # scoped sudoers helpers under /WireGate/sbin/
+            'ip-netlink.sh',
             'wg-quick-up.sh', 'wg-quick-down.sh',
             'fix-permissions.sh', 'fix-config-perms.sh',
             'link-awg-config.sh', 'kill-dashboard.sh',
@@ -435,7 +440,7 @@ class SecureCommandExecutor:
             # Add sub-commands for show
             if 'subcommand' in kwargs:
                 subcommand = kwargs['subcommand']
-                if subcommand in ['latest-handshakes', 'transfer', 'endpoints']:
+                if subcommand in ['latest-handshakes', 'transfer', 'endpoints', 'dump']:
                     args.append(subcommand)
         
         elif action == 'set':
@@ -538,44 +543,38 @@ class SecureCommandExecutor:
         return {'success': False, 'error': f'Invalid wg-quick action: {action}'}
     
     def execute_ip_command(self, subcommand: str, interface: str = None, **kwargs) -> Dict[str, Any]:
-        """Execute ip commands safely"""
+        """Execute ip commands safely via the scoped ip-netlink.sh helper."""
         args = []
         
         if subcommand == 'addr_show':
-            args.extend(['addr', 'show'])
-            if interface:
-                args.append(interface)
+            if not interface:
+                return {'success': False, 'error': 'Interface required for addr_show'}
+            args = ['addr-show', interface]
         
         elif subcommand == 'addr_add':
             if not interface or 'address' not in kwargs:
                 return {'success': False, 'error': 'Interface and address required for addr_add'}
-            address = kwargs['address']
-            # Check if it's an IPv6 address and add -6 flag
-            if ':' in address:
-                args.extend(['-6', 'addr', 'add', address, 'dev', interface])
-            else:
-                args.extend(['addr', 'add', address, 'dev', interface])
+            args = ['addr-add', interface, kwargs['address']]
         
         elif subcommand == 'addr_flush':
             if not interface:
                 return {'success': False, 'error': 'Interface required for addr_flush'}
-            # Use -6 flag for IPv6 address flushing
-            args.extend(['-6', 'addr', 'flush', 'dev', interface])
+            args = ['addr-flush', interface]
         
         elif subcommand == 'link_show':
-            args.extend(['link', 'show'])
-            if interface:
-                args.append(interface)
+            if not interface:
+                return {'success': False, 'error': 'Interface required for link_show'}
+            args = ['addr-show', interface]
         
         elif subcommand == 'link_stats':
             if not interface:
                 return {'success': False, 'error': 'Interface required for link_stats'}
-            args.extend(['-s', 'link', 'show', interface])
+            args = ['addr-show', interface]
         
         else:
             return {'success': False, 'error': f'Unknown ip subcommand: {subcommand}'}
         
-        return self.execute_command('ip', args)
+        return self.execute_command('/WireGate/sbin/ip-netlink.sh', args)
     
     def execute_awk_command(self, script: str, input_data: str = None) -> Dict[str, Any]:
         """Execute awk commands safely"""
@@ -642,42 +641,75 @@ class SecureCommandExecutor:
     def execute_network_command(self, command: str, interface: str = None, 
                                **kwargs) -> Dict[str, Any]:
         """Execute network-related commands safely"""
-        args = []
-        
         if command == 'ip_link':
-            args.extend(['link', 'show'])
-            if interface:
-                args.append(interface)
-        
+            return self.execute_ip_command('addr_show', interface)
         elif command == 'ip_addr':
-            args.extend(['addr', 'show'])
-            if interface:
-                args.append(interface)
-        
+            return self.execute_ip_command('addr_show', interface)
         elif command == 'netstat':
-            args.append('-tulpn')
-        
+            return self.execute_command('netstat', ['-tulpn'])
         elif command == 'ps':
-            args.append('aux')
-        
+            return self.execute_command('ps', ['aux'])
         else:
             return {'success': False, 'error': f'Unknown network command: {command}'}
-        
-        return self.execute_command('ip' if command.startswith('ip_') else command, args)
+
+    async def execute_command_async(
+        self, command: str, args: List[str] = None,
+        timeout: int = None, cwd: str = None, stdin_input: str = None,
+    ) -> Dict[str, Any]:
+        """Non-blocking secure command execution (canonical async API)."""
+        return await asyncio.to_thread(
+            self.execute_command, command, args, timeout, cwd, stdin_input,
+        )
+
 
 # Global secure command executor instance
 secure_executor = SecureCommandExecutor()
 
 def execute_secure_command(command: str, args: List[str] = None, **kwargs) -> Dict[str, Any]:
-    """Convenience function for secure command execution"""
+    """Convenience function for secure command execution (blocking)."""
+    _warn_if_sync_from_async_loop("execute_secure_command")
     return secure_executor.execute_command(command, args, **kwargs)
+
+
+async def async_execute_secure_command(
+    command: str, args: List[str] = None, **kwargs
+) -> Dict[str, Any]:
+    """Non-blocking wrapper for execute_secure_command (async route hot paths)."""
+    return await secure_executor.execute_command_async(command, args, **kwargs)
+
+
+async def async_execute_wg_command(action: str, interface: str = None, **kwargs) -> Dict[str, Any]:
+    return await asyncio.to_thread(execute_wg_command, action, interface, **kwargs)
+
+
+async def async_execute_awg_command(action: str, interface: str = None, **kwargs) -> Dict[str, Any]:
+    return await asyncio.to_thread(execute_awg_command, action, interface, **kwargs)
+
+
+async def async_execute_wg_quick_command(action: str, interface: str, **kwargs) -> Dict[str, Any]:
+    return await asyncio.to_thread(execute_wg_quick_command, action, interface, **kwargs)
+
+
+async def async_execute_awg_quick_command(action: str, interface: str, **kwargs) -> Dict[str, Any]:
+    return await asyncio.to_thread(execute_awg_quick_command, action, interface, **kwargs)
+
+
+async def async_execute_ip_command(subcommand: str, interface: str = None, **kwargs) -> Dict[str, Any]:
+    return await asyncio.to_thread(execute_ip_command, subcommand, interface, **kwargs)
+
+
+async def async_fix_runtime_permissions() -> Dict[str, Any]:
+    return await asyncio.to_thread(fix_runtime_permissions)
+
 
 def execute_wg_command(action: str, interface: str = None, **kwargs) -> Dict[str, Any]:
     """Convenience function for WireGuard command execution"""
+    _warn_if_sync_from_async_loop("execute_wg_command")
     return secure_executor.execute_wg_command(action, interface, **kwargs)
 
 def execute_awg_command(action: str, interface: str = None, **kwargs) -> Dict[str, Any]:
     """Convenience function for AmneziaWG command execution"""
+    _warn_if_sync_from_async_loop("execute_awg_command")
     # Use the same logic as WG commands but with 'awg' command
     args = [action]  # Include the action (e.g., 'show') as the first argument
     
@@ -690,7 +722,7 @@ def execute_awg_command(action: str, interface: str = None, **kwargs) -> Dict[st
         # Add sub-commands for show
         if 'subcommand' in kwargs:
             subcommand = kwargs['subcommand']
-            if subcommand in ['transfer', 'latest-handshakes', 'endpoints']:
+            if subcommand in ['transfer', 'latest-handshakes', 'endpoints', 'dump']:
                 args.append(subcommand)
     
     elif action == 'set':
@@ -778,5 +810,6 @@ def execute_grep_command(pattern: str, file_path: str = None, **kwargs) -> Dict[
 
 def fix_runtime_permissions() -> Dict[str, Any]:
     """Reclaim wiregate-owned filesystem paths (see fix-permissions.sh)."""
+    _warn_if_sync_from_async_loop("fix_runtime_permissions")
     return secure_executor.fix_runtime_permissions()
 

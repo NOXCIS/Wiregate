@@ -1335,6 +1335,8 @@ start_core() {
 	printf "[WIREGATE] %s Starting ${VPN_PROTO_TYPE} Configurations.\n" "$heavy_checkmark"
 	printf "%s\n" "$equals"
 
+	testing_mode_scrub_iptables
+
 	if [[ "$AMNEZIA_WG" == "true" ]]; then
 		fit_awg_cps_in_configs
 	fi
@@ -1383,15 +1385,22 @@ start_core() {
             echo "IPv6 address found: $ipv6_address for $config_name" >> "$log_file"
 
             # Remove any existing IPv6 addresses for the interface
-            ip -6 addr flush dev "$config_name" >> "$log_file" 2>&1 || true
+            sudo /WireGate/sbin/ip-netlink.sh addr-flush "$config_name" >> "$log_file" 2>&1 || true
 
             # Add the new IPv6 address to the interface
             echo "Adding IPv6 address $ipv6_address to $config_name" >> "$log_file"
-            ip -6 addr add "$ipv6_address" dev "$config_name" >> "$log_file" 2>&1 || true
+            sudo /WireGate/sbin/ip-netlink.sh addr-add "$config_name" "$ipv6_address" >> "$log_file" 2>&1 || true
         else
             echo "No IPv6 address found for $config_name, skipping IPv6 configuration." >> "$log_file"
         fi
     done
+    testing_mode_scrub_iptables
+}
+# Remove tor-postup RST/FIN drops that break docker-published dashboard access
+# when TESTING_MODE runs the API suites from the host.
+testing_mode_scrub_iptables() {
+    [[ "${TESTING_MODE:-}" == "true" ]] || return 0
+    sudo /WireGate/sbin/testing-mode-iptables.sh
 }
 set_proxy () {
     # Default to the non-Tor post scripts; only "true" opts into tor-post.
@@ -1686,8 +1695,12 @@ run_pre_start_setup() {
     # Publishing the torrc to /etc/tor can fail (e.g. permissions, verify step)
     # without justifying killing the already-running dashboard.
     publish_tor_configs || true
-    run_tor_flux &
-    init_tor_vanguards
+    if [[ "${TESTING_MODE:-}" == "true" ]]; then
+        echo "[WIREGATE] TESTING_MODE=true — skipping Tor/Vanguards startup (set TESTING_MODE=false to enable)"
+    else
+        run_tor_flux &
+        init_tor_vanguards
+    fi
 
 }
 metal_install() {

@@ -88,8 +88,15 @@ api GET "/api/getConfigurations"
 USED_PORTS="$(printf '%s' "$HTTP_BODY" | grep -oE '"ListenPort"[[:space:]]*:[[:space:]]*[0-9]+' | grep -oE '[0-9]+$')"
 next_free_port() {
     local p="$1"
-    while printf '%s\n' "$USED_PORTS" | grep -qx "$p"; do p=$((p + 1)); done
-    echo "$p"
+    while [ "$p" -le 65535 ]; do
+        if ! printf '%s\n' "$USED_PORTS" | grep -qx "$p"; then
+            echo "$p"
+            return 0
+        fi
+        p=$((p + 1))
+    done
+    echo "ERROR: no free port in range $1-65535" >&2
+    return 1
 }
 PORT_BASE=51830
 
@@ -211,6 +218,5 @@ done
 
 # ── Cleanup happens in the EXIT trap ─────────────────────────────────────────
 echo ""
-print_summary "Multi-Client Integration (live)"
 finish_suite "Multi-Client Integration (live)"
 exit $?

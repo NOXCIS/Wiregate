@@ -1,6 +1,8 @@
 """
-Security module package for Wiregate
-Contains security-related modules for rate limiting, command execution, and security utilities
+Security module package for WireGate.
+
+Rate limiting, secure command execution, hook-script validation, input validation,
+startup checks, HTTP middleware, and FastAPI route dependencies.
 """
 # This package re-exports its public API; the conditional ``__all__.extend`` below
 # is not recognised by linters, so silence unused-import warnings for the aggregator.
@@ -15,6 +17,7 @@ from .SecureCommand import (
     SecureCommandExecutor,
     secure_executor,
     execute_secure_command,
+    async_execute_secure_command,
     execute_wg_command,
     execute_awg_command,
     execute_file_operation,
@@ -24,6 +27,12 @@ from .SecureCommand import (
     execute_awk_command,
     execute_grep_command,
     fix_runtime_permissions,
+    async_execute_wg_command,
+    async_execute_awg_command,
+    async_execute_wg_quick_command,
+    async_execute_awg_quick_command,
+    async_execute_ip_command,
+    async_fix_runtime_permissions,
 )
 
 from .DistributedRateLimitConfig import (
@@ -38,7 +47,7 @@ from .RateLimitMetrics import (
 
 # FastAPI components
 try:
-    from .fastapi_middleware import (
+    from .SecurityMiddleware import (
         BotProtectionMiddleware,
         CSRFProtectionMiddleware,
         SecurityHeadersMiddleware,
@@ -47,7 +56,7 @@ try:
         SessionMiddleware,
         configure_cors
     )
-    from .fastapi_dependencies import (
+    from .RouteDependencies import (
         get_security_manager,
         verify_api_key_dependency,
         get_current_user,
@@ -71,6 +80,7 @@ __all__ = [
     'SecureCommandExecutor',
     'secure_executor',
     'execute_secure_command',
+    'async_execute_secure_command',
     'execute_wg_command',
     'execute_awg_command',
     'execute_file_operation',
@@ -80,6 +90,12 @@ __all__ = [
     'execute_awk_command',
     'execute_grep_command',
     'fix_runtime_permissions',
+    'async_execute_wg_command',
+    'async_execute_awg_command',
+    'async_execute_wg_quick_command',
+    'async_execute_awg_quick_command',
+    'async_execute_ip_command',
+    'async_fix_runtime_permissions',
     
     # Rate limiting exports
     'DistributedRateLimitConfig',
@@ -91,7 +107,7 @@ __all__ = [
 # Add FastAPI exports if available
 if FASTAPI_AVAILABLE:
     __all__.extend([
-        # FastAPI middleware
+        # HTTP security middleware
         'BotProtectionMiddleware',
         'CSRFProtectionMiddleware',
         'SecurityHeadersMiddleware',
@@ -100,7 +116,7 @@ if FASTAPI_AVAILABLE:
         'SessionMiddleware',
         'configure_cors',
         
-        # FastAPI dependencies
+        # Route dependency injection
         'get_security_manager',
         'verify_api_key_dependency',
         'get_current_user',

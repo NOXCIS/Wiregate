@@ -83,6 +83,10 @@ if [ "$EUID" != "0" ]; then
     fi
 fi
 
+if [ "${TESTING_MODE:-}" = "true" ]; then
+    : > /WireGate/.testing_mode 2>/dev/null || true
+fi
+
 # Toggle the dnscrypt-proxy upstream-via-Tor SOCKS proxy. Must run AFTER the
 # permission-fix block above so the bind-mounted ./configs/dnscrypt directory
 # is writable by the wiregate user. Skipped silently if the config is absent

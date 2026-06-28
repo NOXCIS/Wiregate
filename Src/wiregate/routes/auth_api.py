@@ -14,10 +14,10 @@ from fastapi import APIRouter, Depends, Request, Response, Query
 from typing import Dict, Any, Optional
 
 from ..models.responses import StandardResponse
-from ..modules.DashboardConfig import DashboardConfig
+from ..modules.Config.DashboardConfig import DashboardConfig
 from ..modules.Config import SESSION_TIMEOUT
 from ..modules.Logger import AllDashboardLogger, log_with_context
-from ..modules.Security.fastapi_dependencies import (
+from ..modules.Security.RouteDependencies import (
     get_security_manager,
     check_brute_force,
     get_current_user,
@@ -173,7 +173,7 @@ async def security_check(
 ):
     """Perform security startup checks"""
     try:
-        from ..modules.StartupValidation import validate_startup_config
+        from ..modules.Security.StartupValidation import validate_startup_config
         is_valid, report = await validate_startup_config()
         return StandardResponse(
             status=is_valid,

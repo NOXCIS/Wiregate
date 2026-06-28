@@ -8,6 +8,7 @@ import re
 #import shutil
 import json
 import logging
+import asyncio
 import aiofiles
 from fastapi import APIRouter, Query, Depends, UploadFile, File
 from fastapi.responses import StreamingResponse
@@ -16,11 +17,11 @@ from io import BytesIO
 
 from ..models.responses import StandardResponse
 from ..modules.Core import Configurations
-from ..modules.DashboardConfig import DashboardConfig
-from ..modules.Archive.SnapShot import ArchiveUtils
+from ..modules.Config.DashboardConfig import DashboardConfig
+from ..modules.Utilities.Archive.SnapShot import ArchiveUtils
 from ..modules.Utilities import RegexMatch, get_backup_paths
-from ..modules.Security.fastapi_dependencies import require_authentication, get_async_db
-from ..modules.validation import validate_filename
+from ..modules.Security.RouteDependencies import require_authentication, get_async_db
+from ..modules.Security.Validation import validate_filename
 
 logger = logging.getLogger('wiregate')
 
@@ -231,15 +232,18 @@ async def restore_configuration_backup(
             )
         
         # Force refresh of peers list
-        await Configurations[configuration_name].getPeersList()
+        config = Configurations[configuration_name]
+        config.invalidatePeers()
+        await config.getPeersList(force=True)
         
-        peers = await Configurations[configuration_name].getPeersList()
+        peers = await config.getPeersList()
+        peers_json = await asyncio.gather(*[peer.toJson() for peer in peers])
         return StandardResponse(
             status=True,
             message="Backup restored successfully",
             data={
-                "configuration": Configurations[configuration_name].toJson(),
-                "peers": [peer.toJson() for peer in peers]
+                "configuration": await Configurations[configuration_name].toJson(),
+                "peers": peers_json
             }
         )
         

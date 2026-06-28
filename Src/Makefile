@@ -175,7 +175,7 @@ endif
 # Nuitka dependencies
 nuitka-deps: python-deps
 	@echo "Installing Nuitka and build tools..."
-	$(BUILD_DIR)/venv/bin/pip install nuitka ordered-set zstandard
+	$(BUILD_DIR)/venv/bin/pip install 'nuitka>=2.0' ordered-set zstandard
 	@echo "Installing C compiler and build tools for Nuitka..."
 	if grep -q "Alpine" /etc/os-release 2>/dev/null; then \
 		apk add --no-cache gcc g++ ccache patchelf clang || true; \
@@ -229,13 +229,12 @@ py-bins: nuitka-deps
 		--onefile \
 		--standalone \
 		--follow-imports \
-		--assume-yes-for-downloads \
 		--output-dir=$(abspath $(BUILD_DIR))/dist \
 		--output-filename=wiregate \
 		--nofollow-import-to=pytest,test,unittest \
 		--python-flag=no_site \
 		--jobs=$$(nproc) \
-		wiregate.py
+		wiregate.py < /dev/null
 	
 	# Build vanguards binary with Nuitka
 	cd $(BUILD_DIR) && \
@@ -243,13 +242,12 @@ py-bins: nuitka-deps
 		--onefile \
 		--standalone \
 		--follow-imports \
-		--assume-yes-for-downloads \
 		--output-dir=$(abspath $(BUILD_DIR))/dist \
 		--output-filename=vanguards \
 		--nofollow-import-to=pytest,test,unittest \
 		--python-flag=no_site \
 		--jobs=$$(nproc) \
-		vanguards.py
+		vanguards.py < /dev/null
 else
 py-bins: python-deps
 	@echo "Building Python binaries with PyInstaller..."
@@ -272,6 +270,8 @@ py-bins: python-deps
 		--hidden-import=gunicorn.workers.sync \
 		--hidden-import=gunicorn.workers.gthread \
 		--hidden-import=wiregate.dashboard \
+		--hidden-import=wiregate.modules.DataBase.PostgresSync \
+		--collect-submodules=wiregate.modules.DataBase \
 		--distpath=$(abspath $(BUILD_DIR))/dist \
 		--name=wiregate \
 		wiregate.py

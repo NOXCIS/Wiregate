@@ -115,7 +115,8 @@ COMPOSE_PROFILES=mesh docker compose -f docker-compose.yml -f docker-compose.tes
 | `scripts/integration_test.sh` | Frontend SPA + core API + create→peer→delete CRUD smoke. |
 | `scripts/test_helpers.sh` | Shared jq-free request/assert library + compose lifecycle + client-sidecar helpers. |
 | `scripts/tests/test_rate_limit.sh` | traffic-weir rate-limit API + `tc` qdisc inspection against the live binary (optional iperf3 enforcement). |
-| `scripts/tests/traffic_weir/` | traffic-weir source-level Go unit tests (independent of the live stack). |
+| `scripts/tests/test_async_load.sh` | Async concurrency benchmark (`scripts/benchmark_async_concurrency.py`): throughput + latency (p50/p95/p99) at ramping concurrency; informational, not pass/fail. |
+| `scripts/tests/traffic_weir/` | traffic-weir Rust unit and integration tests (independent of the live stack). |
 | `docker-compose.test.yml` | Test overlay (sidecars + optional mesh node). |
 | `Dockerfile.test-client` | Alpine client image with `wireguard-tools`, `amneziawg`, and `iperf3`. |
 
@@ -186,6 +187,23 @@ docker compose -f docker-compose.yml -f docker-compose.test.yml logs --tail 50 w
 
 Common causes: Postgres/Redis not yet healthy (the runner waits up to 180s),
 port `6060` already in use, or a bad value in `.env`.
+
+### Host port unreachable after recreate
+
+After `docker compose up --force-recreate`, the host neighbour table can keep
+an `INCOMPLETE` entry for the static compose IP (`10.2.0.3`) while the veth
+MAC changed.  Symptom: `curl https://127.0.0.1:6060/api/health` times out,
+but the container healthcheck passes and in-network probes succeed.
+
+Clear the stale entry (replace `br-…` with your compose bridge from
+`ip neigh show 10.2.0.3`):
+
+```bash
+sudo ip neigh del 10.2.0.3 dev br-XXXXXXXXXXXX
+curl -sk https://127.0.0.1:6060/api/health
+```
+
+This is a host/kernel ARP cache issue, not a WireGate application failure.
 
 ### WireGuard handshake fails (multi_client / rate_limit)
 

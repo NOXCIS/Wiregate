@@ -3,7 +3,7 @@ Async Database Manager with Connection Pooling
 Provides high-performance async database operations for PostgreSQL, Redis, and SQLite.
 
 The ``AsyncSQLiteDatabaseManager`` name is kept as an alias for the canonical
-``SQLiteDatabaseManager`` (from ``sqlite_manager.py``) so existing imports
+``SQLiteDatabaseManager`` (from ``SqliteManager.py``) so existing imports
 continue to work.  The two classes were identical duplicates before the
 consolidation.
 """
@@ -17,15 +17,22 @@ import redis.asyncio as aioredis
 from ..Config import (
     redis_host, redis_port, redis_db, redis_password,
     postgres_host, postgres_port, postgres_db, postgres_user, postgres_password, postgres_ssl_mode,
-    DASHBOARD_TYPE,
 )
-from .validation import DatabaseError, validate_table_name, validate_column_name, db_serialize_data, db_deserialize_data
-from .sqlite_manager import SQLiteDatabaseManager
+from .Validation import (
+    DatabaseError,
+    validate_table_name,
+    validate_column_name,
+    db_serialize_data,
+    db_deserialize_data,
+    db_coerce_query_params,
+)
+from .SqliteManager import SQLiteDatabaseManager
+from . import PostgresDdl as ddl
 
 logger = logging.getLogger('wiregate')
 
 # Backwards-compatible alias — both were identical aiosqlite wrappers before
-# the consolidation.  The canonical implementation lives in sqlite_manager.py.
+# the consolidation.  The canonical implementation lives in SqliteManager.py.
 AsyncSQLiteDatabaseManager = SQLiteDatabaseManager
 
 
@@ -53,10 +60,46 @@ class AsyncDatabaseManager:
         # Initialize connections
         self.pg_pool = None
         self.redis = None
+        self._redis_client = None  # Cached async Redis client (reused across operations)
         
         # Cache settings
-        self.cache_ttl = 300  # 5 minutes default TTL
+        self.cache_ttl = 300          # 5 minutes default per-record TTL
+        self.table_cache_ttl = 30     # 30 seconds for table-level caches (e.g. get_all_records)
         self.cache_enabled = True
+        
+    @property
+    def redis_client(self):
+        """Backward-compatible sync Redis accessor for legacy callers.
+
+        Returns a raw sync ``redis.Redis`` client built from the same
+        connection parameters.  Prefer the async ``redis`` pool in new code.
+        """
+        try:
+            import redis as sync_redis
+            return sync_redis.Redis(
+                host=self.redis_config['host'],
+                port=self.redis_config['port'],
+                db=self.redis_config['db'],
+                password=self.redis_config['password'],
+                decode_responses=True,
+                socket_connect_timeout=5,
+                socket_timeout=5,
+            )
+        except Exception:
+            return None
+
+    async def _get_redis(self):
+        """Return (and cache) a single async Redis client backed by the pool.
+
+        Avoids the per-operation construct-and-close overhead that added
+        ~1-2 ms to every cache get/set/invalidate call.
+        """
+        if self._redis_client is not None:
+            return self._redis_client
+        if not self.redis:
+            return None
+        self._redis_client = aioredis.Redis(connection_pool=self.redis)
+        return self._redis_client
         
     async def init_postgres_pool(self):
         """Initialize PostgreSQL connection pool"""
@@ -69,7 +112,7 @@ class AsyncDatabaseManager:
                 password=self.postgres_config['password'],
                 ssl=self.postgres_config['ssl'],
                 min_size=10,
-                max_size=20,
+                max_size=40,
                 command_timeout=60,
                 server_settings={
                     'jit': 'off'  # Disable JIT for better performance with small queries
@@ -89,10 +132,9 @@ class AsyncDatabaseManager:
                 socket_connect_timeout=5,
                 socket_timeout=5
             )
-            # Test connection
-            redis_client = aioredis.Redis(connection_pool=self.redis)
-            await redis_client.ping()
-            await redis_client.close()
+            # Test connection via the cached client
+            r = await self._get_redis()
+            await r.ping()
             logger.info("Successfully created async Redis connection pool")
         except Exception as e:
             logger.error(f"Failed to create async Redis pool: {e}")
@@ -105,6 +147,10 @@ class AsyncDatabaseManager:
         if record_id:
             return f"wiregate:cache:{table_name}:{record_id}"
         return f"wiregate:cache:{table_name}"
+
+    async def _get_table_cache_key(self, table_name: str) -> str:
+        """Generate Redis cache key for a full-table snapshot (used by get_all_records)."""
+        return f"wiregate:cache:{table_name}:__all__"
     
     async def _get_from_cache(self, cache_key: str) -> Optional[Dict[str, Any]]:
         """Get data from Redis cache"""
@@ -112,9 +158,8 @@ class AsyncDatabaseManager:
             return None
         
         try:
-            redis_client = aioredis.Redis(connection_pool=self.redis)
-            cached_data = await redis_client.get(cache_key)
-            await redis_client.close()
+            r = await self._get_redis()
+            cached_data = await r.get(cache_key)
             if cached_data:
                 return json.loads(cached_data)
         except Exception as e:
@@ -128,9 +173,8 @@ class AsyncDatabaseManager:
         
         try:
             ttl = ttl or self.cache_ttl
-            redis_client = aioredis.Redis(connection_pool=self.redis)
-            await redis_client.setex(cache_key, ttl, json.dumps(data))
-            await redis_client.close()
+            r = await self._get_redis()
+            await r.setex(cache_key, ttl, json.dumps(data))
             return True
         except Exception as e:
             logger.debug(f"Cache write error for key {cache_key}: {e}")
@@ -142,18 +186,15 @@ class AsyncDatabaseManager:
             return False
         
         try:
-            redis_client = aioredis.Redis(connection_pool=self.redis)
+            r = await self._get_redis()
             if record_id:
-                # Invalidate specific record
                 cache_key = await self.get_cache_key(table_name, record_id)
-                await redis_client.delete(cache_key)
+                await r.delete(cache_key)
             else:
-                # Invalidate all records for table
                 pattern = f"wiregate:cache:{table_name}:*"
-                keys = await redis_client.keys(pattern)
+                keys = await r.keys(pattern)
                 if keys:
-                    await redis_client.delete(*keys)
-            await redis_client.close()
+                    await r.delete(*keys)
             return True
         except Exception as e:
             logger.debug(f"Cache invalidation error for {table_name}:{record_id}: {e}")
@@ -255,6 +296,12 @@ class AsyncDatabaseManager:
                 cache_key = await self.get_cache_key(safe_table_name, record_id)
                 await self._set_cache(cache_key, data)
                 
+                # Invalidate the table-level snapshot cache
+                table_cache_key = await self._get_table_cache_key(safe_table_name)
+                r = await self._get_redis()
+                if r:
+                    await r.delete(table_cache_key)
+                
                 return True
         except ValueError as e:
             logger.error(f"Invalid table name: {e}")
@@ -297,6 +344,12 @@ class AsyncDatabaseManager:
                 # Invalidate cache for this record
                 await self._invalidate_cache(safe_table_name, record_id)
                 
+                # Invalidate the table-level snapshot cache
+                table_cache_key = await self._get_table_cache_key(safe_table_name)
+                r = await self._get_redis()
+                if r:
+                    await r.delete(table_cache_key)
+                
                 return True
         except ValueError as e:
             logger.error(f"Invalid table name: {e}")
@@ -304,6 +357,100 @@ class AsyncDatabaseManager:
         except Exception as e:
             logger.error(f"Failed to update record {record_id} in {table_name}: {e}")
             raise DatabaseError(f"Failed to update record: {e}")
+
+    async def update_records_batch(
+        self,
+        table_name: str,
+        updates: List[tuple[str, Dict[str, Any]]],
+        key_column: str = "id",
+        invalidate_cache: bool = True,
+    ) -> bool:
+        """Update many records in one transaction with optional single cache flush."""
+        if not updates:
+            return True
+        try:
+            safe_table_name = validate_table_name(table_name)
+            safe_key_column = validate_column_name(key_column)
+
+            async with self.pg_pool.acquire() as conn:
+                async with conn.transaction():
+                    for record_id, data in updates:
+                        serialized_data = self._serialize_data_for_db(data)
+                        set_clauses = []
+                        values = []
+                        for i, (field, value) in enumerate(serialized_data.items()):
+                            set_clauses.append(f'"{field}" = ${i + 1}')
+                            values.append(value)
+                        values.append(record_id)
+                        update_sql = f'''
+                            UPDATE "{safe_table_name}"
+                            SET {", ".join(set_clauses)}
+                            WHERE "{safe_key_column}" = ${len(values)}
+                        '''
+                        await conn.execute(update_sql, *values)
+
+            if invalidate_cache:
+                table_cache_key = await self._get_table_cache_key(safe_table_name)
+                r = await self._get_redis()
+                if r:
+                    await r.delete(table_cache_key)
+                for record_id, _ in updates:
+                    await self._invalidate_cache(safe_table_name, record_id)
+            return True
+        except ValueError as e:
+            logger.error(f"Invalid table name: {e}")
+            raise DatabaseError(str(e))
+        except Exception as e:
+            logger.error(f"Failed to batch update records in {table_name}: {e}")
+            raise DatabaseError(f"Failed to batch update records: {e}")
+
+    async def bulk_insert_records(
+        self,
+        table_name: str,
+        records: List[tuple[str, Dict[str, Any]]],
+        key_column: str = "id",
+        invalidate_cache: bool = True,
+    ) -> bool:
+        """Insert many records in one transaction with optional single cache flush."""
+        if not records:
+            return True
+        try:
+            safe_table_name = validate_table_name(table_name)
+            safe_key_column = validate_column_name(key_column)
+
+            first_record = dict(records[0][1])
+            first_record[key_column] = records[0][0]
+            serialized_first = self._serialize_data_for_db(first_record)
+            columns = list(serialized_first.keys())
+            placeholders = [f'${i + 1}' for i in range(len(columns))]
+            insert_sql = f'''
+                INSERT INTO "{safe_table_name}" ({", ".join([f'"{col}"' for col in columns])})
+                VALUES ({", ".join(placeholders)})
+                ON CONFLICT ("{safe_key_column}") DO UPDATE SET
+                {", ".join([f'"{col}" = EXCLUDED."{col}"' for col in columns if col != safe_key_column])}
+            '''
+
+            async with self.pg_pool.acquire() as conn:
+                async with conn.transaction():
+                    for record_id, data in records:
+                        record_data = dict(data)
+                        record_data[key_column] = record_id
+                        serialized_data = self._serialize_data_for_db(record_data)
+                        values = [serialized_data[col] for col in columns]
+                        await conn.execute(insert_sql, *values)
+
+            if invalidate_cache:
+                table_cache_key = await self._get_table_cache_key(safe_table_name)
+                r = await self._get_redis()
+                if r:
+                    await r.delete(table_cache_key)
+            return True
+        except ValueError as e:
+            logger.error(f"Invalid table name: {e}")
+            raise DatabaseError(str(e))
+        except Exception as e:
+            logger.error(f"Failed to bulk insert records into {table_name}: {e}")
+            raise DatabaseError(f"Failed to bulk insert records: {e}")
     
     async def delete_record(self, table_name: str, record_id: str, key_column: str = "id") -> bool:
         """Delete a record by its key column (defaults to "id")."""
@@ -318,6 +465,12 @@ class AsyncDatabaseManager:
                 
                 # Invalidate cache for this record
                 await self._invalidate_cache(safe_table_name, record_id)
+                
+                # Invalidate the table-level snapshot cache
+                table_cache_key = await self._get_table_cache_key(safe_table_name)
+                r = await self._get_redis()
+                if r:
+                    await r.delete(table_cache_key)
                 
                 return result.split()[-1] == '1'  # Check if any rows were affected
         except ValueError as e:
@@ -360,26 +513,37 @@ class AsyncDatabaseManager:
             raise DatabaseError(f"Failed to get record: {e}")
     
     async def get_all_records(self, table_name: str) -> List[Dict[str, Any]]:
-        """Get all records from a table (PostgreSQL with optional caching)"""
+        """Get all records from a table, with table-level Redis read-through cache.
+
+        The table snapshot is cached under a ``__all__`` key with a short TTL
+        (table_cache_ttl, default 30 s).  This avoids a full PostgreSQL scan on
+        every poll iteration of the background job loop."""
         try:
-            # Validate table name to prevent SQL injection
             safe_table_name = validate_table_name(table_name)
-            
+
+            # Try the table-level cache first
+            table_cache_key = await self._get_table_cache_key(safe_table_name)
+            cached = await self._get_from_cache(table_cache_key)
+            if cached is not None:
+                return cached
+
             async with self.pg_pool.acquire() as conn:
                 rows = await conn.fetch(f'SELECT * FROM "{safe_table_name}"')
-                
+
                 records = []
                 for row in rows:
                     data = dict(row)
                     deserialized_data = self._deserialize_data_from_db(data)
                     records.append(deserialized_data)
-                    
-                    # Cache individual records
+
+                    # Also warm the per-record cache for individual lookups
                     record_id = deserialized_data.get('id')
                     if record_id:
-                        cache_key = await self.get_cache_key(safe_table_name, record_id)
-                        await self._set_cache(cache_key, deserialized_data)
-                
+                        record_cache_key = await self.get_cache_key(safe_table_name, record_id)
+                        await self._set_cache(record_cache_key, deserialized_data)
+
+                # Cache the full table snapshot
+                await self._set_cache(table_cache_key, records, ttl=self.table_cache_ttl)
                 return records
         except ValueError as e:
             logger.error(f"Invalid table name: {e}")
@@ -391,6 +555,9 @@ class AsyncDatabaseManager:
     async def close_connections(self):
         """Close database connections"""
         try:
+            if self._redis_client:
+                await self._redis_client.close()
+                self._redis_client = None
             if self.pg_pool:
                 await self.pg_pool.close()
             if self.redis:
@@ -402,57 +569,449 @@ class AsyncDatabaseManager:
         """Alias for ``close_connections()`` — matches the interface of ``SQLiteDatabaseManager``."""
         await self.close_connections()
 
+    # =========================================================================
+    # Table management
+    # =========================================================================
 
-# Global async database manager instance
-_async_db_manager = None
+    async def table_exists(self, table_name: str) -> bool:
+        """Check if table exists in PostgreSQL."""
+        try:
+            safe_table_name = validate_table_name(table_name)
+            async with self.pg_pool.acquire() as conn:
+                row = await conn.fetchrow(ddl.TABLE_EXISTS_SQL, safe_table_name)
+                return row[0]
+        except ValueError as e:
+            logger.error(f"Invalid table name: {e}")
+            raise DatabaseError(str(e))
+        except Exception as e:
+            logger.error(f"Failed to check if table {table_name} exists: {e}")
+            raise DatabaseError(f"Failed to check table existence: {e}")
 
-async def get_async_db_manager():
-    """Get or create the global async database manager instance.
+    async def drop_table(self, table_name: str) -> bool:
+        """Drop a table from PostgreSQL."""
+        try:
+            safe_table_name = validate_table_name(table_name)
+            async with self.pg_pool.acquire() as conn:
+                await conn.execute(f'DROP TABLE IF EXISTS "{safe_table_name}" CASCADE')
+                await self._invalidate_cache(safe_table_name)
+                logger.debug(f"Dropped table {safe_table_name}")
+                return True
+        except ValueError as e:
+            logger.error(f"Invalid table name: {e}")
+            raise DatabaseError(str(e))
+        except Exception as e:
+            logger.error(f"Failed to drop table {table_name}: {e}")
+            raise DatabaseError(f"Failed to drop table: {e}")
 
-    In **simple** mode, returns the canonical ``SQLiteDatabaseManager``
-    (from ``sqlite_manager.py``) after calling its async ``_init_sqlite()``.
+    async def drop_tables(self, table_names: list) -> bool:
+        """Drop multiple PostgreSQL tables in one round-trip."""
+        if not table_names:
+            return True
+        try:
+            safe_names = [validate_table_name(name) for name in table_names]
+            drop_sql = ', '.join(f'"{name}"' for name in safe_names)
+            drop_sql = f'DROP TABLE IF EXISTS {drop_sql} CASCADE'
+            async with self.pg_pool.acquire() as conn:
+                await conn.execute(drop_sql)
+                for name in safe_names:
+                    await self._invalidate_cache(name)
+                logger.debug(f"Dropped tables: {', '.join(table_names)}")
+                return True
+        except ValueError as e:
+            logger.error(f"Invalid table name: {e}")
+            raise DatabaseError(str(e))
+        except Exception as e:
+            logger.error(f"Failed to drop tables {table_names}: {e}")
+            raise DatabaseError(f"Failed to drop tables: {e}")
 
-    In **scale** mode, returns an ``AsyncDatabaseManager`` with connection
-    pools for both PostgreSQL (asyncpg) and Redis (redis.asyncio).
-    """
-    global _async_db_manager
-    if _async_db_manager is None:
-        if DASHBOARD_TYPE.lower() == 'simple':
-            logger.info("Using async SQLite database manager (simple mode)")
-            _async_db_manager = SQLiteDatabaseManager()
-            await _async_db_manager._init_sqlite()
-        else:
-            logger.info("Using async PostgreSQL + Redis database manager (scale mode)")
-            _async_db_manager = AsyncDatabaseManager()
-            await _async_db_manager.init_postgres_pool()
-            await _async_db_manager.init_redis_pool()
-    return _async_db_manager
+    async def execute_query(self, query: str, params: tuple = None) -> list:
+        """Execute a custom query and return rows as dicts.
 
+        Supports ``%s`` placeholders (psycopg2-style) which are automatically
+        converted to ``$1``, ``$2``, ...  for asyncpg compatibility.
+        """
+        try:
+            bound = db_coerce_query_params(params) if params else ()
+            sql = query
+            if bound:
+                idx = 0
+                while '%s' in sql:
+                    idx += 1
+                    sql = sql.replace('%s', f'${idx}', 1)
+            async with self.pg_pool.acquire() as conn:
+                stripped = sql.lstrip()
+                if stripped[:6].upper() in ('SELECT', 'WITH ') or stripped.upper().startswith('SHOW '):
+                    rows = await conn.fetch(sql, *bound)
+                    return [dict(row) for row in rows]
+                await conn.execute(sql, *bound)
+                return []
+        except Exception as e:
+            logger.error(f"Failed to execute query: {e}")
+            raise DatabaseError(f"Failed to execute query: {e}") from e
 
-async def init_async_db():
-    """Initialize the async database manager (called from FastAPI lifespan).
+    async def search_records(self, table_name: str, conditions: dict) -> list:
+        """Search records based on conditions using PostgreSQL."""
+        try:
+            safe_table_name = validate_table_name(table_name)
+            async with self.pg_pool.acquire() as conn:
+                where_clauses = []
+                values = []
+                for i, (field, value) in enumerate(conditions.items()):
+                    safe_field = validate_column_name(field)
+                    where_clauses.append(f'"{safe_field}" = ${i+1}')
+                    values.append(value)
+                where_sql = ' AND '.join(where_clauses) if where_clauses else '1=1'
+                search_sql = f'SELECT * FROM "{safe_table_name}" WHERE {where_sql}'
+                rows = await conn.fetch(search_sql, *values)
+                records = []
+                for row in rows:
+                    data = dict(row)
+                    deserialized_data = self._deserialize_data_from_db(data)
+                    records.append(deserialized_data)
+                    record_id = deserialized_data.get('id')
+                    if record_id:
+                        cache_key = await self.get_cache_key(safe_table_name, record_id)
+                        await self._set_cache(cache_key, deserialized_data)
+                return records
+        except ValueError as e:
+            logger.error(f"Invalid table name: {e}")
+            raise DatabaseError(str(e))
+        except Exception as e:
+            logger.error(f"Failed to search records in {table_name}: {e}")
+            raise DatabaseError(f"Failed to search records: {e}")
 
-    On failure, installs a ``NoOpAsyncManager`` stub so the application can
-    continue running with degraded database functionality rather than crashing.
-    """
-    try:
-        manager = await get_async_db_manager()
-        if isinstance(manager, SQLiteDatabaseManager):
-            logger.info("Async SQLite database manager initialized successfully")
-        else:
-            logger.info("Async PostgreSQL + Redis database manager initialized successfully")
-    except Exception as e:
-        logger.error(f"Failed to initialize async database manager: {e}")
-        class NoOpAsyncManager:
-            async def __getattr__(self, name):
-                if name in ('get_all_records', 'get_restricted_peers', 'get_peers'):
-                    return lambda *args, **kwargs: []
-                elif name in ('search_peer', 'get_peer'):
-                    return lambda *args, **kwargs: None
-                elif name in ('insert_peer', 'update_peer', 'delete_peer',
-                              'create_database', 'drop_database', 'migrate_database'):
-                    return lambda *args, **kwargs: True
+    async def get_table_keys(self, table_name: str) -> list:
+        """Get all record IDs for a table."""
+        try:
+            safe_table_name = validate_table_name(table_name)
+            async with self.pg_pool.acquire() as conn:
+                rows = await conn.fetch(f'SELECT id FROM "{safe_table_name}"')
+                return [row['id'] for row in rows]
+        except ValueError as e:
+            logger.error(f"Invalid table name: {e}")
+            raise DatabaseError(str(e))
+        except Exception as e:
+            logger.error(f"Failed to get table keys for {table_name}: {e}")
+            raise DatabaseError(f"Failed to get table keys: {e}")
+
+    async def delete_keys(self, keys: list) -> int:
+        """Delete multiple tables from PostgreSQL."""
+        if not keys:
+            return 0
+        try:
+            deleted_count = 0
+            async with self.pg_pool.acquire() as conn:
+                for table_name in keys:
+                    safe_table_name = validate_table_name(table_name)
+                    await conn.execute(f'DROP TABLE IF EXISTS "{safe_table_name}" CASCADE')
+                    deleted_count += 1
+            return deleted_count
+        except ValueError as e:
+            logger.error(f"Invalid table name: {e}")
+            raise DatabaseError(str(e))
+        except Exception as e:
+            logger.error(f"Error deleting tables: {e}")
+            raise DatabaseError(f"Failed to delete tables: {e}")
+
+    async def dump_table(self, table_name: str) -> list:
+        """Dump table data as SQL INSERT statements (for compatibility)."""
+        try:
+            records = await self.get_all_records(table_name)
+            sql_statements = []
+            for record in records:
+                columns = list(record.keys())
+                values = []
+                for col in columns:
+                    if record[col] is None:
+                        values.append('NULL')
+                    elif isinstance(record[col], str):
+                        escaped_value = record[col].replace("'", "''")
+                        values.append(f"'{escaped_value}'")
+                    else:
+                        values.append(f"'{record[col]}'")
+                columns_quoted = ", ".join([f'"{col}"' for col in columns])
+                values_joined = ", ".join(values)
+                sql = f'INSERT INTO "{table_name}" ({columns_quoted}) VALUES ({values_joined});'
+                sql_statements.append(sql)
+            return sql_statements
+        except Exception as e:
+            logger.error(f"Failed to dump table {table_name}: {e}")
+            return []
+
+    async def import_sql_statements(self, sql_statements: list) -> bool:
+        """Import SQL statements into PostgreSQL."""
+        try:
+            async with self.pg_pool.acquire() as conn:
+                for sql in sql_statements:
+                    if sql.strip().startswith('INSERT INTO'):
+                        try:
+                            await conn.execute(sql)
+                        except Exception as e:
+                            logger.warning(f"Failed to execute SQL statement: {sql[:100]}... Error: {e}")
+                            continue
+                logger.debug(f"Imported {len(sql_statements)} SQL statements")
+                return True
+        except Exception as e:
+            logger.error(f"Failed to import SQL statements: {e}")
+            return False
+
+    # =========================================================================
+    # PeerJobs / PeerJobLogs tables
+    # =========================================================================
+
+    async def create_jobs_table(self) -> bool:
+        """Create jobs table in PostgreSQL."""
+        try:
+            return await self.create_table('PeerJobs', ddl.PEER_JOBS_SCHEMA)
+        except Exception as e:
+            logger.error(f"Failed to create jobs table: {e}")
+            return False
+
+    async def create_logs_table(self) -> bool:
+        """Create logs table in PostgreSQL."""
+        try:
+            return await self.create_table('PeerJobLogs', ddl.PEER_JOB_LOGS_SCHEMA)
+        except Exception as e:
+            logger.error(f"Failed to create logs table: {e}")
+            return False
+
+    # =========================================================================
+    # Brute force protection
+    # =========================================================================
+
+    async def _ensure_brute_force_table(self) -> bool:
+        """Ensure brute_force_attempts table exists in PostgreSQL."""
+        try:
+            async with self.pg_pool.acquire() as conn:
+                await conn.execute(ddl.BRUTE_FORCE_CREATE_SQL)
+            return True
+        except Exception as e:
+            logger.error(f"Failed to create brute force table: {e}")
+            return False
+
+    async def get_brute_force_attempts(self, identifier: str) -> dict:
+        """Get brute force attempts for an identifier (truly async)."""
+        try:
+            await self._ensure_brute_force_table()
+            async with self.pg_pool.acquire() as conn:
+                row = await conn.fetchrow(ddl.BRUTE_FORCE_GET_SQL, identifier)
+                if row:
+                    return dict(row)
+                return {'attempts': 0, 'locked_until': None, 'last_attempt': None}
+        except Exception as e:
+            logger.error(f"Failed to get brute force attempts: {e}")
+            return {'attempts': 0, 'locked_until': None, 'last_attempt': None}
+
+    async def record_brute_force_attempt(self, identifier: str, max_attempts: int, lockout_time: int) -> bool:
+        """Record a brute force attempt (truly async)."""
+        try:
+            await self._ensure_brute_force_table()
+            async with self.pg_pool.acquire() as conn:
+                # Check existing
+                existing = await conn.fetchrow(
+                    "SELECT attempts FROM brute_force_attempts WHERE identifier = $1",
+                    identifier,
+                )
+                if existing:
+                    attempts = existing['attempts'] + 1
+                    await conn.execute(
+                        ddl.BRUTE_FORCE_UPSERT_SQL,
+                        identifier, attempts,
+                    )
                 else:
-                    return lambda *args, **kwargs: None
+                    attempts = 1
+                    await conn.execute(
+                        ddl.BRUTE_FORCE_UPSERT_SQL,
+                        identifier, attempts,
+                    )
+                # Set lockout if max reached
+                if attempts >= max_attempts:
+                    await conn.execute(ddl.BRUTE_FORCE_SET_LOCKOUT_SQL, lockout_time, identifier)
+                return True
+        except Exception as e:
+            logger.error(f"Failed to record brute force attempt: {e}")
+            return False
 
-        _async_db_manager = NoOpAsyncManager()
+    async def clear_brute_force_attempts(self, identifier: str) -> bool:
+        """Clear brute force attempts for successful authentication (truly async)."""
+        try:
+            await self._ensure_brute_force_table()
+            async with self.pg_pool.acquire() as conn:
+                await conn.execute(ddl.BRUTE_FORCE_DELETE_SQL, identifier)
+                return True
+        except Exception as e:
+            logger.error(f"Failed to clear brute force attempts: {e}")
+            return False
+
+    async def cleanup_expired_brute_force(self) -> int:
+        """Clean up expired brute force records (truly async)."""
+        try:
+            await self._ensure_brute_force_table()
+            async with self.pg_pool.acquire() as conn:
+                result = await conn.execute(ddl.BRUTE_FORCE_CLEANUP_SQL)
+                # asyncpg execute result: "DELETE N"
+                parts = result.split()
+                return int(parts[-1]) if parts[-1].isdigit() else 0
+        except Exception as e:
+            logger.error(f"Failed to cleanup expired brute force records: {e}")
+            return 0
+
+    # =========================================================================
+    # TLS Pipe Routes Table Methods
+    # =========================================================================
+
+    async def _ensure_tlspipe_routes_table(self) -> bool:
+        """Ensure tlspipe_routes table exists for shared TLS pipe persistence."""
+        try:
+            async with self.pg_pool.acquire() as conn:
+                row = await conn.fetchrow(ddl.TABLE_EXISTS_SQL, ddl.TLSPIPE_ROUTES_TABLE_NAME)
+                exists = row[0]
+                if exists:
+                    # Check for primary key
+                    pk = await conn.fetchrow("""
+                        SELECT EXISTS (
+                            SELECT FROM information_schema.table_constraints
+                            WHERE table_name = 'tlspipe_routes'
+                            AND constraint_type = 'PRIMARY KEY'
+                        )
+                    """)
+                    if not pk[0]:
+                        logger.info("Recreating tlspipe_routes table with proper primary key")
+                        await conn.execute("DROP TABLE IF EXISTS tlspipe_routes")
+                        exists = False
+                if not exists:
+                    await conn.execute(ddl.TLSPIPE_ROUTES_CREATE_SQL)
+                    logger.info("Created tlspipe_routes table")
+                return True
+        except Exception as e:
+            logger.error(f"Failed to ensure tlspipe_routes table: {e}")
+            return False
+
+    async def save_tlspipe_route(self, config_name: str, password_encrypted: str,
+                                  wireguard_port: int, tls_server_name: str = None) -> bool:
+        """Save or update a TLS pipe route."""
+        try:
+            await self._ensure_tlspipe_routes_table()
+            async with self.pg_pool.acquire() as conn:
+                await conn.execute(ddl.TLSPIPE_ROUTES_UPSERT_SQL,
+                                   config_name, password_encrypted, wireguard_port, tls_server_name)
+                logger.debug(f"Saved TLS pipe route for {config_name}")
+                return True
+        except Exception as e:
+            logger.error(f"Failed to save TLS pipe route: {e}")
+            return False
+
+    async def get_tlspipe_route(self, config_name: str) -> dict | None:
+        """Get a TLS pipe route by config name."""
+        try:
+            await self._ensure_tlspipe_routes_table()
+            async with self.pg_pool.acquire() as conn:
+                row = await conn.fetchrow(ddl.TLSPIPE_ROUTES_GET_SQL, config_name)
+                return dict(row) if row else None
+        except Exception as e:
+            logger.error(f"Failed to get TLS pipe route: {e}")
+            return None
+
+    async def get_all_tlspipe_routes(self) -> list:
+        """Get all enabled TLS pipe routes."""
+        try:
+            await self._ensure_tlspipe_routes_table()
+            async with self.pg_pool.acquire() as conn:
+                rows = await conn.fetch(ddl.TLSPIPE_ROUTES_GET_ALL_SQL)
+                return [dict(row) for row in rows]
+        except Exception as e:
+            logger.error(f"Failed to get all TLS pipe routes: {e}")
+            return []
+
+    async def delete_tlspipe_route(self, config_name: str) -> bool:
+        """Delete a TLS pipe route."""
+        try:
+            await self._ensure_tlspipe_routes_table()
+            async with self.pg_pool.acquire() as conn:
+                await conn.execute(ddl.TLSPIPE_ROUTES_DELETE_SQL, config_name)
+                logger.debug(f"Deleted TLS pipe route for {config_name}")
+                return True
+        except Exception as e:
+            logger.error(f"Failed to delete TLS pipe route: {e}")
+            return False
+
+    # =========================================================================
+    # WgTcpTunnel Routes Table Methods
+    # =========================================================================
+
+    async def _ensure_wgtcptunnel_routes_table(self) -> bool:
+        """Ensure wgtcptunnel_routes table exists for TCP tunnel persistence."""
+        try:
+            async with self.pg_pool.acquire() as conn:
+                row = await conn.fetchrow(ddl.TABLE_EXISTS_SQL, ddl.WGTCPTUNNEL_ROUTES_TABLE_NAME)
+                exists = row[0]
+                if not exists:
+                    await conn.execute(ddl.WGTCPTUNNEL_ROUTES_CREATE_SQL)
+                    logger.info("Created wgtcptunnel_routes table")
+                else:
+                    # Add TLS columns if they don't exist
+                    for column, col_type in ddl.WGTCPTUNNEL_TLS_MIGRATIONS:
+                        try:
+                            await conn.execute(f"ALTER TABLE wgtcptunnel_routes ADD COLUMN IF NOT EXISTS {column} {col_type}")
+                        except Exception:
+                            pass
+                return True
+        except Exception as e:
+            logger.error(f"Failed to ensure wgtcptunnel_routes table: {e}")
+            return False
+
+    async def save_wgtcptunnel_route(self, config_name: str, tcp_port: int,
+                                      wireguard_port: int, use_websocket: bool = False,
+                                      max_connections: int = None, max_queue_size: int = None,
+                                      use_tls: bool = False, tls_cert_path: str = None,
+                                      tls_key_path: str = None, tls_ca_path: str = None) -> bool:
+        """Save or update a wg-tcp-tunnel route."""
+        try:
+            await self._ensure_wgtcptunnel_routes_table()
+            async with self.pg_pool.acquire() as conn:
+                await conn.execute(ddl.WGTCPTUNNEL_ROUTES_UPSERT_SQL,
+                                   config_name, tcp_port, wireguard_port,
+                                   1 if use_websocket else 0,
+                                   max_connections, max_queue_size,
+                                   1 if use_tls else 0,
+                                   tls_cert_path, tls_key_path, tls_ca_path)
+                logger.debug(f"Saved wg-tcp-tunnel route for {config_name}")
+                return True
+        except Exception as e:
+            logger.error(f"Failed to save wg-tcp-tunnel route: {e}")
+            return False
+
+    async def get_wgtcptunnel_route(self, config_name: str) -> dict | None:
+        """Get a wg-tcp-tunnel route by config name."""
+        try:
+            await self._ensure_wgtcptunnel_routes_table()
+            async with self.pg_pool.acquire() as conn:
+                row = await conn.fetchrow(ddl.WGTCPTUNNEL_ROUTES_GET_SQL, config_name)
+                return dict(row) if row else None
+        except Exception as e:
+            logger.error(f"Failed to get wg-tcp-tunnel route: {e}")
+            return None
+
+    async def get_all_wgtcptunnel_routes(self) -> list:
+        """Get all enabled wg-tcp-tunnel routes."""
+        try:
+            await self._ensure_wgtcptunnel_routes_table()
+            async with self.pg_pool.acquire() as conn:
+                rows = await conn.fetch(ddl.WGTCPTUNNEL_ROUTES_GET_ALL_SQL)
+                return [dict(row) for row in rows]
+        except Exception as e:
+            logger.error(f"Failed to get all wg-tcp-tunnel routes: {e}")
+            return []
+
+    async def delete_wgtcptunnel_route(self, config_name: str) -> bool:
+        """Delete a wg-tcp-tunnel route."""
+        try:
+            await self._ensure_wgtcptunnel_routes_table()
+            async with self.pg_pool.acquire() as conn:
+                await conn.execute(ddl.WGTCPTUNNEL_ROUTES_DELETE_SQL, config_name)
+                logger.debug(f"Deleted wg-tcp-tunnel route for {config_name}")
+                return True
+        except Exception as e:
+            logger.error(f"Failed to delete wg-tcp-tunnel route: {e}")
+            return False
+

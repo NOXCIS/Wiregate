@@ -6,7 +6,7 @@ import logging
 from typing import List
 from datetime import datetime
 from ..Logger import Log
-from ..DataBase import get_redis_manager, SQLiteDatabaseManager
+from ..DataBase.Accessors import get_db
 
 # Set up logger
 logger = logging.getLogger(__name__)
@@ -14,15 +14,13 @@ logger = logging.getLogger(__name__)
 class PeerJobLogger:
     def __init__(self):
         self.db_manager = None
-        self._is_sqlite = False
         self.logs: List[Log] = []
         self._init_done = False
         
     async def _ensure_initialized(self):
         """Ensure database manager is initialized"""
         if not self._init_done:
-            self.db_manager = await get_redis_manager()
-            self._is_sqlite = isinstance(self.db_manager, SQLiteDatabaseManager)
+            self.db_manager = await get_db()
             await self._initialize_database()
             self._init_done = True
         
@@ -30,14 +28,9 @@ class PeerJobLogger:
         """Initialize database tables for logs"""
         try:
             # Ensure logs table exists
-            if isinstance(self.db_manager, SQLiteDatabaseManager):
-                if not await self.db_manager.table_exists('PeerJobLogs'):
-                    logger.info("Creating PeerJobLogs table...")
-                    await self.db_manager.create_logs_table()
-            else:
-                if not self.db_manager.table_exists('PeerJobLogs'):
-                    logger.info("Creating PeerJobLogs table...")
-                    self.db_manager.create_logs_table()
+            if not await self.db_manager.table_exists('PeerJobLogs'):
+                logger.info("Creating PeerJobLogs table...")
+                await self.db_manager.create_logs_table()
             logger.debug("PeerJobLogs table ready")
         except Exception as e:
             logger.error(f"Failed to initialize database: {e}")
@@ -59,10 +52,7 @@ class PeerJobLogger:
             }
             
             # Save to database
-            if isinstance(self.db_manager, SQLiteDatabaseManager):
-                await self.db_manager.insert_record('PeerJobLogs', log_id, log_data)
-            else:
-                self.db_manager.insert_record('PeerJobLogs', log_id, log_data)
+            await self.db_manager.insert_record('PeerJobLogs', log_id, log_data)
             
             return True
         except Exception as e:
@@ -78,10 +68,7 @@ class PeerJobLogger:
             allJobsID = [x.JobID for x in allJobs]
             
             # Get all logs from database
-            if isinstance(self.db_manager, SQLiteDatabaseManager):
-                records = await self.db_manager.get_all_records('PeerJobLogs')
-            else:
-                records = self.db_manager.get_all_records('PeerJobLogs')
+            records = await self.db_manager.get_all_records('PeerJobLogs')
             
             for record in records:
                 try:

@@ -28,12 +28,20 @@ echo ""
 
 # ── Isolated config so we can prove the stream reflects real live state ──────
 cfg="TSSE_$(date +%s | cut -c6-)"
-octet=$(( $(date +%s) % 250 + 1 ))
 created=0
-api POST "/api/addConfiguration" \
-    "{\"ConfigurationName\":\"${cfg}\",\"Address\":\"10.${octet}.0.1/24\",\"ListenPort\":$(( 54800 + (RANDOM % 600) )),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
-if [ "$HTTP_STATUS" = "200" ] && [ "$(json_status)" = "true" ]; then
-    created=1
+attempt=0
+while [ "$attempt" -lt 8 ]; do
+    octet=$(( 100 + (RANDOM % 140) ))
+    api POST "/api/addConfiguration" \
+        "{\"ConfigurationName\":\"${cfg}\",\"Address\":\"10.${octet}.0.1/24\",\"ListenPort\":$(( 54800 + (RANDOM % 600) )),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
+    if [ "$HTTP_STATUS" = "200" ] && [ "$(json_status)" = "true" ]; then
+        created=1
+        break
+    fi
+    attempt=$((attempt + 1))
+    sleep 1
+done
+if [ "$created" = "1" ]; then
     sleep 1
     echo "Created isolated config: $cfg"
 else

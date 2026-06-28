@@ -31,14 +31,44 @@ run() {
     echo
 }
 
+tc_run_docker() {
+    local image="${WG_RUST_TC_IMAGE:-rust:1-slim-trixie}"
+    docker run --rm \
+        --cap-add NET_ADMIN --cap-add SYS_MODULE \
+        -v /lib/modules:/lib/modules:ro \
+        -v "$rust_root":/src:ro \
+        "$image" \
+        sh -c 'set -e
+            apt-get update -qq && apt-get install -y -qq --no-install-recommends iproute2 kmod >/dev/null 2>&1
+            mkdir -p /work
+            tar -C /src --exclude=./target --exclude=./.git -cf - . | tar -C /work -xf -
+            cd /work
+            cargo test -p traffic-weir --features linux-tc -- --test-threads=1'
+}
+
 # Portable unit tests (run everywhere).
 run "Unit tests (all crates)"      cargo test --workspace --quiet
-# tc/IFB integration + security suites (Linux + root + tc only).
-if [[ "$(uname -s)" == "Linux" ]]; then
-    run "Integration + security (linux-tc)" \
-        cargo test -p traffic-weir --features linux-tc --quiet
-else
+
+# tc/IFB integration + security suites (Linux + CAP_NET_ADMIN only).
+if [[ "${WG_RUST_TC:-1}" = "0" ]]; then
+    echo "Skipping linux-tc tests: WG_RUST_TC=0"
+elif [[ "$(uname -s)" != "Linux" ]]; then
     echo "Skipping linux-tc tests: not running on Linux"
+elif [[ "$(id -u)" = "0" ]] && command -v tc >/dev/null 2>&1; then
+    run "Integration + security (linux-tc, direct root)" \
+        cargo test -p traffic-weir --features linux-tc --quiet -- --test-threads=1
+elif command -v docker >/dev/null 2>&1; then
+    echo "== Integration + security (linux-tc, docker NET_ADMIN) =="
+    if tc_run_docker; then
+        echo "PASS: Integration + security (linux-tc, docker NET_ADMIN)"
+        PASSED+=("Integration + security (linux-tc, docker NET_ADMIN)")
+    else
+        echo "FAIL: Integration + security (linux-tc, docker NET_ADMIN)"
+        FAILED+=("Integration + security (linux-tc, docker NET_ADMIN)")
+    fi
+    echo
+else
+    echo "Skipping linux-tc tests: needs root, docker, or WG_RUST_TC=0"
 fi
 
 echo "=================================================="

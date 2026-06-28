@@ -3,6 +3,7 @@ WebSocket Real-Time Update endpoints.
 
 Extracted from core_api.py: lines 2593-2997.
 """
+import asyncio
 import logging
 import json
 import time
@@ -180,7 +181,20 @@ class SecureWebSocketManager:
             del self.connection_rates[websocket]
     
     async def broadcast(self, channel: str, data: dict, exclude: Optional[WebSocket] = None):
-        """Broadcast message to all connections in channel"""
+        """Broadcast message to local connections and fan out to peer workers."""
+        await self.broadcast_local(channel, data, exclude=exclude)
+        try:
+            from ...modules.CORE.WorkerCoordination import (
+                is_coordination_enabled,
+                publish_ws_broadcast,
+            )
+            if is_coordination_enabled():
+                await publish_ws_broadcast(channel, data)
+        except Exception as exc:
+            logger.debug("Cross-worker WS broadcast skipped: %s", exc)
+
+    async def broadcast_local(self, channel: str, data: dict, exclude: Optional[WebSocket] = None):
+        """Broadcast message to connections on this worker only."""
         if channel not in self.active_connections:
             return
         
@@ -341,7 +355,9 @@ async def _send_initial_channel_data(websocket: WebSocket, channel: str, request
     """Send initial data when client subscribes to a channel"""
     try:
         if channel == "configurations":
-            configs = [config.toJson() for config in Configurations.values()]
+            configs = await asyncio.gather(
+                *[config.toJson() for config in Configurations.values()]
+            )
             await websocket.send_json({
                 "type": "configurations",
                 "data": configs,
@@ -361,7 +377,7 @@ async def _send_initial_channel_data(websocket: WebSocket, channel: str, request
             if config_name and config_name in Configurations:
                 config = Configurations[config_name]
                 peers = await config.getPeersList()
-                peers_json = [peer.toJson() for peer in peers]
+                peers_json = await asyncio.gather(*[peer.toJson() for peer in peers])
                 await websocket.send_json({
                     "type": "peer_list",
                     "configurationName": config_name,

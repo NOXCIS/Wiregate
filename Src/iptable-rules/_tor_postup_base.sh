@@ -49,3 +49,18 @@ iptables -t nat -A $CHAIN_NAME -o lo -j RETURN
 iptables -A INPUT -j $CHAIN_NAME
 iptables -A OUTPUT -j $CHAIN_NAME
 iptables -A FORWARD -j $CHAIN_NAME
+
+# Drop invalid TCP FIN/ACK and RST/ACK packets not from loopback.
+# Skipped in TESTING_MODE: proxied dashboard traffic (docker publish :6060) is
+# not loopback and these rules break TLS handshakes from the test host.
+tor_drop_invalid_tcp_acks() {
+    local chain="${1:-OUTPUT}"
+    if [[ "${TESTING_MODE:-}" == "true" ]]; then
+        return 0
+    fi
+    if [ -f /WireGate/.testing_mode ]; then
+        return 0
+    fi
+    iptables -A "$chain" ! -o lo ! -d 127.0.0.1 ! -s 127.0.0.1 -p tcp --tcp-flags ACK,FIN ACK,FIN -j DROP
+    iptables -A "$chain" ! -o lo ! -d 127.0.0.1 ! -s 127.0.0.1 -p tcp --tcp-flags ACK,RST ACK,RST -j DROP
+}

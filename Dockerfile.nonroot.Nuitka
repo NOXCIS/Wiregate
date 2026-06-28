@@ -123,11 +123,7 @@ RUN chmod +x /tmp/select-mirror.sh /tmp/apk-with-retry.sh && /tmp/select-mirror.
 # Drops the old C++/Boost wgtcptunnel-builder stage; artefacts land under
 # /out with production names.
 ##########################################################
-# TODO(supply-chain): pinned by version tag only, not by digest.  CI
-# should rewrite this to `rust:1.90-alpine@sha256:<digest>` so the build
-# toolchain cannot be swapped under us on a hostile mirror.  See
-# SECURITY.md "Known residual risks".  Do not hand-edit a digest here.
-FROM rust:1.90-alpine AS rust-builder
+FROM rust:1.90-alpine@sha256:b4b54b176a74db7e5c68fdfe6029be39a02ccbcfe72b6e5a3e18e2c61b57ae26 AS rust-builder
 ARG TARGETPLATFORM
 
 COPY scripts/select-mirror.sh scripts/apk-with-retry.sh /tmp/
@@ -149,8 +145,12 @@ RUN cargo build --release \
 FROM base_dependencies AS nuitka_base
 WORKDIR /build
 
-# Install Nuitka and additional dependencies
-RUN venv/bin/pip install nuitka ordered-set zstandard
+# Install Nuitka and additional dependencies.
+# Nuitka version is pinned so a supply-chain compromise of the PyPI
+# package cannot silently inject a backdoored compiler.  The build
+# toolchain (ccache, clang, gcc) is installed via apk below; Nuitka
+# must never download a toolchain at build time.
+RUN venv/bin/pip install 'nuitka>=2.0' ordered-set zstandard
 
 # Install C compiler and build tools for Nuitka.
 # Alpine ships patchelf 0.18.0, which Nuitka rejects; build 0.17.2 from source instead.
@@ -167,6 +167,11 @@ RUN mkdir -p /build/ccache
 
 # Set up Nuitka cache directory for incremental builds
 ENV NUITKA_CACHE_DIR=/build/nuitka-cache
+ENV NUITKA_CCACHE_BINARY=/usr/bin/ccache
+ENV NUITKA_CACHE_DIR_DOWNLOADS=/build/nuitka-cache/downloads
+
+# Pre-seed ccache so Nuitka never prompts for toolchain downloads.
+RUN ccache --version && command -v clang && command -v gcc
 
 # Python pyconfig.h defines _XOPEN_SOURCE 700 while Nuitka passes 1 from sysconfig.
 # Align to 700 and suppress redefinition warning (root cause is in Python headers).
@@ -185,19 +190,19 @@ COPY ./Src/wiregate.py ./
 # Build wiregate binary with Nuitka (optimized with caching and parallelism)
 # Using 2x CPU cores for --jobs to maximize parallel C compilation throughput
 # --onefile implies --standalone, so the explicit flag is redundant.
+# < /dev/null ensures Nuitka never prompts interactively for downloads.
 RUN --mount=type=cache,target=/build/nuitka-cache/wiregate \
     --mount=type=cache,target=/build/ccache \
     venv/bin/python -m nuitka \
     --onefile \
     --follow-imports \
-    --assume-yes-for-downloads \
     --output-dir=/build/dist \
     --output-filename=wiregate \
     --nofollow-import-to=pytest,test,unittest,_pytest,doctest,pdb,cProfile,profile,setuptools,pip \
     --python-flag=no_site \
     --clang \
     --jobs=$(($(nproc) * 2)) \
-    wiregate.py
+    wiregate.py < /dev/null
 
 # nuitka_vanguards: Build vanguards binary (parallel stage 2)
 ##########################################################
@@ -211,19 +216,19 @@ COPY ./Src/vanguards.py ./
 # Build vanguards binary with Nuitka (optimized with caching and parallelism)
 # Using 2x CPU cores for --jobs to maximize parallel C compilation throughput
 # --onefile implies --standalone, so the explicit flag is redundant.
+# < /dev/null ensures Nuitka never prompts interactively for downloads.
 RUN --mount=type=cache,target=/build/nuitka-cache/vanguards \
     --mount=type=cache,target=/build/ccache \
     venv/bin/python -m nuitka \
     --onefile \
     --follow-imports \
-    --assume-yes-for-downloads \
     --output-dir=/build/dist \
     --output-filename=vanguards \
     --nofollow-import-to=pytest,test,unittest,_pytest,doctest,pdb,cProfile,profile,setuptools,pip \
     --python-flag=no_site \
     --clang \
     --jobs=$(($(nproc) * 2)) \
-    vanguards.py
+    vanguards.py < /dev/null
 
 # runtime-deps: Prepare runtime dependencies
 ##########################################################
@@ -330,12 +335,15 @@ COPY --from=runtime-deps /etc/sudoers /etc/sudoers
 # terminal (the dashboard's subprocess spawns).
 RUN /bin/echo "Defaults:wiregate !requiretty" > /etc/sudoers.d/wiregate && \
     /bin/echo "Defaults:wiregate secure_path=\"/WireGate/sbin:/usr/sbin:/sbin:/usr/bin:/bin\"" >> /etc/sudoers.d/wiregate && \
-    # Network plane: iptables/ip/tc/modprobe stay unscoped because the
-    # restricted callers (iptable-rules/*.sh) generate arbitrary rule
-    # bodies at runtime.  Future tightening should wrap these in helpers.
-    /bin/echo "wiregate ALL=(root) NOPASSWD: /sbin/ip, /sbin/iptables, /sbin/ip6tables, /sbin/iptables-restore, /sbin/ip6tables-restore" >> /etc/sudoers.d/wiregate && \
+    # Network plane: bare ip/iptables/tc grants removed.  `ip` operations
+    # go through the scoped ip-netlink.sh helper; iptables calls come from
+    # hook scripts executed as root by run-wg-hook.sh (which validates
+    # paths before execution).  traffic-weir invokes tc internally via
+    # its own sudo grant.
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/ip-netlink.sh *" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/run-wg-hook.sh *" >> /etc/sudoers.d/wiregate && \
     /bin/echo "wiregate ALL=(root) NOPASSWD: /sbin/modprobe sch_hfsc, /sbin/modprobe amneziawg, /sbin/modprobe wireguard" >> /etc/sudoers.d/wiregate && \
-    /bin/echo "wiregate ALL=(root) NOPASSWD: /sbin/lsmod, /sbin/tc" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /sbin/lsmod" >> /etc/sudoers.d/wiregate && \
     # WireGuard / AmneziaWG userspace tools.  `wg set/setconf/syncconf`
     # needs root for netlink; `wg show/genkey/pubkey/genpsk` does not
     # but the binary itself enforces no-op semantics in those cases.

@@ -25,6 +25,4 @@ iptables -t nat -I POSTROUTING -o $MASQUERADE_INTERFACE -d 10.2.0.100 -p tcp -m 
 # Masquerade WireGuard LAN Internal Services
 iptables -t nat -I POSTROUTING -o $MASQUERADE_INTERFACE -d 10.2.0.4 -p tcp -m multiport --dports 80,443 -j MASQUERADE -s $WIREGUARD_LAN
 
-# Drop invalid TCP FIN/ACK and RST/ACK packets not from loopback
-iptables -A $CHAIN_NAME ! -o lo ! -d 127.0.0.1 ! -s 127.0.0.1 -p tcp --tcp-flags ACK,FIN ACK,FIN -j DROP
-iptables -A $CHAIN_NAME ! -o lo ! -d 127.0.0.1 ! -s 127.0.0.1 -p tcp --tcp-flags ACK,RST ACK,RST -j DROP
+tor_drop_invalid_tcp_acks "$CHAIN_NAME"

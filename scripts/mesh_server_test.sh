@@ -84,8 +84,15 @@ api GET "/api/getConfigurations"
 USED_PORTS="$(printf '%s' "$HTTP_BODY" | grep -oE '"ListenPort"[[:space:]]*:[[:space:]]*[0-9]+' | grep -oE '[0-9]+$')"
 next_free_port() {
     local p="$1"
-    while printf '%s\n' "$USED_PORTS" | grep -qx "$p"; do p=$((p + 1)); done
-    echo "$p"
+    while [ "$p" -le 65535 ]; do
+        if ! printf '%s\n' "$USED_PORTS" | grep -qx "$p"; then
+            echo "$p"
+            return 0
+        fi
+        p=$((p + 1))
+    done
+    echo "ERROR: no free port in range $1-65535" >&2
+    return 1
 }
 base=51820
 octet=1
@@ -136,6 +143,7 @@ echo ""
 echo "=== Cross-node mesh (node-b, profile: mesh) ==="
 
 if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^${WG_NODE_B_CONTAINER}$"; then
+    compose_wait_service_healthy "$WG_NODE_B_CONTAINER" 120 || true
     # node-b health.
     nb_code=$(curl "${CURL_BASE_OPTS[@]}" -o /dev/null -w '%{http_code}' \
         "${WG_NODE_B_URL}/api/health" 2>/dev/null || echo "000")
@@ -181,6 +189,5 @@ else
 fi
 
 echo ""
-print_summary "Mesh (live)"
 finish_suite "Mesh (live)"
 exit $?

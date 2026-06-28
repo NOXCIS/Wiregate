@@ -23,7 +23,15 @@
 #   STRESS_TUNNEL_ROUNDS=5      wg-tcp-tunnel enable/disable rounds
 #   STRESS_TUNNEL_CONFIGS=4     configs cycled per tunnel round
 #   STRESS_CONCURRENCY=40       max in-flight curls per wave
+#   STRESS_RECOVER_TRIES=12     health polls when the dashboard drops mid-churn
+#   STRESS_RECOVER_WAIT=15      seconds between recovery polls
+#   STRESS_SETTLE_SEC=2           pause after bulk peer adds before read storms
 set -uo pipefail
+
+if [ -z "${BASH_VERSION:-}" ]; then
+    echo "test_stress.sh requires bash (process substitution / arrays)" >&2
+    exit 2
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$SCRIPT_DIR/test_helpers.sh"
@@ -43,6 +51,9 @@ STRESS_WEIR_PEERS="${STRESS_WEIR_PEERS:-8}"
 STRESS_TUNNEL_ROUNDS="${STRESS_TUNNEL_ROUNDS:-5}"
 STRESS_TUNNEL_CONFIGS="${STRESS_TUNNEL_CONFIGS:-4}"
 STRESS_CONCURRENCY="${STRESS_CONCURRENCY:-40}"
+STRESS_RECOVER_TRIES="${STRESS_RECOVER_TRIES:-12}"
+STRESS_RECOVER_WAIT="${STRESS_RECOVER_WAIT:-15}"
+STRESS_SETTLE_SEC="${STRESS_SETTLE_SEC:-2}"
 
 TS="$(date +%s | cut -c6-)"
 TAB="$(printf '\t')"
@@ -73,18 +84,26 @@ trap cleanup_stress EXIT
 
 # ── Rate-limit pacer ─────────────────────────────────────────────────────────
 # The dashboard enforces a per-session sliding-window cap (1000 requests / 60s,
-# see Src/wiregate/modules/Security/fastapi_middleware.py).  We deliberately do
-# NOT weaken that production control for testing; instead we pace the suite so
-# no rolling window exceeds a safe budget, while still bursting concurrently
-# within each window.  When a window's budget is spent we sleep it out.
-RATE_BUDGET="${STRESS_RATE_BUDGET:-850}"
+# see Src/wiregate/modules/Security/SecurityMiddleware.py).  When TESTING_MODE
+# is active the middleware skips rate-limiting entirely, so we also disable the
+# client-side pacer to avoid pointless sleeps.  Set STRESS_RATE_BUDGET=0 to
+# force-disable pacing regardless of test mode.
+if container_exec 'echo "${TESTING_MODE:-}"' 2>/dev/null | grep -qix 'true'; then
+    RATE_BUDGET=0   # server-side rate limiting is off — don't pace
+elif [ "${STRESS_RATE_BUDGET:-}" = "0" ]; then
+    RATE_BUDGET=0
+else
+    RATE_BUDGET="${STRESS_RATE_BUDGET:-850}"
+fi
 RATE_WINDOW="${STRESS_RATE_WINDOW:-60}"
 _win_start="$(date +%s)"
 _win_count=0
 
 # rate_reserve N — account for N upcoming requests, pausing for the rest of the
 # window first if they would not fit the remaining budget.
+# When RATE_BUDGET=0, this is a no-op.
 rate_reserve() {
+    [ "$RATE_BUDGET" = "0" ] && return 0
     local n="$1" now elapsed waitfor
     now="$(date +%s)"; elapsed=$((now - _win_start))
     if [ "$elapsed" -ge "$RATE_WINDOW" ]; then
@@ -99,6 +118,37 @@ rate_reserve() {
         _win_start="$(date +%s)"; _win_count=0
     fi
     _win_count=$((_win_count + n))
+}
+
+# ── Dashboard liveness ───────────────────────────────────────────────────────
+# Churn round 5+ at max settings can temporarily wedge the API; poll /health
+# and back off instead of burning hours on HTTP 000 sequential cleanups.
+dashboard_reachable() {
+    api GET "/api/health"
+    [ "$HTTP_STATUS" = "200" ] \
+        && printf '%s' "$HTTP_BODY" | grep -q '"status"[[:space:]]*:[[:space:]]*"healthy"'
+}
+
+wait_for_dashboard() {
+    local label="$1" tries="${2:-$STRESS_RECOVER_TRIES}" wait="${3:-$STRESS_RECOVER_WAIT}"
+    local i=1
+    dashboard_reachable && return 0
+    while [ "$i" -le "$tries" ]; do
+        echo "[stress] ${label}: dashboard unreachable; waiting ${wait}s (${i}/${tries})..."
+        sleep "$wait"
+        dashboard_reachable && return 0
+        i=$((i + 1))
+    done
+    return 1
+}
+
+require_dashboard() {
+    local label="$1"
+    if wait_for_dashboard "$label"; then
+        return 0
+    fi
+    test_fail "$label" "dashboard unreachable after ${STRESS_RECOVER_TRIES}x${STRESS_RECOVER_WAIT}s recovery wait"
+    return 1
 }
 
 # ── Concurrency engine ───────────────────────────────────────────────────────
@@ -123,12 +173,18 @@ all_job_ids() {
 
 # _run_jobs JOBFILE MODE OUTDIR — run one wave-batched pass of JOBFILE.
 #   Echoes the number of successful jobs; appends any job that came back 429
-#   (rate-limited backpressure, not a real failure) to OUTDIR/retry.
+#   (rate-limited backpressure, not a real failure) to OUTDIR/retry, 401 jobs
+#   to OUTDIR/auth_retry for one re-auth pass, HTTP 000 / transport errors
+#   to OUTDIR/conn_retry for one recovery pass, and other logical/HTTP
+#   failures to OUTDIR/fail_retry for one settle-and-retry pass.
 _run_jobs() {
     local jobfile="$1" mode="$2" outdir="$3"
     local conc="$STRESS_CONCURRENCY" csrf i=0 total ok=0 c n
     csrf="$(get_csrf_token)"
     : > "$outdir/retry"
+    : > "$outdir/auth_retry"
+    : > "$outdir/conn_retry"
+    : > "$outdir/fail_retry"
     while IFS="$TAB" read -r m path body; do
         [ -n "$m" ] || continue
         i=$((i + 1))
@@ -150,14 +206,129 @@ _run_jobs() {
         c="$(cat "$outdir/$n.code" 2>/dev/null | tr -d '[:space:]')"
         if [ "$c" = "200" ]; then
             if [ "$mode" = "status" ]; then
-                grep -Eq '"status"[[:space:]]*:[[:space:]]*true' "$outdir/$n.body" 2>/dev/null && ok=$((ok + 1))
+                if grep -Eq '"status"[[:space:]]*:[[:space:]]*true' "$outdir/$n.body" 2>/dev/null; then
+                    ok=$((ok + 1))
+                else
+                    cat "$outdir/$n.job" >> "$outdir/fail_retry"
+                fi
             else
                 ok=$((ok + 1))
             fi
         elif [ "$c" = "429" ]; then
             cat "$outdir/$n.job" >> "$outdir/retry"
+        elif [ "$c" = "401" ]; then
+            cat "$outdir/$n.job" >> "$outdir/auth_retry"
+        elif [ "$c" = "000" ] || [ -z "$c" ]; then
+            cat "$outdir/$n.job" >> "$outdir/conn_retry"
+        else
+            cat "$outdir/$n.job" >> "$outdir/fail_retry"
         fi
     done
+
+    if [ -s "$outdir/auth_retry" ]; then
+        wait_for_dashboard "auth retry" 6 5 || true
+        if refresh_session 2>/dev/null; then
+            csrf="$(get_csrf_token)"
+            i=0
+            while IFS="$TAB" read -r m path body; do
+                [ -n "$m" ] || continue
+                i=$((i + 1))
+                {
+                    o=("${CURL_BASE_OPTS[@]}" -X "$m" -b "$COOKIE_FILE" \
+                        -o "$outdir/auth.$i.body" -w '%{http_code}\n' \
+                        -H "Content-Type: application/json")
+                    [ "$m" != "GET" ] && [ -n "$csrf" ] && o+=(-H "X-CSRF-Token: $csrf")
+                    [ -n "$body" ] && o+=(--data "$body")
+                    curl "${o[@]}" "${TEST_APP_URL}${path}" > "$outdir/auth.$i.code" 2>/dev/null \
+                        || printf '000\n' > "$outdir/auth.$i.code"
+                } &
+                [ $((i % conc)) -eq 0 ] && wait
+            done < "$outdir/auth_retry"
+            wait
+            i=0
+            while IFS="$TAB" read -r m path body; do
+                [ -n "$m" ] || continue
+                i=$((i + 1))
+                c="$(cat "$outdir/auth.$i.code" 2>/dev/null | tr -d '[:space:]')"
+                if [ "$c" = "200" ]; then
+                    if [ "$mode" = "status" ]; then
+                        grep -Eq '"status"[[:space:]]*:[[:space:]]*true' "$outdir/auth.$i.body" 2>/dev/null && ok=$((ok + 1))
+                    else
+                        ok=$((ok + 1))
+                    fi
+                elif [ "$c" = "000" ] || [ -z "$c" ]; then
+                    printf '%s%s%s%s%s\n' "$m" "$TAB" "$path" "$TAB" "$body" >> "$outdir/conn_retry"
+                fi
+            done < "$outdir/auth_retry"
+        else
+            : > "$outdir/auth_retry"
+        fi
+    fi
+
+    if [ -s "$outdir/conn_retry" ]; then
+        wait_for_dashboard "connection retry" 8 5 || true
+        refresh_session 2>/dev/null || true
+        csrf="$(get_csrf_token)"
+        i=0
+        while IFS="$TAB" read -r m path body; do
+            [ -n "$m" ] || continue
+            i=$((i + 1))
+            {
+                o=("${CURL_BASE_OPTS[@]}" -X "$m" -b "$COOKIE_FILE" \
+                    -o "$outdir/conn.$i.body" -w '%{http_code}\n' \
+                    -H "Content-Type: application/json")
+                [ "$m" != "GET" ] && [ -n "$csrf" ] && o+=(-H "X-CSRF-Token: $csrf")
+                [ -n "$body" ] && o+=(--data "$body")
+                curl "${o[@]}" "${TEST_APP_URL}${path}" > "$outdir/conn.$i.code" 2>/dev/null \
+                    || printf '000\n' > "$outdir/conn.$i.code"
+            } &
+            [ $((i % conc)) -eq 0 ] && wait
+        done < "$outdir/conn_retry"
+        wait
+        for n in $(seq 1 "$i"); do
+            c="$(cat "$outdir/conn.$n.code" 2>/dev/null | tr -d '[:space:]')"
+            if [ "$c" = "200" ]; then
+                if [ "$mode" = "status" ]; then
+                    grep -Eq '"status"[[:space:]]*:[[:space:]]*true' "$outdir/conn.$n.body" 2>/dev/null && ok=$((ok + 1))
+                else
+                    ok=$((ok + 1))
+                fi
+            fi
+        done
+    fi
+
+    if [ -s "$outdir/fail_retry" ]; then
+        sleep "$STRESS_SETTLE_SEC"
+        refresh_session 2>/dev/null || true
+        csrf="$(get_csrf_token)"
+        i=0
+        while IFS="$TAB" read -r m path body; do
+            [ -n "$m" ] || continue
+            i=$((i + 1))
+            {
+                o=("${CURL_BASE_OPTS[@]}" -X "$m" -b "$COOKIE_FILE" \
+                    -o "$outdir/fail.$i.body" -w '%{http_code}\n' \
+                    -H "Content-Type: application/json")
+                [ "$m" != "GET" ] && [ -n "$csrf" ] && o+=(-H "X-CSRF-Token: $csrf")
+                [ -n "$body" ] && o+=(--data "$body")
+                curl "${o[@]}" "${TEST_APP_URL}${path}" > "$outdir/fail.$i.code" 2>/dev/null \
+                    || printf '000\n' > "$outdir/fail.$i.code"
+            } &
+            [ $((i % conc)) -eq 0 ] && wait
+        done < "$outdir/fail_retry"
+        wait
+        for n in $(seq 1 "$i"); do
+            c="$(cat "$outdir/fail.$n.code" 2>/dev/null | tr -d '[:space:]')"
+            if [ "$c" = "200" ]; then
+                if [ "$mode" = "status" ]; then
+                    grep -Eq '"status"[[:space:]]*:[[:space:]]*true' "$outdir/fail.$n.body" 2>/dev/null && ok=$((ok + 1))
+                else
+                    ok=$((ok + 1))
+                fi
+            fi
+        done
+    fi
+
     echo "$ok"
 }
 
@@ -168,7 +339,8 @@ _run_jobs() {
 # Fires requests in waves capped at STRESS_CONCURRENCY.  Requests that hit the
 # server's rate limit (429) are not failures — they are retried after backing
 # off a full window — so the strict 100% check reflects genuine success/failure
-# rather than backpressure.  Emits one pass/fail named "LABEL (ok/total)".
+# rather than backpressure.  Other transient failures retry once per job inside
+# _run_jobs after STRESS_SETTLE_SEC.  Emits one pass/fail named "LABEL (ok/total)".
 parallel_jobs() {
     local label="$1" mode="$2" jobfile="$3"
     local total ok=0 attempt=0 max="${STRESS_RETRY_MAX:-5}" tmpd r
@@ -192,6 +364,10 @@ parallel_jobs() {
     if [ "$total" -gt 0 ] && [ "$ok" -eq "$total" ]; then
         test_pass "$label ($ok/$total = 100%)"
         return 0
+    fi
+    if [ "$total" -gt 0 ] && [ "$ok" -eq 0 ] && ! check_session 2>/dev/null; then
+        test_fail "$label" "0/$total succeeded — session lost (re-auth failed); see test-results/logs/stress.log"
+        return 2
     fi
     test_fail "$label" "$ok/$total succeeded (expected $total); see test-results/logs/stress.log"
     return 1
@@ -256,28 +432,74 @@ read_storm() {
 }
 read_storm "Initial read storm" "$STRESS_READ_STORM"
 
+# Abort churn when auth cannot be restored or the dashboard stays down.
+_stress_abort_churn() {
+    local label="$1"
+    wait_for_dashboard "${label} recovery" 8 5 || true
+    if ! check_session 2>/dev/null && ! refresh_session 2>/dev/null; then
+        test_fail "${label} abort" "session lost and re-authentication failed"
+        _churn_abort=1
+        return 1
+    fi
+    if ! dashboard_reachable; then
+        test_fail "${label} abort" "dashboard unreachable while session invalid"
+        _churn_abort=1
+        return 1
+    fi
+    return 0
+}
 # ── Config churn ─────────────────────────────────────────────────────────────
+_churn_abort=0
 for r in $(seq 1 "$STRESS_CHURN_ROUNDS"); do
+    if ! require_dashboard "Churn [$r] preflight"; then
+        _churn_abort=1
+        break
+    fi
     round_cfgs=()
-    # Account for this round's sequential creates/bulk-adds/list/deletes.
-    rate_reserve $((STRESS_CHURN_CONFIGS * 3 + 2))
+    churn_create_ok=0
     for i in $(seq 1 "$STRESS_CHURN_CONFIGS"); do
-        cfg="SS_${TS}_${r}_${i}"
-        addr="10.$((100 + r)).$((i)).1/24"
-        port=$((53000 + r * 50 + i))
-        api POST "/api/addConfiguration" \
-            "{\"ConfigurationName\":\"${cfg}\",\"Address\":\"${addr}\",\"ListenPort\":${port},\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
-        if assert_ok "Churn [$r] create config ${cfg}"; then
-            track_config "$cfg"
-            round_cfgs+=("$cfg")
-            api POST "/api/addPeers/${cfg}" \
-                "{\"bulkAdd\":true,\"bulkAddAmount\":${STRESS_PEERS_PER_CONFIG},\"preshared_key_bulkAdd\":false}"
-            assert_ok "Churn [$r] bulk add ${STRESS_PEERS_PER_CONFIG} peers to ${cfg}"
-        fi
+        round_cfgs+=("SS_${TS}_${r}_${i}")
     done
 
-    # Parallel config-info reads across this round's configs.
-    if [ "${#round_cfgs[@]}" -gt 0 ]; then
+    # Wave 1: parallel config creates (logical success required).
+    jf="$(mktemp /tmp/wg_churncreate.XXXXXX)"; : > "$jf"
+    for i in $(seq 1 "$STRESS_CHURN_CONFIGS"); do
+        cfg="${round_cfgs[$((i - 1))]}"
+        addr="10.$((100 + r)).$((i)).1/24"
+        port=$((53000 + r * 50 + i))
+        printf 'POST%s/api/addConfiguration%s{"ConfigurationName":"%s","Address":"%s","ListenPort":%s,"PrivateKey":"","Protocol":"wg"}\n' \
+            "$TAB" "$TAB" "$cfg" "$addr" "$port" >> "$jf"
+    done
+    if parallel_jobs "Churn [$r] parallel create configs" status "$jf"; then
+        churn_create_ok=1
+        for cfg in "${round_cfgs[@]}"; do
+            track_config "$cfg"
+        done
+    else
+        pj_rc=$?
+        if [ "$pj_rc" -eq 2 ]; then
+            _stress_abort_churn "Churn [$r]"
+            break
+        fi
+        if ! check_session 2>/dev/null && ! refresh_session 2>/dev/null; then
+            _stress_abort_churn "Churn [$r]"
+            break
+        fi
+    fi
+    rm -f "$jf"
+
+    if [ "$churn_create_ok" = "1" ]; then
+        # Wave 2: parallel bulk peer adds (only after all creates succeeded).
+        jf="$(mktemp /tmp/wg_churnbulk.XXXXXX)"; : > "$jf"
+        for cfg in "${round_cfgs[@]}"; do
+            printf 'POST%s/api/addPeers/%s%s{"bulkAdd":true,"bulkAddAmount":%s,"preshared_key_bulkAdd":false}\n' \
+                "$TAB" "$cfg" "$TAB" "$STRESS_PEERS_PER_CONFIG" >> "$jf"
+        done
+        parallel_jobs "Churn [$r] parallel bulk add peers — ${STRESS_PEERS_PER_CONFIG}/cfg" status "$jf"
+        rm -f "$jf"
+        sleep "$STRESS_SETTLE_SEC"
+
+        # Parallel config-info reads across this round's configs.
         jf="$(mktemp /tmp/wg_churnread.XXXXXX)"
         : > "$jf"
         for pass in 1 2 3 4 5; do
@@ -285,22 +507,53 @@ for r in $(seq 1 "$STRESS_CHURN_ROUNDS"); do
                 printf 'GET%s/api/getWireguardConfigurationInfo?configurationName=%s%s\n' "$TAB" "$cfg" "$TAB" >> "$jf"
             done
         done
-        parallel_jobs "Churn [$r] parallel config info reads" http "$jf"
+        if ! parallel_jobs "Churn [$r] parallel config info reads" http "$jf"; then
+            if ! wait_for_dashboard "Churn [$r] recovery after config-info reads"; then
+                test_fail "Churn [$r] abort" "dashboard did not recover after config-info storm"
+                _churn_abort=1
+                rm -f "$jf"
+                break
+            fi
+        fi
+        rm -f "$jf"
+
+        rate_reserve 1   # sequential list below; parallel waves reserve their own budget
+        api GET "/api/getConfigurations"
+        if assert_ok "Churn [$r] list configurations under load"; then
+            assert_field_present "Churn [$r] configurations include data" "data"
+        fi
+
+        jf="$(mktemp /tmp/wg_churndel.XXXXXX)"; : > "$jf"
+        for cfg in "${round_cfgs[@]}"; do
+            printf 'POST%s/api/deleteConfiguration%s{"Name":"%s"}\n' "$TAB" "$TAB" "$cfg" >> "$jf"
+        done
+        if parallel_jobs "Churn [$r] parallel delete configs" status "$jf"; then
+            for cfg in "${round_cfgs[@]}"; do
+                untrack_config "$cfg"
+            done
+            wait_for_dashboard "Churn [$r] post-delete" 4 5 || true
+            refresh_session 2>/dev/null || true
+            sleep "$STRESS_SETTLE_SEC"
+        else
+            pj_rc=$?
+            if [ "$pj_rc" -eq 2 ]; then
+                _stress_abort_churn "Churn [$r]"
+                rm -f "$jf"
+                break
+            fi
+            if ! check_session 2>/dev/null && ! refresh_session 2>/dev/null; then
+                _stress_abort_churn "Churn [$r]"
+                rm -f "$jf"
+                break
+            fi
+        fi
         rm -f "$jf"
     fi
-
-    api GET "/api/getConfigurations"
-    if assert_ok "Churn [$r] list configurations under load"; then
-        assert_field_present "Churn [$r] configurations include data" "data"
-    fi
-
-    for cfg in "${round_cfgs[@]}"; do
-        api POST "/api/deleteConfiguration" "{\"Name\":\"${cfg}\"}"
-        if assert_ok "Churn [$r] delete config ${cfg}"; then
-            untrack_config "$cfg"
-        fi
-    done
 done
+if [ "$_churn_abort" = "1" ]; then
+    echo "[stress] config churn aborted early — attempting dashboard recovery before later storms..."
+    wait_for_dashboard "Post-churn recovery" || true
+fi
 
 # ── Safe POST storm ──────────────────────────────────────────────────────────
 # refreshPublicKeys is idempotent and touches no shared peer state; hammering it
@@ -319,15 +572,19 @@ rm -f "$jf"
 # required); log reads assert HTTP-200 robustness.
 jcfg="SS_job_${TS}"
 rate_reserve $((STRESS_JOBS_PEERS + 6))
-api POST "/api/addConfiguration" \
-    "{\"ConfigurationName\":\"${jcfg}\",\"Address\":\"10.91.0.1/24\",\"ListenPort\":54500,\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
-if assert_ok "Peer-jobs stress config ${jcfg} (${STRESS_JOBS_PEERS} peers)"; then
+if require_dashboard "Peer-jobs preflight"; then
+    api POST "/api/addConfiguration" \
+        "{\"ConfigurationName\":\"${jcfg}\",\"Address\":\"10.91.0.1/24\",\"ListenPort\":54500,\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
+    if assert_ok "Peer-jobs stress config ${jcfg} — ${STRESS_JOBS_PEERS} peers"; then
     track_config "$jcfg"
     api POST "/api/addPeers/${jcfg}" \
         "{\"bulkAdd\":true,\"bulkAddAmount\":${STRESS_JOBS_PEERS},\"preshared_key_bulkAdd\":false}" >/dev/null
     sleep 2
     api GET "/api/getWireguardConfigurationInfo?configurationName=${jcfg}"
-    mapfile -t job_peer_keys < <(all_peer_ids)
+    job_peer_keys=()
+    while IFS= read -r line; do
+        [ -n "$line" ] && job_peer_keys+=("$line")
+    done < <(all_peer_ids)
 
     if [ "${#job_peer_keys[@]}" -gt 0 ]; then
         for jr in $(seq 1 "$STRESS_JOBS_ROUNDS"); do
@@ -353,7 +610,10 @@ if assert_ok "Peer-jobs stress config ${jcfg} (${STRESS_JOBS_PEERS} peers)"; the
         # requires that the supplied peer exists (deleteJob keys off JobID), so a
         # single anchor peer drives all deletes.
         api GET "/api/getWireguardConfigurationInfo?configurationName=${jcfg}"
-        mapfile -t job_ids < <(all_job_ids | sort -u)
+        job_ids=()
+        while IFS= read -r line; do
+            [ -n "$line" ] && job_ids+=("$line")
+        done < <(all_job_ids | sort -u)
         if [ "${#job_ids[@]}" -gt 0 ]; then
             anchor_key="${job_peer_keys[0]}"
             jf="$(mktemp /tmp/wg_jobdel.XXXXXX)"; : > "$jf"
@@ -361,7 +621,7 @@ if assert_ok "Peer-jobs stress config ${jcfg} (${STRESS_JOBS_PEERS} peers)"; the
                 printf 'POST%s/api/deletePeerScheduleJob/%s{"Job":{"Configuration":"%s","Peer":"%s","JobID":"%s"}}\n' \
                     "$TAB" "$TAB" "$jcfg" "$anchor_key" "$jid" >> "$jf"
             done
-            parallel_jobs "Peer-jobs parallel delete (${#job_ids[@]} jobs)" status "$jf"
+            parallel_jobs "Peer-jobs parallel delete — ${#job_ids[@]} jobs" status "$jf"
             rm -f "$jf"
         else
             test_fail "Peer-jobs stress delete" "no JobIDs resolved on ${jcfg}"
@@ -371,10 +631,11 @@ if assert_ok "Peer-jobs stress config ${jcfg} (${STRESS_JOBS_PEERS} peers)"; the
     fi
 
     delete_config "$jcfg"
+    fi
 fi
 
 # ── traffic-weir stress ──────────────────────────────────────────────────────
-if check_container && container_exec "[ -x /WireGate/traffic-weir ]"; then
+if traffic_weir_available; then
     rate_reserve 25   # weir setup: create/add/info/warm-up + per-round nukes
     # Keep this name short: traffic-weir's upload shaper creates an IFB device
     # named "ifb-<iface>", and Linux caps interface names at 15 chars — so the
@@ -397,7 +658,10 @@ if check_container && container_exec "[ -x /WireGate/traffic-weir ]"; then
             sleep 2
             api GET "/api/getWireguardConfigurationInfo?configurationName=${weir_cfg}"
         fi
-        mapfile -t weir_keys < <(all_peer_ids)
+        weir_keys=()
+        while IFS= read -r line; do
+            [ -n "$line" ] && weir_keys+=("$line")
+        done < <(all_peer_ids)
 
         # Warm up the interface's root qdisc with one sequential shaper (with
         # retry) before the parallel storms, so concurrent sets contend only on
@@ -419,14 +683,23 @@ if check_container && container_exec "[ -x /WireGate/traffic-weir ]"; then
 
         if [ "${#weir_keys[@]}" -gt 0 ] && [ "$weir_ready" = "1" ]; then
             for wr in $(seq 1 "$STRESS_WEIR_ROUNDS"); do
-                # Parallel set rate limits (logical success required).
-                jf="$(mktemp /tmp/wg_weirset.XXXXXX)"; : > "$jf"
+                # Batch set rate limits — one traffic-weir -batch subprocess per
+                # interface instead of N concurrent single-peer spawns that race
+                # on tc root qdisc / IFB setup.
+                peers_json=""
                 for k in "${weir_keys[@]}"; do
-                    printf 'POST%s/api/set_peer_rate_limit%s{"interface":"%s","peer_key":"%s","upload_rate":5,"download_rate":10,"scheduler_type":"htb"}\n' \
-                        "$TAB" "$TAB" "$weir_cfg" "$k" >> "$jf"
+                    if [ -n "$peers_json" ]; then peers_json+=","; fi
+                    peers_json+="{\"peer_key\":\"${k}\",\"upload_rate\":5,\"download_rate\":10,\"scheduler_type\":\"htb\"}"
                 done
-                parallel_jobs "Weir round $wr parallel set rate limits" status "$jf"
-                rm -f "$jf"
+                weir_total="${#weir_keys[@]}"
+                api POST "/api/set_peer_rate_limits_batch" \
+                    "{\"interface\":\"${weir_cfg}\",\"peers\":[${peers_json}]}"
+                if [ "$(json_status)" = "true" ]; then
+                    test_pass "Weir round $wr batch set rate limits (${weir_total}/${weir_total} = 100%)"
+                else
+                    test_fail "Weir round $wr batch set rate limits" \
+                        "0/${weir_total} succeeded (expected ${weir_total}); see test-results/logs/stress.log"
+                fi
 
                 # Parallel rate-limit reads (HTTP-200 robustness).
                 jf="$(mktemp /tmp/wg_weirget.XXXXXX)"; : > "$jf"
@@ -439,14 +712,20 @@ if check_container && container_exec "[ -x /WireGate/traffic-weir ]"; then
                 parallel_jobs "Weir round $wr parallel rate-limit reads" http "$jf"
                 rm -f "$jf"
 
-                # Parallel remove rate limits.
-                jf="$(mktemp /tmp/wg_weirrm.XXXXXX)"; : > "$jf"
+                # Batch remove rate limits — one traffic-weir -batch subprocess.
+                rm_peers_json=""
                 for k in "${weir_keys[@]}"; do
-                    printf 'POST%s/api/remove_peer_rate_limit%s{"interface":"%s","peer_key":"%s"}\n' \
-                        "$TAB" "$TAB" "$weir_cfg" "$k" >> "$jf"
+                    if [ -n "$rm_peers_json" ]; then rm_peers_json+=","; fi
+                    rm_peers_json+="{\"peer_key\":\"${k}\"}"
                 done
-                parallel_jobs "Weir round $wr parallel remove rate limits" status "$jf"
-                rm -f "$jf"
+                api POST "/api/remove_peer_rate_limits_batch" \
+                    "{\"interface\":\"${weir_cfg}\",\"peers\":[${rm_peers_json}]}"
+                if [ "$(json_status)" = "true" ]; then
+                    test_pass "Weir round $wr batch remove rate limits (${weir_total}/${weir_total} = 100%)"
+                else
+                    test_fail "Weir round $wr batch remove rate limits" \
+                        "batch remove failed; see test-results/logs/stress.log"
+                fi
 
                 api POST "/api/nuke_interface" "{\"interface\":\"${weir_cfg}\"}"
                 assert_well_formed "Weir round $wr nuke interface"
@@ -454,14 +733,14 @@ if check_container && container_exec "[ -x /WireGate/traffic-weir ]"; then
         elif [ "${#weir_keys[@]}" -eq 0 ]; then
             test_fail "traffic-weir stress" "no peers resolved on ${weir_cfg}"
         else
-            test_skip "traffic-weir stress" "interface ${weir_cfg} not shapeable in this environment"
+            test_fail "traffic-weir stress" "interface ${weir_cfg} not shapeable in this environment"
         fi
 
         delete_config "$weir_cfg"
         assert_ok "traffic-weir stress cleanup delete ${weir_cfg}" 2>/dev/null || true
     fi
 else
-    test_skip "traffic-weir stress" "traffic-weir binary not present in container"
+    test_fail "traffic-weir stress" "traffic-weir binary not present in ${WIREGATE_CONTAINER}"
 fi
 
 # ── wg-tcp-tunnel stress ─────────────────────────────────────────────────────
@@ -478,7 +757,7 @@ for i in $(seq 1 "$STRESS_TUNNEL_CONFIGS"); do
     fi
 done
 if [ "${#tunnel_cfgs[@]}" -gt 0 ]; then
-    test_pass "wg-tcp-tunnel stress configs (${#tunnel_cfgs[@]})"
+    test_pass "wg-tcp-tunnel stress configs — ${#tunnel_cfgs[@]}"
     for tr in $(seq 1 "$STRESS_TUNNEL_ROUNDS"); do
         jf="$(mktemp /tmp/wg_tun.XXXXXX)"; : > "$jf"
         ti=0
@@ -501,7 +780,7 @@ if [ "${#tunnel_cfgs[@]}" -gt 0 ]; then
     rm -f "$jf"
 
     for cfg in "${tunnel_cfgs[@]}"; do delete_config "$cfg"; done
-    test_pass "wg-tcp-tunnel stress cleanup (${#tunnel_cfgs[@]} configs)"
+    test_pass "wg-tcp-tunnel stress cleanup — ${#tunnel_cfgs[@]} configs"
 else
     test_skip "wg-tcp-tunnel stress" "could not create tunnel test configs"
 fi

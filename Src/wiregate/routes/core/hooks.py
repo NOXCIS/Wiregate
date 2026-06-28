@@ -13,7 +13,8 @@ from fastapi import APIRouter, Depends
 
 from ...models.responses import StandardResponse
 from ...modules.Core import Configurations, DashboardConfig, Configuration
-from ...modules.Security.fastapi_dependencies import require_authentication
+from ...modules.Security.RouteDependencies import require_authentication
+from ...modules.Security.HookScriptValidator import validate_hook_script
 from ._error_handler import handle_errors
 
 logger = logging.getLogger('wiregate')
@@ -44,7 +45,13 @@ async def _create_and_persist_hook_script(
     script_filename = _SCRIPT_TYPE_TO_FILENAME.get(script_type)
     if not script_filename:
         return False, f"Unknown script type: {script_type}", None
+
+    # Validate script content before writing to disk.
     iptables_dir = DashboardConfig.GetConfig("Server", "iptable_rules_path")[1]
+    ok, reason, line_no = validate_hook_script(script_content, iptables_dir)
+    if not ok:
+        return False, f"Script validation failed: {reason}", None
+
     config_script_dir = os.path.join(iptables_dir, config.Name)
     try:
         os.makedirs(config_script_dir, exist_ok=True)
@@ -261,6 +268,15 @@ async def update_config_tables_preup(
             data={"path": path} if path else None,
         )
 
+    # Validate before overwriting existing script.
+    iptables_dir = DashboardConfig.GetConfig("Server", "iptable_rules_path")[1]
+    ok, reason, line_no = validate_hook_script(script_content, iptables_dir)
+    if not ok:
+        return StandardResponse(
+            status=False,
+            message=f"Script validation failed: {reason}"
+        )
+
     for path in script_paths:
         async with aiofiles.open(path, 'w') as f:
             await f.write(script_content)
@@ -302,6 +318,15 @@ async def update_config_tables_postup(
             status=success,
             message=msg or "PostUp script created successfully",
             data={"path": path} if path else None,
+        )
+
+    # Validate before overwriting existing script.
+    iptables_dir = DashboardConfig.GetConfig("Server", "iptable_rules_path")[1]
+    ok, reason, line_no = validate_hook_script(script_content, iptables_dir)
+    if not ok:
+        return StandardResponse(
+            status=False,
+            message=f"Script validation failed: {reason}"
         )
 
     for path in script_paths:
@@ -347,6 +372,15 @@ async def update_config_tables_predown(
             data={"path": path} if path else None,
         )
 
+    # Validate before overwriting existing script.
+    iptables_dir = DashboardConfig.GetConfig("Server", "iptable_rules_path")[1]
+    ok, reason, line_no = validate_hook_script(script_content, iptables_dir)
+    if not ok:
+        return StandardResponse(
+            status=False,
+            message=f"Script validation failed: {reason}"
+        )
+
     for path in script_paths:
         async with aiofiles.open(path, 'w') as f:
             await f.write(script_content)
@@ -388,6 +422,15 @@ async def update_config_tables_postdown(
             status=success,
             message=msg or "PostDown script created successfully",
             data={"path": path} if path else None,
+        )
+
+    # Validate before overwriting existing script.
+    iptables_dir = DashboardConfig.GetConfig("Server", "iptable_rules_path")[1]
+    ok, reason, line_no = validate_hook_script(script_content, iptables_dir)
+    if not ok:
+        return StandardResponse(
+            status=False,
+            message=f"Script validation failed: {reason}"
         )
 
     for path in script_paths:

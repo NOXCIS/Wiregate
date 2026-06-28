@@ -7,6 +7,9 @@ source "$SCRIPT_DIR/test_helpers.sh"
 
 init_suite "configs"
 
+cleanup() { [ -n "${config_name:-}" ] && api POST "/api/deleteConfiguration" "{\"Name\":\"${config_name}\"}" >/dev/null 2>&1; }
+trap cleanup EXIT
+
 config_file_exists() {
     container_exec "[ -f /etc/wireguard/${1}.conf ]"
 }

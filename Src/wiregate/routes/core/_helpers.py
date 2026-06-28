@@ -155,7 +155,9 @@ async def _get_cached_system_status():
                         if name in network_status:
                             logger.info(f"Enhancing network stats for amneziawg interface: {name}")
                             try:
-                                result = execute_awg_command('show', name, subcommand='transfer')
+                                result = await asyncio.to_thread(
+                                    execute_awg_command, 'show', name, subcommand='transfer',
+                                )
                                 if result['success']:
                                     data_usage = result['stdout'].split("\n")
                                     total_recv = 0
@@ -263,6 +265,33 @@ async def _get_cached_system_status():
     except Exception as e:
         logger.error(f"Error retrieving system status: {e}")
         return None
+
+
+# ---------------------------------------------------------------------------
+# Config status helpers (used by config-status-stream SSE)
+# ---------------------------------------------------------------------------
+
+_config_status_cache = {}
+_config_status_cache_ttl = 1.5  # seconds
+
+
+async def _get_cached_config_status():
+    """Return {config_name: is_up} with a short TTL to avoid hammering wg show."""
+    current_time = time.time()
+    if 'data' in _config_status_cache and 'timestamp' in _config_status_cache:
+        if current_time - _config_status_cache['timestamp'] < _config_status_cache_ttl:
+            return _config_status_cache['data']
+
+    configs = {}
+    for name, config in Configurations.items():
+        try:
+            configs[name] = await asyncio.to_thread(config.getStatus)
+        except Exception:
+            configs[name] = False
+
+    _config_status_cache['data'] = configs
+    _config_status_cache['timestamp'] = current_time
+    return configs
 
 
 async def _get_system_status_data() -> dict:

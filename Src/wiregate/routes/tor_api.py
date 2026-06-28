@@ -6,6 +6,7 @@ service / bridges). The handlers own only HTTP concerns: request parsing,
 mapping service results to StandardResponse, and preserving the existing
 client-facing messages.
 """
+import asyncio
 import logging
 from fastapi import APIRouter, Query, Depends
 from typing import Dict, Any
@@ -18,7 +19,7 @@ from ..models.requests import (
     TorBridgeRefresh,
     TorLogClear,
 )
-from ..modules.Security.fastapi_dependencies import require_authentication
+from ..modules.Security.RouteDependencies import require_authentication
 from ..modules.Tor import service, bridges
 from ..modules.Tor.constants import TOR_PLUGINS
 from ..modules.Tor.service import TorError
@@ -46,7 +47,7 @@ async def get_tor_config(
 
         for cfg_type in ('main', 'dns'):
             try:
-                configs[cfg_type] = service.read_live_config(cfg_type)
+                configs[cfg_type] = await asyncio.to_thread(service.read_live_config, cfg_type)
                 logger.debug(f"Read {len(configs[cfg_type])} bytes of live {cfg_type} config")
             except Exception as e:
                 # read_live_config already falls back to the stage file on most
@@ -59,7 +60,7 @@ async def get_tor_config(
         # the live-config view above, so they are swallowed.
         for cfg_type in ('main', 'dns'):
             try:
-                template = service.read_stage_template(cfg_type)
+                template = await asyncio.to_thread(service.read_stage_template, cfg_type)
                 if template:
                     templates[cfg_type] = template
             except OSError as e:
@@ -115,14 +116,16 @@ async def update_tor_config(
         config_type = config_update.type
 
         try:
-            service.save_config(config_type, config_update.content, backup=True)
+            await asyncio.to_thread(
+                service.save_config, config_type, config_update.content, backup=True,
+            )
         except RuntimeError as e:
             return StandardResponse(
                 status=False,
                 message=f"Failed to publish Tor configuration: {str(e)}"
             )
 
-        if not service.reload_config(config_type):
+        if not await asyncio.to_thread(service.reload_config, config_type):
             return StandardResponse(
                 status=False,
                 message="Failed to restart Tor process"
@@ -152,13 +155,13 @@ async def update_tor_plugin(
     """
     try:
         config_type = plugin_update.configType
-        config_text = service.read_live_config(config_type)
+        config_text = await asyncio.to_thread(service.read_live_config, config_type)
         new_config = bridges.rebuild_plugin_config(
             config_text, plugin_update.plugin, plugin_update.useBridges
         )
 
         try:
-            service.save_config(config_type, ''.join(new_config))
+            await asyncio.to_thread(service.save_config, config_type, ''.join(new_config))
         except RuntimeError as e:
             return StandardResponse(
                 status=False,
@@ -203,7 +206,7 @@ async def refresh_tor_bridges(
                 message="No plugin specified"
             )
 
-        live_text = service.read_live_config(config_type)
+        live_text = await asyncio.to_thread(service.read_live_config, config_type)
         bridge_lines = await bridges.fetch_bridges(plugin)
 
         if not bridge_lines:
@@ -215,7 +218,7 @@ async def refresh_tor_bridges(
         new_config = bridges.apply_bridges(live_text.splitlines(keepends=True), bridge_lines)
 
         try:
-            service.save_config(config_type, ''.join(new_config))
+            await asyncio.to_thread(service.save_config, config_type, ''.join(new_config))
         except RuntimeError as e:
             return StandardResponse(
                 status=False,
@@ -247,7 +250,9 @@ async def control_tor_process(
         control_data.action, control_data.configType,
     )
     try:
-        result = service.control_process(control_data.action, control_data.configType)
+        result = await asyncio.to_thread(
+            service.control_process, control_data.action, control_data.configType,
+        )
 
         if result['success']:
             logger.debug(
@@ -265,7 +270,9 @@ async def control_tor_process(
         # but the goal is already met — treat that as success rather than an
         # error, so a no-op stop on an idle instance doesn't log spurious errors.
         try:
-            running = service.get_process_status().get(control_data.configType, False)
+            running = (await asyncio.to_thread(service.get_process_status)).get(
+                control_data.configType, False,
+            )
         except Exception:
             running = None
         if control_data.action == 'stop' and running is False:
@@ -299,7 +306,7 @@ async def get_tor_status(
 ):
     """Get Tor process status"""
     try:
-        return StandardResponse(status=True, data=service.get_process_status())
+        return StandardResponse(status=True, data=await asyncio.to_thread(service.get_process_status))
     except Exception as e:
         logger.debug(f"Error getting Tor status: {str(e)}")
         return StandardResponse(
@@ -315,7 +322,10 @@ async def get_tor_log_files(
 ):
     """Get list of Tor log files"""
     try:
-        return StandardResponse(status=True, data={'files': service.list_log_files(configType)})
+        return StandardResponse(
+            status=True,
+            data={'files': await asyncio.to_thread(service.list_log_files, configType)},
+        )
     except Exception as e:
         logger.debug(f"Error getting log files: {str(e)}")
         return StandardResponse(
@@ -333,7 +343,7 @@ async def get_tor_logs(
 ):
     """Get Tor logs"""
     try:
-        content = service.read_logs(configType, lines, file)
+        content = await asyncio.to_thread(service.read_logs, configType, lines, file)
         return StandardResponse(status=True, data={'content': content})
     except TorError as e:
         return StandardResponse(status=False, message=str(e))
@@ -352,7 +362,7 @@ async def clear_tor_logs(
 ):
     """Clear Tor logs"""
     try:
-        service.clear_logs(clear_data.configType, clear_data.file)
+        await asyncio.to_thread(service.clear_logs, clear_data.configType, clear_data.file)
         return StandardResponse(
             status=True,
             message="Log file cleared successfully"

@@ -16,11 +16,6 @@ source "$SCRIPT_DIR/test_helpers.sh"
 
 init_suite "observability"
 
-# URL-encode (share/peer ids contain /, +, =).
-urlencode() {
-    printf '%s' "$1" | python3 -c "import sys,urllib.parse; print(urllib.parse.quote(sys.stdin.read()), end='')" 2>/dev/null || printf '%s' "$1"
-}
-
 echo "=========================================="
 echo "Observability / Introspection API Tests"
 echo "=========================================="
@@ -31,12 +26,20 @@ echo ""
 
 # ── Isolated config + peer + share (for the config-scoped reads) ─────────────
 test_config_name="TO_$(date +%s | cut -c6-)"
-random_octet=$(( $(date +%s) % 250 + 1 ))
 created_config=0
-api POST "/api/addConfiguration" \
-    "{\"ConfigurationName\":\"${test_config_name}\",\"Address\":\"10.${random_octet}.0.1/24\",\"ListenPort\":$(( 53600 + (RANDOM % 700) )),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
-if [ "$HTTP_STATUS" = "200" ] && [ "$(json_status)" = "true" ]; then
-    created_config=1
+attempt=0
+while [ "$attempt" -lt 8 ]; do
+    random_octet=$(( 100 + (RANDOM % 140) ))
+    api POST "/api/addConfiguration" \
+        "{\"ConfigurationName\":\"${test_config_name}\",\"Address\":\"10.${random_octet}.0.1/24\",\"ListenPort\":$(( 53600 + (RANDOM % 700) )),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
+    if [ "$HTTP_STATUS" = "200" ] && [ "$(json_status)" = "true" ]; then
+        created_config=1
+        break
+    fi
+    attempt=$((attempt + 1))
+    sleep 1
+done
+if [ "$created_config" = "1" ]; then
     sleep 1
     echo "Created isolated config: $test_config_name"
 else
@@ -265,23 +268,20 @@ if [ "$created_config" = "1" ]; then
         assert_field_present "Raw file includes content" "content"
     fi
 
-    # Raw config file write round-trip.  The API JSON-escapes multi-line config
-    # content, so reconstructing a faithful payload from the GET body is lossy;
-    # read the on-disk file verbatim from the container instead and POST it back
-    # unchanged.  updateRawConfigurationFile re-syncs the live interface, so a
-    # valid round-trip proves the write path end-to-end.
+    # Raw config file write round-trip.  Read the on-disk file verbatim from the
+    # container and POST it back unchanged (jq-free JSON encoding).
     if check_container; then
-        raw_json=$(container_exec "cat /etc/wireguard/${test_config_name}.conf" \
-            | python3 -c "import sys,json; print(json.dumps(sys.stdin.read()), end='')" 2>/dev/null)
-        if [ -n "$raw_json" ]; then
+        raw_content=$(container_exec "cat /etc/wireguard/${test_config_name}.conf" 2>/dev/null)
+        if [ -n "$raw_content" ]; then
+            raw_json=$(json_string_literal "$raw_content")
             api POST "/api/updateConfigurationRawFile" \
                 "{\"configurationName\":\"${test_config_name}\",\"rawConfiguration\":${raw_json}}"
             assert_ok "Update configuration raw file (round-trip)"
         else
-            test_skip "Update configuration raw file (round-trip)" "could not read config file from container"
+            test_fail "Update configuration raw file (round-trip)" "could not read config file from container"
         fi
     else
-        test_skip "Update configuration raw file (round-trip)" "container not available"
+        test_fail "Update configuration raw file (round-trip)" "container not available"
     fi
     api POST "/api/updateConfigurationRawFile" '{"configurationName":"__nope__","rawConfiguration":"x"}'
     assert_status_false "Update raw file for missing config rejected"

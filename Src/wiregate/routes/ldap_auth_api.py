@@ -7,8 +7,8 @@ from fastapi import APIRouter, Depends
 from typing import Dict, Any
 
 from ..models.responses import StandardResponse
-from ..modules.DashboardConfig import DashboardConfig
-from ..modules.Security.fastapi_dependencies import require_authentication
+from ..modules.Config.DashboardConfig import DashboardConfig
+from ..modules.Security.RouteDependencies import require_authentication
 
 # Create router
 router = APIRouter()

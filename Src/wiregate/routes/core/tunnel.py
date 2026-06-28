@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends
 
 from ...models.responses import StandardResponse
 from ...modules.Core import Configurations
-from ...modules.Security.fastapi_dependencies import require_authentication
+from ...modules.Security.RouteDependencies import require_authentication
 from ._error_handler import handle_errors
 
 logger = logging.getLogger('wiregate')
@@ -35,7 +35,7 @@ async def enable_wgtcptunnel(
     This creates a TCP-to-UDP tunnel that forwards TCP traffic to WireGuard.
     Supports optional TLS encryption when certificate paths are provided.
     """
-    from ...modules.WgTcpTunnelManager import enable_wgtcptunnel as enable_tunnel
+    from ...modules.Utilities.WgTcpTunnelManager import enable_wgtcptunnel as enable_tunnel
     
     if configName not in Configurations.keys():
         return StandardResponse(
@@ -107,7 +107,7 @@ async def disable_wgtcptunnel(
     user: Dict[str, Any] = Depends(require_authentication)
 ):
     """Disable wg-tcp-tunnel for a WireGuard configuration"""
-    from ...modules.WgTcpTunnelManager import disable_wgtcptunnel as disable_tunnel
+    from ...modules.Utilities.WgTcpTunnelManager import disable_wgtcptunnel as disable_tunnel
     
     result = disable_tunnel(configName)
     
@@ -131,7 +131,7 @@ async def get_wgtcptunnel_status(
     user: Dict[str, Any] = Depends(require_authentication)
 ):
     """Get the status of wg-tcp-tunnel server(s)"""
-    from ...modules.WgTcpTunnelManager import get_wgtcptunnel_status as get_status
+    from ...modules.Utilities.WgTcpTunnelManager import get_wgtcptunnel_status as get_status
     
     status = get_status(configName)
     
@@ -147,7 +147,7 @@ async def get_wgtcptunnel_routes(
     user: Dict[str, Any] = Depends(require_authentication)
 ):
     """Get all configured wg-tcp-tunnel routes"""
-    from ...modules.WgTcpTunnelManager import get_wgtcptunnel_routes as get_routes
+    from ...modules.Utilities.WgTcpTunnelManager import get_wgtcptunnel_routes as get_routes
     
     routes = get_routes()
     

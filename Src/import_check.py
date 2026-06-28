@@ -51,7 +51,7 @@ MODULES = [
 # import-smoke-tested in isolation and must be validated via the full
 # privileged container boot instead. Listed here for documentation only.
 BLOCKED_BY_IMPORT_SIDE_EFFECTS = [
-    "wiregate.modules.DashboardConfig",
+    "wiregate.modules.Config.DashboardConfig",
     "wiregate.modules.Core",
     "wiregate.routes.core_api",
 ]
@@ -82,31 +82,23 @@ def check(mod: str) -> tuple[bool, str]:
 # while the 3500-line module is split into submodules. Guards against an export
 # silently disappearing during a move.
 DBMGR_CONTRACT = {
-    "ConfigurationDatabase", "DatabaseAPI", "DatabaseError", "DatabaseManager",
-    "DatabaseManagerInterface",
-    "NoOpManager", "PostgreSQLCursor", "SQLiteCursor", "SQLiteDatabaseManager",
+    "ConfigurationDatabase", "DatabaseAPI", "DatabaseError", "DatabaseManagerInterface",
+    "SQLiteDatabaseManager",
     "SYSTEM_TABLES", "TABLE_NAME_PATTERN", "COLUMN_NAME_PATTERN",
     "MAX_COLUMN_NAME_LENGTH", "MAX_TABLE_NAME_LENGTH",
-    "check_and_migrate_sqlite_databases", "get_db_manager_sync",
-    "get_redis_manager", "get_redis_manager_sync",
+    "check_and_migrate_sqlite_databases",
     "migrate_sqlite_file_to_postgres", "migrate_sqlite_to_postgres",
-    "sqlSelect", "sqlUpdate", "validate_column_name", "validate_table_name",
-    # Async path (added during DB stack consolidation)
+    "validate_column_name", "validate_table_name",
     "AsyncSQLiteDatabaseManager", "AsyncDatabaseManager",
-    "get_async_db_manager", "init_async_db",
+    "get_db", "init_db", "get_db_sync_for_migrations",
 }
 PKG_CONTRACT = [
-    "DatabaseManager", "SQLiteDatabaseManager", "DatabaseError",
+    "SQLiteDatabaseManager", "DatabaseError",
     "DatabaseManagerInterface",
-    "validate_table_name", "get_redis_manager", "get_redis_manager_sync",
-    "get_db_manager_sync",
-    "sqlSelect", "sqlUpdate",
-    "PostgreSQLCursor", "SQLiteCursor",
+    "validate_table_name", "validate_column_name",
     "ConfigurationDatabase", "check_and_migrate_sqlite_databases",
-    "NoOpManager",
-    # Async path (added during DB stack consolidation)
     "AsyncSQLiteDatabaseManager", "AsyncDatabaseManager",
-    "get_async_db_manager", "init_async_db",
+    "get_db", "init_db",
 ]
 
 CORE_CONTRACT = {

@@ -95,7 +95,7 @@ RUN chmod +x /tmp/select-mirror.sh /tmp/apk-with-retry.sh && /tmp/select-mirror.
 # These were ported from Go (see Src/rust/). Static musl binaries produced
 # here ship directly to the final image in place of the old Go artefacts.
 ##########################################################
-FROM rust:1.90-alpine AS rust-builder
+FROM rust:1.90-alpine@sha256:b4b54b176a74db7e5c68fdfe6029be39a02ccbcfe72b6e5a3e18e2c61b57ae26 AS rust-builder
 ARG TARGETPLATFORM
 
 COPY scripts/select-mirror.sh scripts/apk-with-retry.sh /tmp/
@@ -132,6 +132,8 @@ COPY ./Src/vanguards.py ./
 # Build both Python binaries in single layer
 RUN venv/bin/pyinstaller \
         --onefile --clean --distpath=/build/dist --name=wiregate \
+        --hidden-import=wiregate.modules.DataBase.PostgresSync \
+        --collect-submodules=wiregate.modules.DataBase \
         wiregate.py && \
     venv/bin/pyinstaller \
         --onefile --clean --distpath=/build/dist --name=vanguards \

@@ -116,11 +116,7 @@ RUN chmod +x /tmp/select-mirror.sh /tmp/apk-with-retry.sh && /tmp/select-mirror.
 # Drops the old C++/Boost wgtcptunnel-builder stage; artefacts land under
 # /out with production names.
 ##########################################################
-# TODO(supply-chain): pinned by version tag only, not by digest.  CI
-# should rewrite this to `rust:1.90-alpine@sha256:<digest>` so the build
-# toolchain cannot be swapped under us on a hostile mirror.  See
-# SECURITY.md "Known residual risks".  Do not hand-edit a digest here.
-FROM rust:1.90-alpine AS rust-builder
+FROM rust:1.90-alpine@sha256:b4b54b176a74db7e5c68fdfe6029be39a02ccbcfe72b6e5a3e18e2c61b57ae26 AS rust-builder
 ARG TARGETPLATFORM
 
 COPY scripts/select-mirror.sh scripts/apk-with-retry.sh /tmp/
@@ -151,6 +147,8 @@ COPY ./Src/vanguards.py ./
 # Build both Python binaries in single layer
 RUN venv/bin/pyinstaller \
         --onefile --clean --distpath=/build/dist --name=wiregate \
+        --hidden-import=wiregate.modules.DataBase.PostgresSync \
+        --collect-submodules=wiregate.modules.DataBase \
         wiregate.py && \
     venv/bin/pyinstaller \
         --onefile --clean --distpath=/build/dist --name=vanguards \
@@ -165,7 +163,7 @@ COPY scripts/select-mirror.sh scripts/apk-with-retry.sh /tmp/
 RUN chmod +x /tmp/select-mirror.sh /tmp/apk-with-retry.sh && /tmp/select-mirror.sh && \
     /tmp/apk-with-retry.sh add --no-cache \
         wireguard-tools iptables ip6tables iproute2 tzdata sudo tor ca-certificates \
-        net-tools bash openssl tini-static && \
+        net-tools bash openssl tini-static iperf3 && \
     # Verify Tor installation includes GEOIP files
     ls -la /usr/share/tor/ && \
     echo "Tor GEOIP files check:" && \
@@ -205,6 +203,7 @@ WORKDIR /WireGate
 # Copy runtime binaries in grouped operations
 COPY --from=runtime-deps \
     /usr/bin/wg /usr/bin/wg-quick /usr/bin/sudo /usr/bin/tor \
+    /usr/bin/iperf3 \
     /usr/bin/
 
 COPY --from=runtime-deps \
@@ -228,6 +227,7 @@ COPY --from=runtime-deps /lib/ld-musl-*.so.1 /lib/
 COPY --from=runtime-deps \
     /usr/lib/libevent-2.1.so.7 /usr/lib/libz.so.1 \
     /usr/lib/libssl.so.3 /usr/lib/libcrypto.so.3 \
+    /usr/lib/libiperf.so.0 /usr/lib/libiperf.so.0.0.0 \
     /usr/lib/libmnl.so.0 /usr/lib/libnftnl.so.11 /usr/lib/libreadline.so.8 /usr/lib/libncursesw.so.6 \
     /usr/lib/liblzma.so.5 /usr/lib/libzstd.so.1 \
     /usr/lib/libseccomp.so.2 /usr/lib/libcap.so.2 /usr/lib/libelf.so.1 /usr/lib/libxtables.so.12 \
@@ -260,12 +260,15 @@ COPY --from=runtime-deps /etc/sudoers /etc/sudoers
 # terminal (the dashboard's subprocess spawns).
 RUN /bin/echo "Defaults:wiregate !requiretty" > /etc/sudoers.d/wiregate && \
     /bin/echo "Defaults:wiregate secure_path=\"/WireGate/sbin:/usr/sbin:/sbin:/usr/bin:/bin\"" >> /etc/sudoers.d/wiregate && \
-    # Network plane: iptables/ip/tc/modprobe stay unscoped because the
-    # restricted callers (iptable-rules/*.sh) generate arbitrary rule
-    # bodies at runtime.  Future tightening should wrap these in helpers.
-    /bin/echo "wiregate ALL=(root) NOPASSWD: /sbin/ip, /sbin/iptables, /sbin/ip6tables, /sbin/iptables-restore, /sbin/ip6tables-restore" >> /etc/sudoers.d/wiregate && \
+    # Network plane: bare ip/iptables/tc grants removed.  `ip` operations
+    # go through the scoped ip-netlink.sh helper; iptables calls come from
+    # hook scripts executed as root by run-wg-hook.sh (which validates
+    # paths before execution).  traffic-weir invokes tc internally via
+    # its own sudo grant.
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/ip-netlink.sh *" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/run-wg-hook.sh *" >> /etc/sudoers.d/wiregate && \
     /bin/echo "wiregate ALL=(root) NOPASSWD: /sbin/modprobe sch_hfsc, /sbin/modprobe amneziawg, /sbin/modprobe wireguard" >> /etc/sudoers.d/wiregate && \
-    /bin/echo "wiregate ALL=(root) NOPASSWD: /sbin/lsmod, /sbin/tc" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /sbin/lsmod" >> /etc/sudoers.d/wiregate && \
     # WireGuard / AmneziaWG userspace tools.  `wg set/setconf/syncconf`
     # needs root for netlink; `wg show/genkey/pubkey/genpsk` does not
     # but the binary itself enforces no-op semantics in those cases.
@@ -288,6 +291,7 @@ RUN /bin/echo "Defaults:wiregate !requiretty" > /etc/sudoers.d/wiregate && \
     /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/chmod-conf-path.sh" >> /etc/sudoers.d/wiregate && \
     /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/wg-quick-up.sh *" >> /etc/sudoers.d/wiregate && \
     /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/wg-quick-down.sh *" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/testing-mode-iptables.sh" >> /etc/sudoers.d/wiregate && \
     # Tor configuration publish/read helpers (pre-existing).  Argument
     # is constrained to `main` or `dns`.
     /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/publish-tor-config.sh main, /WireGate/sbin/publish-tor-config.sh dns" >> /etc/sudoers.d/wiregate && \
@@ -324,6 +328,7 @@ RUN rm -f /bin/cp /bin/gawk /usr/bin/gawk /usr/bin/id /usr/bin/whoami 2>/dev/nul
 
 # Copy application files and set permissions in single layer
 COPY ./Src/iptable-rules /WireGate/iptable-rules
+COPY ./Src/iptable-rules /WireGate/iptable-rules-ro
 COPY ./Src/wiregate.sh ./Src/entrypoint.sh /WireGate/
 # /WireGate/sbin contains the scoped sudo helpers (fix-permissions,
 # fix-config-perms, link-awg-config, kill-dashboard, clean-tor-log,

@@ -70,7 +70,7 @@ services:
       build:
         context: .
         dockerfile: Dockerfile.nonroot
-      #image: noxcis/wiregate:blowfish-beta-v3.1.0
+      #image: noxcis/wiregate:orangutan-v2.0.0
       container_name: wiregate
       hostname: wiregate
       cap_add:

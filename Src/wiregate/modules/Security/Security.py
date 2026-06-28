@@ -24,7 +24,7 @@ from ..Config import (
 from .RateLimitMetrics import rate_limit_metrics
 
 # Centralised validation helpers (formerly inline in SecurityManager)
-from ..validation import (  # noqa: F401 — re-used by instance methods below
+from .Validation import (  # noqa: F401 — re-used by instance methods below
     PATH_TRAVERSAL_PATTERNS,
     DANGEROUS_EXTENSIONS,
     validate_path,
@@ -110,8 +110,8 @@ class SecurityManager:
             return
         
         try:
-            from wiregate.modules.DataBase import get_redis_manager
-            self.db_manager = await get_redis_manager()
+            from wiregate.modules.DataBase.Accessors import get_db
+            self.db_manager = await get_db()
             
             # Create brute force table if it doesn't exist.
             #
@@ -456,36 +456,36 @@ class SecurityManager:
     def validate_path(self, file_path: str, base_path: str = None) -> Tuple[bool, str]:
         """Validate file path to prevent path traversal attacks.
 
-        Delegates to the standalone ``validate_path`` in ``..validation``.
+        Delegates to the standalone ``validate_path`` in ``Validation``.
         """
         return validate_path(file_path, base_path)
 
     def validate_filename(self, filename: str) -> Tuple[bool, str]:
         """Validate filename for security.
 
-        Delegates to the standalone ``validate_filename`` in ``..validation``.
+        Delegates to the standalone ``validate_filename`` in ``Validation``.
         """
         return validate_filename(filename)
 
     def sanitize_input(self, input_str: str, max_length: int = 1000) -> str:
-        """Sanitize user input — delegates to ``..validation.sanitize_input``."""
+        """Sanitize user input — delegates to ``Validation.sanitize_input``."""
         return sanitize_input(input_str, max_length)
 
     def sanitize_for_header(self, value: str) -> str:
-        """Sanitize value for HTTP headers — delegates to ``..validation.sanitize_for_header``."""
+        """Sanitize value for HTTP headers — delegates to ``Validation.sanitize_for_header``."""
         return sanitize_for_header(value)
 
     def validate_ip_address(self, ip: str) -> bool:
         """Validate IP address format.
 
-        Delegates to the standalone ``validate_ip_address`` in ``..validation``.
+        Delegates to the standalone ``validate_ip_address`` in ``Validation``.
         """
         return validate_ip_address(ip)
 
     def validate_port(self, port: str) -> bool:
         """Validate port number.
 
-        Delegates to the standalone ``validate_port`` in ``..validation``.
+        Delegates to the standalone ``validate_port`` in ``Validation``.
         """
         return validate_port(port)
     
@@ -509,14 +509,14 @@ class SecurityManager:
     def validate_password_policy(self, password: str) -> Tuple[bool, str]:
         """Validate password against security policy.
 
-        Delegates to the standalone ``validate_password_policy`` in ``..validation``.
+        Delegates to the standalone ``validate_password_policy`` in ``Validation``.
         """
         return validate_password_policy(password)
 
     def validate_redirect_url(self, redirect_url: str, allowed_domains: list = None) -> Tuple[bool, str]:
         """Validate redirect URL to prevent open redirect attacks.
 
-        Delegates to the standalone ``validate_redirect_url`` in ``..validation``.
+        Delegates to the standalone ``validate_redirect_url`` in ``Validation``.
         """
         return validate_redirect_url(redirect_url, allowed_domains)
 

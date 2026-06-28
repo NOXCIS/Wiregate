@@ -2,13 +2,14 @@
 FastAPI Data Charts Router
 Migrated from data_charts_api.py Flask blueprint
 """
+import asyncio
 import logging
 from fastapi import APIRouter, Query, Depends
 from typing import Dict, Any
 
 from ..models.responses import StandardResponse
 from ..modules.Core import Configurations
-from ..modules.Security.fastapi_dependencies import require_authentication
+from ..modules.Security.RouteDependencies import require_authentication
 
 logger = logging.getLogger('wiregate')
 
@@ -31,7 +32,9 @@ async def get_configuration_realtime_traffic(
             message="Configuration does not exist"
         )
     
-    traffic_data = Configurations[configurationName].getRealtimeTrafficUsage()
+    traffic_data = await asyncio.to_thread(
+        Configurations[configurationName].getRealtimeTrafficUsage
+    )
     logger.debug(f"API_getConfigurationRealtimeTraffic: Retrieved traffic data for '{configurationName}': {traffic_data}")
     
     return StandardResponse(

@@ -230,7 +230,7 @@ services:
       -c config_file=/etc/postgresql/postgresql.conf
 
   wiregate:
-    image: noxcis/wiregate:sol-beta-v2.1.0
+    image: noxcis/wiregate:orangutan-v2.0.0
     container_name: wiregate
     hostname: wiregate
     cap_add:
@@ -691,7 +691,7 @@ environment:
 docker logs wiregate
 
 # Verify capabilities
-docker run --rm --cap-add=NET_ADMIN --cap-add=SYS_MODULE noxcis/wiregate:sol-beta-v2.1.0
+docker run --rm --cap-add=NET_ADMIN --cap-add=SYS_MODULE noxcis/wiregate:orangutan-v2.0.0
 
 # Check kernel modules
 lsmod | grep wireguard

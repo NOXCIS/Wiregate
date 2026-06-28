@@ -29,10 +29,34 @@ services:
   # does not alter the production stack.  (The one test-built image in this
   # overlay is the CLIENT sidecar below — Dockerfile.test-client.)
   wiregate:
-    image: wiregate:prod
+    build:
+      context: .
+      dockerfile: Dockerfile.nonroot
     environment:
       # Disable API rate limiting during compose test runs (see RateLimitMiddleware).
       TESTING_MODE: "true"
+      # Skip Tor/Vanguards bootstrap during test runs (see wiregate.sh); Tor
+      # suites opt in via RUN_TOR_TESTS in test_infra.sh.
+      WGD_TOR_PROXY: "false"
+      # simple = SQLite; scale = PostgreSQL + Redis.  Overridden per mode by
+      # scripts/tests/run_all_tests.sh (default: both modes, sequentially).
+      DASHBOARD_TYPE: ${DASHBOARD_TYPE:-simple}
+
+  # TCP passthrough for API suites when docker publish of wiregate:6060 is broken
+  # on the host (TLS reset) while the dashboard is healthy on the compose network.
+  dashboard-proxy:
+    image: alpine/socat:1.0.5
+    container_name: wiregate-test-dashboard-proxy
+    command: ["TCP-LISTEN:6080,fork,reuseaddr", "TCP:wiregate:6060"]
+    ports:
+      - "6080:6080"
+    depends_on:
+      wiregate:
+        condition: service_healthy
+    networks:
+      private_network:
+        ipv4_address: 10.2.0.9
+        ipv6_address: 2001:db8:abc::9
 
   mailpit:
     image: axllent/mailpit:latest
@@ -81,15 +105,20 @@ services:
     # separate Dockerfile.test-client — the prod image already has
     # wg, awg, curl, bash, iptables, iproute2, and every other tool
     # the client sidecar needs.
-    image: wiregate:prod
+    build:
+      context: .
+      dockerfile: Dockerfile.nonroot
     container_name: wiregate-test-client
     hostname: wiregate-test-client
     restart: unless-stopped
     entrypoint: ["tail", "-f", "/dev/null"]
     cap_add:
       - NET_ADMIN
+      - SYS_MODULE
     devices:
       - /dev/net/tun:/dev/net/tun
+    volumes:
+      - /lib/modules:/lib/modules:ro
     sysctls:
       - net.ipv4.conf.all.src_valid_mark=1
     networks:

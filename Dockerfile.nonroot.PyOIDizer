@@ -395,9 +395,15 @@ RUN /bin/chmod u+s /usr/bin/sudo && \
     /bin/echo "Defaults:wiregate !requiretty" > /etc/sudoers.d/wiregate && \
     /bin/echo "Defaults:wiregate !use_pty" >> /etc/sudoers.d/wiregate && \
     /bin/echo "Defaults:wiregate secure_path=\"/WireGate/sbin:/usr/sbin:/sbin:/usr/bin:/bin\"" >> /etc/sudoers.d/wiregate && \
-    /bin/echo "wiregate ALL=(root) NOPASSWD: /sbin/ip, /sbin/iptables, /sbin/ip6tables, /sbin/iptables-restore, /sbin/ip6tables-restore" >> /etc/sudoers.d/wiregate && \
+    # Network plane: bare ip/iptables/tc grants removed.  `ip` operations
+    # go through the scoped ip-netlink.sh helper; iptables calls come from
+    # hook scripts executed as root by run-wg-hook.sh (which validates
+    # paths before execution).  traffic-weir invokes tc internally via
+    # its own sudo grant.
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/ip-netlink.sh *" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/run-wg-hook.sh *" >> /etc/sudoers.d/wiregate && \
     /bin/echo "wiregate ALL=(root) NOPASSWD: /sbin/modprobe sch_hfsc, /sbin/modprobe amneziawg, /sbin/modprobe wireguard" >> /etc/sudoers.d/wiregate && \
-    /bin/echo "wiregate ALL=(root) NOPASSWD: /sbin/lsmod, /sbin/tc" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /sbin/lsmod" >> /etc/sudoers.d/wiregate && \
     /bin/echo "wiregate ALL=(root) NOPASSWD: /usr/bin/wg, /usr/bin/awg, /usr/bin/wg-quick, /usr/bin/awg-quick" >> /etc/sudoers.d/wiregate && \
     /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/traffic-weir" >> /etc/sudoers.d/wiregate && \
     /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/torflux" >> /etc/sudoers.d/wiregate && \

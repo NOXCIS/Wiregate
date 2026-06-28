@@ -104,12 +104,12 @@ def bulk_peer_status_check(peer_ids: List[str], config_name: str = None) -> List
 
 def redis_bulk_operations(operations: List[tuple]) -> List[Any]:
     """Execute multiple Redis operations in parallel"""
-    from ..DataBase import get_redis_manager
+    from ..DataBase.Accessors import get_db
     
     def execute_redis_op(operation):
         import asyncio
         op_type, key, value = operation
-        redis_manager = asyncio.run(get_redis_manager())
+        redis_manager = asyncio.run(get_db())
         
         try:
             if op_type == 'get':

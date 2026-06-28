@@ -22,7 +22,7 @@ from ..Config import (
     CAT_TOR_CONFIG_SCRIPT,
 )
 from ..Security import execute_secure_command
-from ..validation import validate_filename
+from ..Security.Validation import validate_filename
 from .constants import TOR_CONTROL_PORTS, TOR_LOG_DIR, TORFLUX_BIN
 
 logger = logging.getLogger('wiregate')

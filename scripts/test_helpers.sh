@@ -72,6 +72,17 @@ load_env() {
         case "$key" in
             ''|[!a-zA-Z_]*|*[!a-zA-Z0-9_]*) continue ;;
         esac
+        # Strip trailing inline comments from unquoted values (e.g.
+        # DASHBOARD_TYPE=simple # comment) the same way docker-compose env_file
+        # treats them, so mode switches do not see "simple # comment".
+        case "$val" in
+            \"*|\'*) ;;
+            *)
+                val="${val%%[[:space:]]#*}"
+                val="${val%"${val##*[![:space:]]}"}"
+                val="${val#"${val%%[![:space:]]*}"}"
+                ;;
+        esac
         # Strip one layer of matching surrounding quotes from the value.
         if [ "${val#\"}" != "$val" ] && [ "${val%\"}" != "$val" ]; then
             val="${val#\"}"; val="${val%\"}"
@@ -83,11 +94,28 @@ load_env() {
 }
 load_env
 
+# ── Dashboard mode + per-mode result paths ───────────────────────────────────
+# DASHBOARD_TYPE: simple (SQLite) or scale (PostgreSQL + Redis).  When set,
+# JSON reports and suite logs land under test-results/<mode>/.
+WG_DASHBOARD_TYPE="${WG_DASHBOARD_TYPE:-${DASHBOARD_TYPE:-}}"
+if [ -n "$WG_DASHBOARD_TYPE" ]; then
+    export WG_DASHBOARD_TYPE
+    export DASHBOARD_TYPE="$WG_DASHBOARD_TYPE"
+    export WG_TEST_RESULTS_DIR="${WG_TEST_RESULTS_DIR:-$ROOT_DIR/test-results/$WG_DASHBOARD_TYPE}"
+else
+    export WG_TEST_RESULTS_DIR="${WG_TEST_RESULTS_DIR:-$ROOT_DIR/test-results}"
+fi
+
 # ── Connection configuration ────────────────────────────────────────────────
 # The live container serves HTTPS on the dashboard port published by
-# docker-compose.yml (6060).  Credentials default to the dashboard creds from
-# .env (WGD_USER / WGD_PASS), overridable via TEST_USERNAME / TEST_PASSWORD.
-WG_TEST_PORT="${WG_TEST_PORT:-6060}"
+# docker-compose.yml (6060).  With docker-compose.test.yml, default to the TCP
+# proxy on 6080 — direct publish of wiregate:6060 can TLS-reset on some hosts.
+# Credentials default to WGD_USER / WGD_PASS from .env (TEST_USERNAME / TEST_PASSWORD).
+if [ -f "$ROOT_DIR/docker-compose.test.yml" ] && [ -z "${WG_TEST_PORT:-}" ]; then
+    WG_TEST_PORT=6080
+else
+    WG_TEST_PORT="${WG_TEST_PORT:-6060}"
+fi
 TEST_APP_URL="${TEST_APP_URL:-https://127.0.0.1:${WG_TEST_PORT}}"
 TEST_USERNAME="${TEST_USERNAME:-${WGD_USER:-admin}}"
 TEST_PASSWORD="${TEST_PASSWORD:-${WGD_PASS:-admin}}"
@@ -133,7 +161,7 @@ WG_TEST_CLIENT="${WG_TEST_CLIENT:-wiregate-test-client}"
 # Optional second node (docker-compose.test.yml, profile: mesh).
 WG_NODE_B_CONTAINER="${WG_NODE_B_CONTAINER:-wiregate-node-b}"
 WG_NODE_B_PORT="${WG_NODE_B_PORT:-6061}"
-WG_NODE_B_URL="${WG_NODE_B_URL:-https://localhost:${WG_NODE_B_PORT}}"
+WG_NODE_B_URL="${WG_NODE_B_URL:-https://127.0.0.1:${WG_NODE_B_PORT}}"
 
 # ── Test infrastructure sidecars (Mailpit + OpenLDAP) ───────────────────────
 # Real backing services on the compose network so the Tier-3 infra suite
@@ -170,14 +198,15 @@ init_suite() {
     SUITE_NAME="$1"
     init_test_results
     suite_start_time=$(date +%s)
-    mkdir -p "$ROOT_DIR/test-results/logs"
-    API_LOG="$ROOT_DIR/test-results/logs/${SUITE_NAME}.log"
+    mkdir -p "$WG_TEST_RESULTS_DIR/logs"
+    API_LOG="$WG_TEST_RESULTS_DIR/logs/${SUITE_NAME}.log"
     : > "$API_LOG"
     {
         echo "=============================================================="
         echo "WireGate API test log — suite: ${SUITE_NAME}"
         echo "Started: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
         echo "Target:  ${TEST_APP_URL}"
+        [ -n "${WG_DASHBOARD_TYPE:-}" ] && echo "Mode:    DASHBOARD_TYPE=${WG_DASHBOARD_TYPE}"
         echo "=============================================================="
     } >> "$API_LOG"
 }
@@ -246,10 +275,37 @@ api() {
     HTTP_STATUS=$(curl "${opts[@]}" "$url" 2>>"$API_LOG" || echo "000")
     HTTP_HEADERS=$(cat "$hdr_file" 2>/dev/null || echo "")
     HTTP_BODY=$(cat "$body_file" 2>/dev/null || echo "")
+
+    # One retry after re-auth when the session cookie expired mid-suite.
+    if [ "$HTTP_STATUS" = "401" ] && [ "$endpoint" != "/api/authenticate" ]; then
+        if refresh_session 2>/dev/null; then
+            opts=("${CURL_BASE_OPTS[@]}" -X "$method"
+                -c "$COOKIE_FILE" -b "$COOKIE_FILE"
+                -H "Content-Type: application/json"
+                -D "$hdr_file" -o "$body_file" -w '%{http_code}')
+            csrf=""
+            case "$method" in
+                POST|PUT|PATCH|DELETE)
+                    csrf=$(get_csrf_token)
+                    [ -n "$csrf" ] && opts+=(-H "X-CSRF-Token: $csrf")
+                    ;;
+            esac
+            [ -n "$data" ] && opts+=(--data "$data")
+            HTTP_STATUS=$(curl "${opts[@]}" "$url" 2>>"$API_LOG" || echo "000")
+            HTTP_HEADERS=$(cat "$hdr_file" 2>/dev/null || echo "")
+            HTTP_BODY=$(cat "$body_file" 2>/dev/null || echo "")
+        fi
+    fi
+
     rm -f "$hdr_file" "$body_file"
 
     _log_exchange "$method" "$url" "$data" "$csrf"
     return 0
+}
+
+# URL-encode (peer ids contain /, +, =). python3 is fine — only jq is banned.
+urlencode() {
+    printf '%s' "$1" | python3 -c "import sys,urllib.parse; print(urllib.parse.quote(sys.stdin.read()), end='')" 2>/dev/null || printf '%s' "$1"
 }
 
 # ── jq-free JSON inspection (grep/sed based) ────────────────────────────────
@@ -575,6 +631,22 @@ authenticate() {
     return 0
 }
 
+# refresh_session — force a new login + CSRF token when a mid-suite request
+# comes back 401 (common under parallel stress when cookies expire).
+refresh_session() {
+    rm -f "$CSRF_TOKEN_FILE"
+    local waited=0 limit="${REFRESH_DASHBOARD_WAIT:-90}"
+    while [ "$waited" -lt "$limit" ]; do
+        local code
+        code=$(curl "${CURL_BASE_OPTS[@]}" -o /dev/null -w '%{http_code}' \
+            "${TEST_APP_URL}/api/health" 2>/dev/null || echo "000")
+        [ "$code" = "200" ] && break
+        sleep 5
+        waited=$((waited + 5))
+    done
+    authenticate
+}
+
 # ensure_session — authenticate once for a suite, printing status.
 ensure_session() {
     if check_session 2>/dev/null; then
@@ -611,7 +683,24 @@ container_exec() {
         CONTAINER_EXEC_STDERR=$(cat "$stderr_file" 2>/dev/null || echo "")
     fi
     rm -f "$stderr_file"
-    [ $rc -eq 0 ] && return 0 || return 1
+    if [ "$rc" -eq 0 ]; then return 0; else return 1; fi
+}
+
+# traffic_weir_available — true when the production image ships the traffic-weir
+# binary at /WireGate/traffic-weir (Dockerfile.nonroot rust-builder stage).
+traffic_weir_available() {
+    check_container && container_exec "[ -x /WireGate/traffic-weir ]"
+}
+
+# require_traffic_weir SUITE_LABEL — fail fast when the binary is missing instead
+# of skipping rate-limit/weir coverage (production image always includes it).
+require_traffic_weir() {
+    local label="${1:-traffic-weir}"
+    if traffic_weir_available; then
+        return 0
+    fi
+    test_fail "$label" "traffic-weir binary absent in ${WIREGATE_CONTAINER} (rebuild Dockerfile.nonroot)"
+    return 1
 }
 
 # ── Live stack lifecycle (docker compose) ────────────────────────────────────
@@ -624,15 +713,37 @@ compose() {
 # compose_up — bring up the live stack (+ test sidecars).  Builds the image so
 # tests always run against current sources, exactly as the production image
 # ships.  Extra args are passed through (e.g. service names, --no-build).
+# When COMPOSE_PROFILES includes ``mesh``, waits for wiregate-node-b as well.
 compose_up() {
     echo "=== Bringing up live WireGate stack (docker compose) ==="
+    [ -n "${DASHBOARD_TYPE:-}" ] && echo "    DASHBOARD_TYPE=${DASHBOARD_TYPE}"
     compose up -d --build "$@"
+    if [[ "${COMPOSE_PROFILES:-}" == *mesh* ]]; then
+        compose_wait_service_healthy "$WG_NODE_B_CONTAINER" 180 || \
+            echo -e "${YELLOW}node-b not healthy — mesh cross-node tests may skip/fail.${NC}" >&2
+    fi
+}
+
+# compose_health_wait_seconds [mode] — timeout for compose_wait_healthy after
+# bring-up or a dashboard-mode recreate.  Scale mode needs Postgres/Redis sync
+# and can exceed the simple-mode budget; callers may override via WG_HEALTH_WAIT.
+compose_health_wait_seconds() {
+    local mode="${1:-${DASHBOARD_TYPE:-simple}}"
+    if [ -n "${WG_HEALTH_WAIT:-}" ]; then
+        echo "$WG_HEALTH_WAIT"
+        return 0
+    fi
+    case "$mode" in
+        scale) echo "${WG_HEALTH_WAIT_SCALE:-360}" ;;
+        *)     echo "${WG_HEALTH_WAIT_SIMPLE:-180}" ;;
+    esac
 }
 
 # compose_wait_healthy [timeout_seconds] — block until /api/health is 200 on
 # the live dashboard.  Dumps the wiregate service log on timeout.
 compose_wait_healthy() {
-    local timeout="${1:-120}" waited=0 code
+    local timeout="${1:-$(compose_health_wait_seconds)}"
+    local waited=0 code
     echo "Waiting for WireGate to become healthy at ${TEST_APP_URL} (timeout ${timeout}s)..."
     while [ "$waited" -lt "$timeout" ]; do
         code=$(curl "${CURL_BASE_OPTS[@]}" -o /dev/null -w '%{http_code}' \
@@ -682,12 +793,27 @@ compose_wait_service_healthy() {
     return 1
 }
 
+# compose_recreate_wiregate — restart only the dashboard container with the
+# current DASHBOARD_TYPE (used when run_all_tests.sh switches simple ↔ scale).
+compose_recreate_wiregate() {
+    echo "=== Recreating wiregate (DASHBOARD_TYPE=${DASHBOARD_TYPE:-simple}) ==="
+    compose up -d --force-recreate --no-deps wiregate
+}
+
 # compose_down — tear the whole stack down.  NOT called automatically by the
 # runner (the stack is left up by default); invoke explicitly or via the
 # WG_TEARDOWN=1 convenience hook in a suite's cleanup.
 compose_down() {
     echo "Tearing down the live WireGate stack..."
     compose down -v --remove-orphans 2>/dev/null || compose down --remove-orphans 2>/dev/null || true
+}
+
+# test_random_subnet_octet [MAX] — generate a random octet (1..MAX, default 254)
+# suitable for use in a /24 subnet address.  The result is a plain integer so
+# callers can construct e.g. "10.${octet}.0.1/24".
+test_random_subnet_octet() {
+    local max="${1:-254}"
+    echo $(( 1 + (RANDOM % max) ))
 }
 
 # ── WireGuard client sidecar helpers (docker exec into wiregate-test-client) ──
@@ -713,18 +839,56 @@ client_pubkey() {
 }
 
 # client_wg_up CONF_TEXT [IFACE] — write a wg config into the sidecar and bring
-# the tunnel up with wg-quick.  Returns wg-quick's exit status.
+# the tunnel up.  Uses wg-quick when resolvconf is available; otherwise brings
+# the interface up manually (the prod image has no openresolv/resolvconf).
 client_wg_up() {
     local conf="$1" iface="${2:-wg0}"
     printf '%s\n' "$conf" | docker exec -i -u root "$WG_TEST_CLIENT" \
-        sh -c "cat > /etc/wireguard/${iface}.conf"
-    docker exec -u root "$WG_TEST_CLIENT" wg-quick up "$iface"
+        sh -c "cat > /etc/wireguard/${iface}.conf && chmod 600 /etc/wireguard/${iface}.conf"
+    docker exec -u root "$WG_TEST_CLIENT" sh -c "
+        set -e
+        ip link del dev ${iface} 2>/dev/null || true
+        if command -v resolvconf >/dev/null 2>&1; then
+            wg-quick up ${iface}
+        else
+            ip link add dev ${iface} type wireguard
+            # wg setconf only accepts wg(8) keys — strip wg-quick-only lines.
+            wg_stripped="/tmp/${iface}.wg-setconf"
+            awk '
+                /^\[/{print; next}
+                /^[[:space:]]*(Address|DNS|MTU|Table|PreUp|PostUp|PreDown|PostDown|SaveConfig)/ {next}
+                /^[[:space:]]*$/ {next}
+                {print}
+            ' "/etc/wireguard/${iface}.conf" > "\$wg_stripped"
+            wg setconf ${iface} "\$wg_stripped"
+            rm -f "\$wg_stripped"
+            addr=\$(awk -F' = ' '/^Address/ {print \$2; exit}' /etc/wireguard/${iface}.conf | cut -d, -f1 | tr -d ' ')
+            mtu=\$(awk -F' = ' '/^MTU/ {print \$2; exit}' /etc/wireguard/${iface}.conf | tr -d ' ')
+            [ -n \"\$addr\" ] && ip -4 address add \"\$addr\" dev ${iface}
+            [ -n \"\$mtu\" ] && ip link set mtu \"\$mtu\" dev ${iface}
+            ip link set up dev ${iface}
+            # wg-quick normally installs AllowedIPs routes; mirror that here.
+            awk -F' = ' '/^AllowedIPs/ {
+                gsub(/ /, \"\", \$2)
+                n = split(\$2, a, \",\")
+                for (i = 1; i <= n; i++) if (a[i] != \"\") print a[i]
+            }' \"/etc/wireguard/${iface}.conf\" | while read -r cidr; do
+                ip -4 route add \"\$cidr\" dev ${iface} 2>/dev/null || true
+            done
+        fi
+    "
 }
 
 # client_wg_down [IFACE] — best-effort tunnel teardown.
 client_wg_down() {
     local iface="${1:-wg0}"
-    docker exec -u root "$WG_TEST_CLIENT" wg-quick down "$iface" 2>/dev/null || true
+    docker exec -u root "$WG_TEST_CLIENT" sh -c "
+        if command -v resolvconf >/dev/null 2>&1; then
+            wg-quick down ${iface} 2>/dev/null || true
+        else
+            ip link del dev ${iface} 2>/dev/null || true
+        fi
+    "
 }
 
 # client_wg_show [IFACE] — raw `wg show` output from the sidecar.
@@ -765,6 +929,34 @@ mailpit_messages_contain() {
 # ── Reporting ────────────────────────────────────────────────────────────────
 _json_escape() {
     printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'
+}
+
+# json_string_literal TEXT — emit a JSON string value (quoted, with escapes).
+# jq-free helper for embedding multi-line file contents in API payloads.
+json_string_literal() {
+    awk 'BEGIN{ors=""; printf "\""} {
+        gsub(/\\/,"\\\\"); gsub(/"/,"\\\"");
+        if (NR>1) printf "\\n";
+        printf "%s", $0
+    } END{printf "\""}' <<< "$1"
+}
+
+# resolve_7z — print a 7z command prefix, or return 1 when unavailable.
+# Falls back to a throwaway p7zip container when the host has docker but no 7z.
+resolve_7z() {
+    if command -v 7z >/dev/null 2>&1; then
+        printf '%s' "7z"
+        return 0
+    fi
+    if command -v 7za >/dev/null 2>&1; then
+        printf '%s' "7za"
+        return 0
+    fi
+    if command -v docker >/dev/null 2>&1; then
+        printf '%s' "docker run --rm -v /tmp:/tmp p7zip/p7zip 7z"
+        return 0
+    fi
+    return 1
 }
 
 generate_json_report() {
@@ -843,6 +1035,6 @@ finish_suite() {
     local end_time
     end_time=$(date +%s)
     generate_json_report "$SUITE_NAME" "$suite_start_time" "$end_time" \
-        "$ROOT_DIR/test-results/api-tests-${SUITE_NAME}.json" || true
+        "$WG_TEST_RESULTS_DIR/api-tests-${SUITE_NAME}.json" || true
     print_summary "$label"
 }

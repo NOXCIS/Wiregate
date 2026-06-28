@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 import os
 
-from .Settings import settings
+from .Config.Settings import settings
 
 logger = logging.getLogger(__name__)
 
@@ -132,8 +132,8 @@ async def lifespan(app: FastAPI):
     try:
         # Reclaim paths entrypoint.sh already fixed — wg-quick/awg-quick and bind
         # mounts can reset ownership before Python reads configs or Amnezia paths.
-        from .Security.SecureCommand import fix_runtime_permissions
-        perm_result = await asyncio.to_thread(fix_runtime_permissions)
+        from .Security.SecureCommand import async_fix_runtime_permissions
+        perm_result = await async_fix_runtime_permissions()
         if perm_result.get('success'):
             logger.info("✓ Runtime permissions reclaimed")
         else:
@@ -143,7 +143,7 @@ async def lifespan(app: FastAPI):
             )
 
         # Alembic runs from wiregate.py before uvicorn binds (see wiregate.py).
-        from .StartupValidation import validate_startup_config
+        from .Security.StartupValidation import validate_startup_config
         validation_valid, validation_report = await validate_startup_config()
         
         if not validation_valid:
@@ -157,8 +157,8 @@ async def lifespan(app: FastAPI):
             logger.info("✓ Startup validation passed")
         
         # Initialize async database manager
-        from .DataBase.AsyncDataBaseManager import init_async_db
-        await init_async_db()
+        from .DataBase.Accessors import init_db
+        await init_db()
         logger.info("✓ Async database manager initialized")
         
         # Initialize deferred async components (ShareLinks, APIKeys)
@@ -170,10 +170,9 @@ async def lifespan(app: FastAPI):
             logger.warning(f"Failed to initialize PeerShareLinks: {e}")
         
         try:
-            from .DashboardConfig import DashboardConfig
-            if hasattr(DashboardConfig, 'APIKeyManager') and DashboardConfig.APIKeyManager:
-                await DashboardConfig.APIKeyManager.ensure_initialized()
-                logger.info("✓ APIKeyManager initialized")
+            from .Config.DashboardConfig import DashboardConfig
+            await DashboardConfig._api_key_manager.ensure_initialized()
+            logger.info("✓ APIKeyManager initialized")
         except Exception as e:
             logger.warning(f"Failed to initialize APIKeyManager: {e}")
         
@@ -198,12 +197,21 @@ async def lifespan(app: FastAPI):
         # Start background threads
         await startThreads()
         logger.info("✓ Background threads started")
+
+        from .CORE.WorkerCoordination import init_worker_coordination
+        if await init_worker_coordination():
+            logger.info("✓ Cross-worker Redis pub/sub coordination active")
         
         yield  # Application is running
         
     finally:
-        # Shutdown: stop async tasks and thread pools
+        # Shutdown: stop cross-worker coordination and async tasks
         logger.info("FastAPI application shutting down...")
+        try:
+            from .CORE.WorkerCoordination import shutdown_worker_coordination
+            await shutdown_worker_coordination()
+        except Exception as e:
+            logger.error(f"Error stopping worker coordination: {e}")
         try:
             await stopThreads()
             logger.info("✓ Background tasks and thread pools stopped")
@@ -219,8 +227,8 @@ async def lifespan(app: FastAPI):
         
         # Close async database connections
         try:
-            from .DataBase.AsyncDataBaseManager import get_async_db_manager
-            async_db = await get_async_db_manager()
+            from .DataBase.Accessors import get_db
+            async_db = await get_db()
             if hasattr(async_db, 'close_connections'):
                 await async_db.close_connections()
             logger.info("✓ Async database connections closed")
@@ -232,7 +240,7 @@ async def lifespan(app: FastAPI):
 fastapi_app = FastAPI(
     title="Wiregate Dashboard API",
     description="WireGuard VPN Management Dashboard with FastAPI",
-    version="2.5.1",
+    version="2.0.0",
     lifespan=lifespan,
     docs_url="/api/docs" if DASHBOARD_MODE == 'development' else None,
     redoc_url="/api/redoc" if DASHBOARD_MODE == 'development' else None,

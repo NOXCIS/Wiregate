@@ -10,6 +10,9 @@ source "$SCRIPT_DIR/test_helpers.sh"
 
 init_suite "misc"
 
+cleanup() { [ "$created_config" = "1" ] && api POST "/api/deleteConfiguration" "{\"Name\":\"${test_config_name}\"}" >/dev/null 2>&1; }
+trap cleanup EXIT
+
 echo "=========================================="
 echo "Miscellaneous API Tests"
 echo "=========================================="
@@ -23,7 +26,7 @@ created_config=0
 test_config_name="TM_$(date +%s | cut -c6-)"
 random_octet=$(( $(date +%s) % 255 ))
 api POST "/api/addConfiguration" \
-    "{\"ConfigurationName\":\"${test_config_name}\",\"Address\":\"10.${random_octet}.0.1/24\",\"ListenPort\":$(( 52800 + (RANDOM % 800) )),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
+    "{\"ConfigurationName\":\"${test_config_name}\",\"Address\":\"10.${random_octet}.0.1/24\",\"ListenPort\":$(( 53600 + (RANDOM % 400) )),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
 if [ "$HTTP_STATUS" = "200" ] && [ "$(json_status)" = "true" ]; then
     created_config=1
     sleep 1

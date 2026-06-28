@@ -79,3 +79,8 @@ amneziawg-apple/
 !/configs/tor-staging/torrc.example
 !/configs/tor-staging/dnstorrc.example
 /deepseek-cursor-proxy
+
+# Agent session logs — not user documentation
+REFRACT_HIST.md
+cursor_pyoxidizer_vs_nukita_comparison.md
+/log/

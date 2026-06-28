@@ -211,7 +211,7 @@ Computationally infeasible to correlate all peers.
 - **Transport Modes**: Supports raw TCP, TLS, WebSocket, and WSS (TLS + WebSocket)
 - **TLS Support**: Optional TLS/SSL encryption using OpenSSL with configurable certificate verification
 - **WebSocket Transport**: Optional WebSocket protocol for data transfer, enabling CDN compatibility
-- **Boost.Asio Architecture**: High-performance C++ implementation with asynchronous I/O
+- **Tokio async architecture**: High-performance Rust implementation with async I/O
 - **Connection Management**: Handles multiple concurrent TCP connections per UDP source
 - **Keep-Alive Support**: TCP and application-level keep-alive mechanisms
 - **TLS Certificate Support**: Custom certificates for domain verification (server and client)
@@ -227,7 +227,7 @@ WireGuard Client → UDP → local wg-tcp-tunnel → TCP/TLS/WebSocket → wg-tc
 - **DPI Evasion**: When using TLS/WSS, traffic appears as standard HTTPS connections
 - **CDN Compatibility**: WebSocket transport allows routing through CDNs (Cloudflare, AWS CloudFront, etc.)
 - **Port Concealment**: All traffic on port 443 (standard HTTPS) when using TLS/WSS, no unusual ports to block
-- **High Performance**: Boost.Asio async architecture handles high packet rates efficiently
+- **High Performance**: Tokio async architecture handles high packet rates efficiently
 - **Connection Resilience**: Automatic reconnection and keep-alive mechanisms maintain tunnel stability
 
 **Mathematical Complexity**:
@@ -884,7 +884,7 @@ For **advanced adversaries** (nation-states, global surveillance):
 
 **Combined Complexity**: O(10^1243)
 
-*Note: Updated to include TCP tunneling layer and matrix-based Tor routing model. The TCP tunneling layer (O(10^89)) adds UDP-to-TCP wrapping with optional TLS/WSS support, WebSocket transport for CDN compatibility, and high-performance Boost.Asio architecture. The matrix determinant approach for Tor routing provides a more rigorous and accurate complexity estimate. Each website visited uses a different Tor exit node IP, making cross-site correlation computationally infeasible. The Kronecker product of path probability matrices for *D* destinations creates exponential correlation resistance (O(10^254) for 10 destinations), properly captured by the determinant-based calculation.*
+*Note: Updated to include TCP tunneling layer and matrix-based Tor routing model. The TCP tunneling layer (O(10^89)) adds UDP-to-TCP wrapping with optional TLS/WSS support, WebSocket transport for CDN compatibility, and a high-performance Rust/Tokio implementation. The matrix determinant approach for Tor routing provides a more rigorous and accurate complexity estimate. Each website visited uses a different Tor exit node IP, making cross-site correlation computationally infeasible. The Kronecker product of path probability matrices for *D* destinations creates exponential correlation resistance (O(10^254) for 10 destinations), properly captured by the determinant-based calculation.*
 
 This represents a problem space that would require:
 - **Exascale computing** (10¹⁸ operations/second) or **quantum computers** with millions of qubits

@@ -9,9 +9,10 @@
 # every scripts/tests/test_*.sh suite against it and aggregates the per-suite
 # JSON reports.
 #
-# This replaces the old hermetic "build an ephemeral image, spawn a throwaway
-# container + bespoke sidecars" footgun.  Tests now exercise the production
-# image exactly as it ships, configured by .env.
+# By default the API suites run TWICE — once with DASHBOARD_TYPE=simple (SQLite)
+# and once with DASHBOARD_TYPE=scale (PostgreSQL + Redis).  Each mode is a
+# separate stack recreate + full suite pass; results land under
+# test-results/simple/ and test-results/scale/.
 #
 # The stack is LEFT RUNNING after the run (so you can poke at it / re-run a
 # single suite).  Tear it down explicitly with:
@@ -30,6 +31,9 @@
 #   TEST_INFRA          Run the Tier-3 infra suite against the Mailpit + OpenLDAP
 #                       sidecars (default: 1).  Set TEST_INFRA=0 to skip them.
 #                       SPOOF_INFRA is honoured as a deprecated alias.
+#   WG_DASHBOARD_TYPE    Run API suites for one mode only (simple or scale)
+#   WG_DASHBOARD_MODES  Space-separated modes to run (default: "simple scale")
+#   DASHBOARD_TYPE      Passed through to docker compose for the wiregate service
 #   RUN_EMAIL_TESTS / RUN_TOR_TESTS / RUN_WEIR_TESTS / ...  passed to test_infra
 # =============================================================================
 
@@ -53,6 +57,23 @@ source "$SCRIPT_DIR/../test_helpers.sh"
 NO_LIFECYCLE="${NO_LIFECYCLE:-0}"
 WG_TEARDOWN="${WG_TEARDOWN:-0}"
 
+# Which dashboard modes to exercise.  Default: both simple and scale, separately.
+resolve_dashboard_modes() {
+    local -n _out="$1"
+    if [ -n "${WG_DASHBOARD_TYPE:-}" ]; then
+        _out=("$WG_DASHBOARD_TYPE")
+    elif [ -n "${WG_DASHBOARD_MODES:-}" ]; then
+        read -r -a _out <<< "$WG_DASHBOARD_MODES"
+    elif [ "$NO_LIFECYCLE" = "1" ]; then
+        _out=("${DASHBOARD_TYPE:-simple}")
+    else
+        _out=(simple scale)
+    fi
+}
+
+DASHBOARD_MODES=()
+resolve_dashboard_modes DASHBOARD_MODES
+
 cleanup() {
     if [ "$NO_LIFECYCLE" != "1" ] && [ "$WG_TEARDOWN" = "1" ]; then
         compose_down
@@ -65,19 +86,25 @@ echo "=========================================="
 echo "WireGate API Test Run (live compose stack)"
 echo "=========================================="
 echo "Target:   ${TEST_APP_URL}"
+echo "Modes:    ${DASHBOARD_MODES[*]}"
 echo "Infra:    TEST_INFRA=${TEST_INFRA}"
 echo "Teardown: $([ "$WG_TEARDOWN" = "1" ] && echo "yes (WG_TEARDOWN=1)" || echo "no — stack left running")"
 echo ""
 
 # ── Suite bookkeeping + runner helper ────────────────────────────────────────
 mkdir -p "$ROOT_DIR/test-results"
-FAILED_SUITES=()
-RAN_SUITES=()
+UNIT_FAILED_SUITES=()
+UNIT_RAN_SUITES=()
+FAILED_MODES=()
 
-# run_suite NAME — run scripts/tests/NAME.sh, record it in RAN_SUITES, and add
-# it to FAILED_SUITES on a non-zero exit.  Suites print their own summary.
+# run_suite NAME — run scripts/tests/NAME.sh, record it in the caller's suite
+# arrays, and add it to the failed list on a non-zero exit.
 run_suite() {
-    local suite="$1" test_script
+    local suite="$1"
+    shift
+    local -n _ran="$1"
+    local -n _failed="$2"
+    local test_script
     test_script="$SCRIPT_DIR/${suite}.sh"
     [ -e "$test_script" ] || { echo "WARNING: $test_script not found, skipping"; return; }
     echo "=========================================="
@@ -85,85 +112,133 @@ run_suite() {
     echo "=========================================="
     bash "$test_script"
     local rc=$?
-    RAN_SUITES+=("$suite")
+    _ran+=("$suite")
     if [ "$rc" -ne 0 ]; then
-        FAILED_SUITES+=("$suite")
+        _failed+=("$suite")
     fi
     echo ""
 }
 
-# ── Standalone unit suites (no live stack needed) ────────────────────────────
-# The Rust workspace (cargo test) and the frontend Vitest run are self-contained
-# — they need no Docker stack, so they run first and still execute even if the
-# stack later fails to come up.  Each self-skips when its toolchain is absent.
-# Set WG_SKIP_UNIT=1 to skip them (e.g. when iterating only on the API suites).
+# aggregate_reports RESULTS_DIR RAN_SUITES — sum passed/failed/skipped from JSON.
+aggregate_reports() {
+    local results_dir="$1"
+    shift
+    local -a suites=("$@")
+    local suite report p f s
+    AGG_TOTAL=0; AGG_PASSED=0; AGG_FAILED=0; AGG_SKIPPED=0
+    for suite in "${suites[@]}"; do
+        report="$results_dir/api-tests-${suite#test_}.json"
+        [ -f "$report" ] || report="$results_dir/api-tests-${suite}.json"
+        [ -f "$report" ] || continue
+        p=$(grep -Eo '"passed"[[:space:]]*:[[:space:]]*[0-9]+'  "$report" | grep -Eo '[0-9]+$' | head -1); p=${p:-0}
+        f=$(grep -Eo '"failed"[[:space:]]*:[[:space:]]*[0-9]+'  "$report" | grep -Eo '[0-9]+$' | head -1); f=${f:-0}
+        s=$(grep -Eo '"skipped"[[:space:]]*:[[:space:]]*[0-9]+' "$report" | grep -Eo '[0-9]+$' | head -1); s=${s:-0}
+        AGG_PASSED=$((AGG_PASSED + p)); AGG_FAILED=$((AGG_FAILED + f)); AGG_SKIPPED=$((AGG_SKIPPED + s))
+        AGG_TOTAL=$((AGG_TOTAL + p + f + s))
+    done
+}
+
+print_mode_summary() {
+    local mode="$1" results_dir="$2"
+    shift 2
+    local -a failed_suites=("$@")
+    echo "=========================================="
+    echo "Mode Summary: DASHBOARD_TYPE=${mode}"
+    echo "=========================================="
+    echo "Total:   $AGG_TOTAL"
+    echo -e "${GREEN}Passed:  $AGG_PASSED${NC}"
+    echo -e "${RED}Failed:  $AGG_FAILED${NC}"
+    echo -e "${YELLOW}Skipped: $AGG_SKIPPED${NC}"
+    if [ ${#failed_suites[@]} -gt 0 ]; then
+        echo ""
+        echo "Suites with failures:"
+        local s
+        for s in "${failed_suites[@]}"; do
+            echo "  - $s"
+        done
+    fi
+    echo "Reports: ${results_dir}/"
+    echo "Logs:    ${results_dir}/logs/"
+    echo "=========================================="
+    echo ""
+}
+
+# Parsed with the other helpers at startup — not reread from the script tail
+# after multi-hour runs (avoids spurious "unexpected token `('" on echo lines).
+print_grand_summary() {
+    local last_mode=""
+    if [ ${#DASHBOARD_MODES[@]} -gt 0 ]; then
+        last_mode="${DASHBOARD_MODES[${#DASHBOARD_MODES[@]}-1]}"
+    fi
+
+    echo "=========================================="
+    echo 'Overall Test Summary (all modes)'
+    echo "=========================================="
+    echo "Modes:   ${DASHBOARD_MODES[*]}"
+    echo "Total:   $GRAND_TOTAL"
+    echo -e "${GREEN}Passed:  $GRAND_PASSED${NC}"
+    echo -e "${RED}Failed:  $GRAND_FAILED${NC}"
+    echo -e "${YELLOW}Skipped: $GRAND_SKIPPED${NC}"
+    if [ ${#UNIT_FAILED_SUITES[@]} -gt 0 ]; then
+        echo ""
+        echo "Unit suites with failures:"
+        local s
+        for s in "${UNIT_FAILED_SUITES[@]}"; do
+            echo "  - $s"
+        done
+    fi
+    if [ ${#FAILED_MODES[@]} -gt 0 ]; then
+        echo ""
+        echo "Dashboard modes with failures:"
+        local m
+        for m in "${FAILED_MODES[@]}"; do
+            echo "  - $m"
+        done
+    fi
+    echo ""
+    echo "Per-mode results:"
+    local mode
+    for mode in "${DASHBOARD_MODES[@]}"; do
+        echo "  - test-results/${mode}/"
+    done
+    echo "Unit results: test-results/"
+    if [ "$NO_LIFECYCLE" != "1" ] && [ "$WG_TEARDOWN" != "1" ]; then
+        echo ""
+        if [ -n "$last_mode" ]; then
+            echo "Stack left running (last mode: ${last_mode}). Tear down with:"
+        else
+            echo "Stack left running. Tear down with:"
+        fi
+        echo "  docker compose -f docker-compose.yml -f docker-compose.test.yml down -v"
+    fi
+    echo "=========================================="
+}
+
+# ── Standalone unit suites (no live stack; not mode-specific) ────────────────
+unset WG_DASHBOARD_TYPE DASHBOARD_TYPE
+export WG_TEST_RESULTS_DIR="$ROOT_DIR/test-results"
+
 if [ "${WG_SKIP_UNIT:-0}" != "1" ]; then
     echo "=========================================="
     echo "Standalone unit suites (Rust + frontend)"
     echo "=========================================="
     echo ""
-    run_suite "test_rust"
-    run_suite "test_frontend"
+    run_suite "test_rust" UNIT_RAN_SUITES UNIT_FAILED_SUITES
+    run_suite "test_frontend" UNIT_RAN_SUITES UNIT_FAILED_SUITES
 else
     echo "WG_SKIP_UNIT=1 — skipping Rust + frontend unit suites."
     echo ""
 fi
 
-# ── Bring up the live stack ──────────────────────────────────────────────────
-if [ "$NO_LIFECYCLE" != "1" ]; then
-    if [ "$TEST_INFRA" = "1" ]; then
-        compose_up
-    else
-        # Skip the Mailpit/OpenLDAP sidecars; the client sidecar stays for tunnel tests.
-        compose_up redis postgres wiregate test-client
-    fi
-    if ! compose_wait_healthy 180; then
-        echo -e "${RED}Aborting: WireGate never became healthy.${NC}" >&2
-        exit 1
-    fi
-    # Make sure the infra sidecars finished seeding before the infra suite runs,
-    # so it never races their initialisation.
-    if [ "$TEST_INFRA" = "1" ]; then
-        compose_wait_service_healthy "$WG_TEST_MAILPIT" 60 || \
-            echo -e "${YELLOW}Mailpit not healthy — email group may skip.${NC}" >&2
-        compose_wait_service_healthy "$WG_TEST_LDAP" 90 || \
-            echo -e "${YELLOW}OpenLDAP not healthy — LDAP group may skip.${NC}" >&2
-    fi
-else
-    echo "NO_LIFECYCLE=1 — using existing instance at ${TEST_APP_URL}"
-    if ! compose_wait_healthy 30; then
-        echo -e "${RED}No healthy WireGate at ${TEST_APP_URL}.${NC}" >&2
-        exit 1
-    fi
-fi
-
-# ── Authenticate once; the session cookie is shared across all suites ────────
-echo ""
-echo "Authenticating once for the whole run..."
-rm -f "$COOKIE_FILE" "$CSRF_TOKEN_FILE"
-if ! authenticate; then
-    echo -e "${RED}Authentication failed — cannot run suites.${NC}" >&2
-    exit 1
-fi
-echo "Authenticated; session shared across suites."
-echo ""
-
-# ── Run each API suite in dependency order ───────────────────────────────────
-# Phase 1: read-only / authentication (no shared-state mutation)
-# Phase 2: self-contained suites (create + cleanup their own configs)
-# Phase 3: config-mutating but self-contained (each creates its own config)
-# Phase 4: dashboard / system mutators (run last)
+# API suites run in dependency order within each dashboard mode.
 ORDERED_SUITES=(
-    # Phase 1 — read-only
     "test_auth"
     "test_welcome"
-    # Phase 2 — self-contained with own configs
     "test_backups"
     "test_rate_limit"
     "test_mesh"
     "test_cps"
     "test_iptables_scripts"
-    # Phase 3 — config-mutating but self-contained
     "test_configs"
     "test_peers"
     "test_peer_jobs"
@@ -172,56 +247,130 @@ ORDERED_SUITES=(
     "test_misc"
     "test_observability"
     "test_sse"
-    # Phase 4 — dashboard/system mutators
     "test_system"
     "test_infra"
 )
 
-for suite in "${ORDERED_SUITES[@]}"; do
-    run_suite "$suite"
-done
+# run_mode_pass MODE — bring up/recreate stack for MODE and run API suites.
+run_mode_pass() {
+    local mode="$1"
+    local mode_idx="${2:-0}"
+    local -a mode_ran=() mode_failed=()
+    local results_dir="$ROOT_DIR/test-results/$mode"
 
-# Phase 5 — heavy stress/load (opt-in; hammers the server, so it runs last).
-if [ "${WG_RUN_STRESS:-0}" = "1" ]; then
-    run_suite "test_stress"
-else
-    echo "WG_RUN_STRESS!=1 — skipping stress suite (set WG_RUN_STRESS=1 to enable)."
+    export WG_DASHBOARD_TYPE="$mode"
+    export DASHBOARD_TYPE="$mode"
+    export WG_TEST_RESULTS_DIR="$results_dir"
+    mkdir -p "$WG_TEST_RESULTS_DIR/logs"
+
     echo ""
-fi
-
-# ── Aggregate from the JSON reports (authoritative, not stdout scraping) ─────
-TOTAL=0; PASSED=0; FAILED=0; SKIPPED=0
-for suite in "${RAN_SUITES[@]}"; do
-    report="$ROOT_DIR/test-results/api-tests-${suite#test_}.json"
-    [ -f "$report" ] || report="$ROOT_DIR/test-results/api-tests-${suite}.json"
-    [ -f "$report" ] || continue
-    p=$(grep -Eo '"passed"[[:space:]]*:[[:space:]]*[0-9]+'  "$report" | grep -Eo '[0-9]+$'); p=${p:-0}
-    f=$(grep -Eo '"failed"[[:space:]]*:[[:space:]]*[0-9]+'  "$report" | grep -Eo '[0-9]+$'); f=${f:-0}
-    s=$(grep -Eo '"skipped"[[:space:]]*:[[:space:]]*[0-9]+' "$report" | grep -Eo '[0-9]+$'); s=${s:-0}
-    PASSED=$((PASSED + p)); FAILED=$((FAILED + f)); SKIPPED=$((SKIPPED + s))
-    TOTAL=$((TOTAL + p + f + s))
-done
-
-echo "=========================================="
-echo "Overall Test Summary"
-echo "=========================================="
-echo "Total:   $TOTAL"
-echo -e "${GREEN}Passed:  $PASSED${NC}"
-echo -e "${RED}Failed:  $FAILED${NC}"
-echo -e "${YELLOW}Skipped: $SKIPPED${NC}"
-if [ ${#FAILED_SUITES[@]} -gt 0 ]; then
+    echo "##########################################"
+    echo "# DASHBOARD_TYPE=${mode}"
+    echo "# Results: ${results_dir}/"
+    echo "##########################################"
     echo ""
-    echo "Suites with failures:"
-    for s in "${FAILED_SUITES[@]}"; do
-        echo "  - $s"
+
+    if [ "$NO_LIFECYCLE" != "1" ]; then
+        if [ "$mode_idx" -eq 0 ]; then
+            if [ "$TEST_INFRA" = "1" ]; then
+                compose_up
+            else
+                compose_up redis postgres wiregate dashboard-proxy test-client
+            fi
+        else
+            compose_recreate_wiregate
+        fi
+        if ! compose_wait_healthy "$(compose_health_wait_seconds "$mode")"; then
+            echo -e "${RED}Aborting: WireGate (${mode}) never became healthy.${NC}" >&2
+            FAILED_MODES+=("$mode")
+            return 1
+        fi
+        if [ "$TEST_INFRA" = "1" ] && [ "$mode_idx" -eq 0 ]; then
+            compose_wait_service_healthy "$WG_TEST_MAILPIT" 60 || \
+                echo -e "${YELLOW}Mailpit not healthy — email group may skip.${NC}" >&2
+            compose_wait_service_healthy "$WG_TEST_LDAP" 90 || \
+                echo -e "${YELLOW}OpenLDAP not healthy — LDAP group may skip.${NC}" >&2
+        fi
+    else
+        echo "NO_LIFECYCLE=1 — using existing instance at ${TEST_APP_URL}"
+        if ! compose_wait_healthy "$(compose_health_wait_seconds "$mode")"; then
+            echo -e "${RED}No healthy WireGate at ${TEST_APP_URL}.${NC}" >&2
+            FAILED_MODES+=("$mode")
+            return 1
+        fi
+    fi
+
+    echo ""
+    echo "Authenticating for DASHBOARD_TYPE=${mode}..."
+    rm -f "$COOKIE_FILE" "$CSRF_TOKEN_FILE"
+    if ! authenticate; then
+        echo -e "${RED}Authentication failed (${mode}) — skipping API suites.${NC}" >&2
+        FAILED_MODES+=("$mode")
+        return 1
+    fi
+    echo "Authenticated; session shared across suites for this mode."
+    echo ""
+
+    local suite
+    for suite in "${ORDERED_SUITES[@]}"; do
+        run_suite "$suite" mode_ran mode_failed
     done
-fi
-echo "Per-suite logs: $ROOT_DIR/test-results/logs/"
-if [ "$NO_LIFECYCLE" != "1" ] && [ "$WG_TEARDOWN" != "1" ]; then
-    echo ""
-    echo "Stack left running. Tear down with:"
-    echo "  docker compose -f docker-compose.yml -f docker-compose.test.yml down -v"
-fi
-echo "=========================================="
 
-[ $FAILED -eq 0 ] && [ ${#FAILED_SUITES[@]} -eq 0 ]
+    if [ "${WG_RUN_STRESS:-0}" = "1" ]; then
+        run_suite "test_stress" mode_ran mode_failed
+    else
+        echo "WG_RUN_STRESS!=1 — skipping stress suite (set WG_RUN_STRESS=1 to enable)."
+        echo ""
+    fi
+
+    if [ "${WG_RUN_MESH_STRESS:-0}" = "1" ]; then
+        run_suite "test_mesh_stress" mode_ran mode_failed
+    else
+        echo "WG_RUN_MESH_STRESS!=1 — skipping mesh stress suite (set WG_RUN_MESH_STRESS=1 to enable)."
+        echo ""
+    fi
+
+    aggregate_reports "$results_dir" "${mode_ran[@]}"
+    print_mode_summary "$mode" "$results_dir" "${mode_failed[@]}"
+
+    if [ "$AGG_FAILED" -ne 0 ] || [ ${#mode_failed[@]} -gt 0 ]; then
+        FAILED_MODES+=("$mode")
+        return 1
+    fi
+    return 0
+}
+
+# ── Run each dashboard mode as a separate pass ───────────────────────────────
+GRAND_TOTAL=0; GRAND_PASSED=0; GRAND_FAILED=0; GRAND_SKIPPED=0
+AGG_TOTAL=0; AGG_PASSED=0; AGG_FAILED=0; AGG_SKIPPED=0
+mode_idx=0
+for mode in "${DASHBOARD_MODES[@]}"; do
+    case "$mode" in
+        simple|scale) ;;
+        *)
+            echo -e "${RED}Unknown DASHBOARD_TYPE=${mode} (expected simple or scale)${NC}" >&2
+            FAILED_MODES+=("$mode")
+            mode_idx=$((mode_idx + 1))
+            continue
+            ;;
+    esac
+    run_mode_pass "$mode" "$mode_idx" || true
+    GRAND_TOTAL=$((GRAND_TOTAL + AGG_TOTAL))
+    GRAND_PASSED=$((GRAND_PASSED + AGG_PASSED))
+    GRAND_FAILED=$((GRAND_FAILED + AGG_FAILED))
+    GRAND_SKIPPED=$((GRAND_SKIPPED + AGG_SKIPPED))
+    mode_idx=$((mode_idx + 1))
+done
+
+# Include unit-suite failures in the grand total when present.
+if [ ${#UNIT_RAN_SUITES[@]} -gt 0 ]; then
+    aggregate_reports "$ROOT_DIR/test-results" "${UNIT_RAN_SUITES[@]}"
+    GRAND_TOTAL=$((GRAND_TOTAL + AGG_TOTAL))
+    GRAND_PASSED=$((GRAND_PASSED + AGG_PASSED))
+    GRAND_FAILED=$((GRAND_FAILED + AGG_FAILED))
+    GRAND_SKIPPED=$((GRAND_SKIPPED + AGG_SKIPPED))
+fi
+
+print_grand_summary
+
+[ "$GRAND_FAILED" -eq 0 ] && [ ${#UNIT_FAILED_SUITES[@]} -eq 0 ] && [ ${#FAILED_MODES[@]} -eq 0 ]

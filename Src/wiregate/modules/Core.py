@@ -1,14 +1,22 @@
 """Core module facade — re-exports split submodules.
 
 Existing imports such as ``from wiregate.modules.Core import Configurations`` must
-keep working while Core.py is split across wiregate.modules.core.*.
+keep working while Core.py is split across wiregate.modules.CORE.*.
 """
 
-from .DashboardConfig import DashboardConfig
-from .core.configuration import Configuration
-from .core.peer import Peer
-from .core.registry import Configurations
-from .core.bootstrap import (
+from .Config.DashboardConfig import DashboardConfig
+from .CORE.Configuration import Configuration
+from .CORE.Peer import Peer
+from .CORE.Registry import (
+    Configurations,
+    try_register_configuration,
+    register_configuration,
+    unregister_configuration,
+    check_configuration_duplicates,
+    rebuild_configuration_indexes,
+    update_configuration_indexes,
+)
+from .CORE.Bootstrap import (
     cleanup_orphaned_configurations,
     InitWireguardConfigurationsList,
     refresh_all_public_keys,
@@ -16,13 +24,19 @@ from .core.bootstrap import (
     InitTlsPipeServers,
     StopAllTlsPipeServers,
 )
-from .core.traffic_monitor import WireGuardTrafficMonitor, TRAFFIC_MONITOR
+from .CORE.TrafficMonitor import WireGuardTrafficMonitor, TRAFFIC_MONITOR
 
 __all__ = [
     "DashboardConfig",
     "Configuration",
     "Peer",
     "Configurations",
+    "try_register_configuration",
+    "register_configuration",
+    "unregister_configuration",
+    "check_configuration_duplicates",
+    "rebuild_configuration_indexes",
+    "update_configuration_indexes",
     "cleanup_orphaned_configurations",
     "InitWireguardConfigurationsList",
     "refresh_all_public_keys",

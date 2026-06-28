@@ -78,13 +78,67 @@ rl_ping_ok() {
     return 1
 }
 
+# measure_throughput SCHEDULER — measure actual throughput via iperf3 and
+# verify it is within ~15% of the configured download rate (RL_DOWNLOAD Kbps).
+# Starts an iperf3 server inside the test-client sidecar, runs iperf3 client
+# from the wiregate server container targeting the client's tunnel IP, parses
+# the JSON output for the measured bits_per_second, converts to Kbps, and
+# asserts it falls within ±15% of the expected cap.
+measure_throughput() {
+    local scheduler="$1"
+
+    if ! container_exec "command -v iperf3 >/dev/null 2>&1"; then
+        test_skip "iperf3 throughput measurement (${scheduler})" "iperf3 not found in server container"
+        return 0
+    fi
+
+    # Start iperf3 server on the client sidecar, bound to the tunnel IP.
+    # -B binds to the tunnel IP, -1 handles one client then exits, --daemon backgrounds.
+    client_exec "iperf3 -s -B ${RL_CLIENT_IP} -p 5201 -1 --daemon" 2>/dev/null
+    sleep 1
+
+    # Run iperf3 client from the server container targeting the client's tunnel IP.
+    # -t 5 runs for 5 seconds, -J outputs JSON for parsing.
+    local iperf_output
+    iperf_output=$(container_exec "iperf3 -c ${RL_CLIENT_IP} -t 5 -J" 2>/dev/null || true)
+
+    # Clean up any lingering iperf3 on the client sidecar.
+    client_exec "pkill iperf3" 2>/dev/null || true
+
+    # Parse bits_per_second from end.sum_received in the JSON output.
+    local measured_bps
+    measured_bps=$(printf '%s' "$iperf_output" | grep -Eo '"bits_per_second"[[:space:]]*:[[:space:]]*[0-9.]+' | tail -1 | sed -E 's/.*:[[:space:]]*//')
+
+    if [ -z "$measured_bps" ] || [ "$measured_bps" = "0" ] || [ "$measured_bps" = "0.0" ]; then
+        local ctx="${iperf_output:0:200}"
+        test_fail "iperf3 throughput measurement (${scheduler})" "could not measure throughput; output: ${ctx}"
+        return 1
+    fi
+
+    # Convert bits_per_second to Kbps (iperf3 reports in bits/sec).
+    local measured_kbps
+    measured_kbps=$(awk "BEGIN {printf \"%.0f\", ${measured_bps} / 1000}")
+
+    # Tolerance: ±15% of the configured download rate.
+    local low high
+    low=$(awk "BEGIN {printf \"%.0f\", ${RL_DOWNLOAD} * 0.85}")
+    high=$(awk "BEGIN {printf \"%.0f\", ${RL_DOWNLOAD} * 1.15}")
+
+    local label="iperf3 throughput ${measured_kbps} Kbps vs ${RL_DOWNLOAD} Kbps cap (${scheduler})"
+    if [ "$measured_kbps" -ge "$low" ] && [ "$measured_kbps" -le "$high" ]; then
+        test_pass "$label"
+    else
+        test_fail "$label" "measured ${measured_kbps} Kbps, expected ${RL_DOWNLOAD} Kbps +/-15% (${low}-${high} Kbps)"
+    fi
+}
+
 # ── Preconditions: traffic-weir binary present in the live container ─────────
 if ! check_container; then
     test_fail "Traffic-weir rate-limit suite" "live wiregate container not found"
     finish_suite "Traffic-Weir Rate-Limit (live)"
     exit $?
 fi
-if ! container_exec "[ -x /WireGate/traffic-weir ]"; then
+if ! traffic_weir_available; then
     test_fail "Traffic-weir rate-limit suite" "traffic-weir binary absent in ${WIREGATE_CONTAINER}"
     finish_suite "Traffic-Weir Rate-Limit (live)"
     exit $?
@@ -262,11 +316,17 @@ if [ "$TUNNEL_UP" = "1" ]; then
         test_fail "ICMP over HTB-shaped tunnel (server → client)" "ping through the shaped tunnel failed"
     fi
 fi
+if [ "$TUNNEL_UP" = "1" ]; then
+    measure_throughput htb
+fi
 remove_limit
 assert_ok "remove_peer_rate_limit (htb)"
 
 # ── HFSC: remove first so traffic-weir swaps the root qdisc, then verify ─────
 set_rate_and_verify hfsc
+if [ "$TUNNEL_UP" = "1" ]; then
+    measure_throughput hfsc
+fi
 
 # ── Remove the rate limit and verify it is cleared ───────────────────────────
 remove_limit

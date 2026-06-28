@@ -18,10 +18,8 @@ source "$SCRIPT_DIR/test_helpers.sh"
 
 init_suite "peer_jobs"
 
-# URL-encode (peer ids contain /, +, =). python3 is fine — only jq is banned.
-urlencode() {
-    printf '%s' "$1" | python3 -c "import sys,urllib.parse; print(urllib.parse.quote(sys.stdin.read()), end='')" 2>/dev/null || printf '%s' "$1"
-}
+cleanup() { [ "$created_config" = "1" ] && api POST "/api/deleteConfiguration" "{\"Name\":\"${test_config_name}\"}" >/dev/null 2>&1; }
+trap cleanup EXIT
 
 # Fetch the most recently added peer id for a configuration via the API.
 last_peer_id() {

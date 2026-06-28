@@ -7,10 +7,8 @@ source "$SCRIPT_DIR/test_helpers.sh"
 
 init_suite "peers"
 
-# URL-encode (peer ids contain /, +, =). python3 is fine — only jq is banned.
-urlencode() {
-    printf '%s' "$1" | python3 -c "import sys,urllib.parse; print(urllib.parse.quote(sys.stdin.read()), end='')" 2>/dev/null || printf '%s' "$1"
-}
+cleanup() { [ -n "${test_config_name:-}" ] && api POST "/api/deleteConfiguration" "{\"Name\":\"${test_config_name}\"}" >/dev/null 2>&1; }
+trap cleanup EXIT
 
 # Fetch the most recently added peer id for a configuration via the API.
 last_peer_id() {
@@ -39,7 +37,7 @@ echo ""
 # them off, leaving the interface in an unknown state.
 created_config=0
 test_config_name="TP_$(date +%s | cut -c6-)"
-random_octet=$(( $(date +%s) % 255 ))
+random_octet=$(test_random_subnet_octet 254)
 api POST "/api/addConfiguration" \
     "{\"ConfigurationName\":\"${test_config_name}\",\"Address\":\"10.${random_octet}.0.1/24\",\"ListenPort\":$(( 52000 + (RANDOM % 800) )),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
 if [ "$HTTP_STATUS" = "200" ] && [ "$(json_status)" = "true" ]; then
@@ -157,19 +155,9 @@ else
 fi
 
 # ── Rate-limit workflows (traffic-weir: htb, hfsc) ───────────────────────────
-# These require the traffic-weir binary inside the container. The deps test
-# image does not ship it, so skip (don't fail) when it's absent — testing a
-# feature that isn't installed would be a false signal.
-weir_available=0
-if check_container && container_exec "[ -x /WireGate/traffic-weir ]"; then
-    weir_available=1
-fi
-
-if [ -n "$peer_id" ] && [ "$weir_available" = "0" ]; then
-    test_skip "Set peer rate limit (htb)" "traffic-weir binary not present in container"
-    test_skip "Set peer rate limit (hfsc)" "traffic-weir binary not present in container"
-    test_skip "Remove peer rate limit" "traffic-weir binary not present in container"
-elif [ -n "$peer_id" ]; then
+# These require the traffic-weir binary inside the container (Dockerfile.nonroot
+# rust-builder stage).  Missing binary is a build/image defect, not a skip.
+if [ -n "$peer_id" ] && require_traffic_weir "Peer rate limit tests"; then
     for scheduler in htb hfsc; do
         # Start each scheduler from a clean slate so we don't test scheduler
         # mixing (HTB vs HFSC on one interface) which isn't this suite's intent.

@@ -59,6 +59,7 @@ for idx in A B C; do
     [ "$HTTP_STATUS" = "200" ] && [ "$(json_status)" = "true" ] && created+=("$name")
 done
 cleanup_configs() { for c in "${created[@]}"; do api POST "/api/deleteConfiguration" "{\"Name\":\"${c}\"}" >/dev/null; done; }
+trap cleanup_configs EXIT
 
 # ── Available configurations for meshing ─────────────────────────────────────
 api GET "/api/mesh/configurations"

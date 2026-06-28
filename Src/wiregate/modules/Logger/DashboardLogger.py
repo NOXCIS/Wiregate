@@ -3,8 +3,7 @@ Dashboard Logger Class
 """
 import  uuid, logging, json
 from ...modules.Config import CONFIGURATION_PATH
-# Note: get_redis_manager is imported inside _ensure_redis_connection to avoid
-# "coroutine was never awaited" warning when Redis is not used
+# get_db is imported inside _ensure_redis_connection to avoid import cycles
 
 # Set up logger
 logger = logging.getLogger(__name__)
@@ -62,7 +61,7 @@ class DashboardLogger:
         if self.redis_manager is None:
             try:
                 import asyncio
-                from wiregate.modules.DataBase import get_redis_manager
+                from wiregate.modules.DataBase.Accessors import get_db
                 
                 # Try to get or create an event loop
                 try:
@@ -71,7 +70,7 @@ class DashboardLogger:
                     self._use_sync_redis()
                 except RuntimeError:
                     # No running loop, safe to use asyncio.run()
-                    self.redis_manager = asyncio.run(get_redis_manager())
+                    self.redis_manager = asyncio.run(get_db())
                     self.__initialize_redis()
                     self._initialized = True
             except Exception as e:

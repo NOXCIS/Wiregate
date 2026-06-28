@@ -2,12 +2,12 @@
 Distributed Rate Limiting Configuration
 Provides configuration management for distributed rate limiting features
 
-Now sources all values from the centralised :class:`~wiregate.modules.Settings.Settings`
+Now sources all values from the centralised :class:`~wiregate.modules.Config.Settings.Settings`
 singleton instead of scattered ``os.getenv`` calls.
 """
 from typing import Dict, Any
 
-from ..Settings import settings
+from ..Config.Settings import settings
 
 
 class DistributedRateLimitConfig:

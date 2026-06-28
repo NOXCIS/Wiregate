@@ -17,7 +17,7 @@ from ...modules.Utilities import (
     convert_response_object_to_dict
 )
 from ...modules.Share.ShareLink import AllPeerShareLinks
-from ...modules.Security.fastapi_dependencies import require_authentication, get_async_db
+from ...modules.Security.RouteDependencies import require_authentication, get_async_db
 from ._error_handler import handle_errors
 
 logger = logging.getLogger('wiregate')

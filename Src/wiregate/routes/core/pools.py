@@ -16,7 +16,7 @@ from ...modules.Async import (
     bulk_peer_processing, bulk_peer_validation,
     bulk_peer_encryption, bulk_usage_analysis, bulk_qr_generation
 )
-from ...modules.Security.fastapi_dependencies import require_authentication
+from ...modules.Security.RouteDependencies import require_authentication
 from ._error_handler import handle_errors
 
 logger = logging.getLogger('wiregate')

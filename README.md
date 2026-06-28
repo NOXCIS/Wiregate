@@ -43,6 +43,18 @@ Key capabilities:
 - **Privacy-Focused**: Minimal logging by default, with optional Tor integration for enhanced anonymity.
 - **ISP DNS Bypass**: Built-in encrypted DNS chain prevents ISP DNS query logging.
 
+### Technology Stack
+
+| Layer | Components |
+|-------|------------|
+| **Dashboard** | Python 3.12 / FastAPI, Vue 3 + Vite frontend |
+| **Native services** | Rust (`healthcheck`, `torflux`, `traffic-weir`, `wg-tcp-tunnel`) |
+| **Packaging** | Nuitka or PyInstaller one-file binaries (`wiregate`, `vanguards`) |
+| **Container** | Scratch-based minimal image, non-root `wiregate` user (UID 1000) |
+| **Database** | SQLite (simple mode) or PostgreSQL + Redis (scale mode) |
+
+The **Orangutan** release is WireGate **V2** — the current production line. It replaces the former Go/C++ native helpers with a unified Rust workspace under `Src/rust/` and hardens the production image with hash-pinned Python dependencies, digest-pinned base images, and scoped sudo helpers.
+
 ---
 
 ## Features
@@ -151,13 +163,24 @@ flowchart TB
 
 ### Non-Root Mode
 
-For enhanced security, build with `Dockerfile.nonroot` to run as an unprivileged user (UID 1001):
+Production images run as the unprivileged `wiregate` user (UID 1000). Choose a Dockerfile based on your Python packaging preference:
+
+| Dockerfile | Python build | Notes |
+|------------|--------------|-------|
+| `Dockerfile.nonroot.Nuitka` | Nuitka (recommended) | Best runtime performance; basis for distroless patterns |
+| `Dockerfile.nonroot` | PyInstaller | Default in `docker-compose.yml`; familiar one-file layout |
+| `Dockerfile.nonroot.PyOIDizer` | PyOxidizer | Experimental; embeds CPython in a Rust-built binary |
+| `Dockerfile.Nuitka` | Nuitka (root build) | Legacy root-user variant |
 
 ```bash
-docker build -f Dockerfile.nonroot -t wiregate:nonroot .
+# Recommended production build (Nuitka + non-root)
+DOCKER_BUILDKIT=1 docker build -f Dockerfile.nonroot.Nuitka -t wiregate:latest .
+
+# Default compose stack (PyInstaller + non-root)
+docker compose build wiregate
 ```
 
-The container still requires `NET_ADMIN` and `SYS_MODULE` capabilities. Privileged operations (wg, iptables, ip) are whitelisted via sudo.
+The container still requires `NET_ADMIN` and `SYS_MODULE` capabilities. Privileged operations (WireGuard, iptables, tc, Tor) are delegated through scoped sudo helpers — see [SECURITY.md](SECURITY.md) for the trust model.
 
 ### Docker Compose (Standalone)
 
@@ -221,6 +244,17 @@ docker compose up -d
 ```
 
 > For full stack deployment with DNS filtering and scale mode, see [Installation Guide](Docs/INSTALLATION.md).
+
+### Development & Testing
+
+Run the integration test harness against the live compose stack:
+
+```bash
+bash scripts/tests/run_all_tests.sh
+docker compose -f docker-compose.yml -f docker-compose.test.yml down -v   # teardown
+```
+
+See [Test Harness Guide](Docs/TEST_RIG.md) for suite details, environment variables, and mesh/tunnel rigs.
 
 ---
 
@@ -325,16 +359,20 @@ The API implements rate limiting to prevent abuse. Default: 100 requests per min
 
 | Document | Description |
 |----------|-------------|
-| [Installation Guide](Docs/INSTALLATION.md) | Detailed installation instructions |
+| [Installation Guide](Docs/INSTALLATION.md) | Docker, Kubernetes, and bare-metal installation |
 | [Configuration Guide](Docs/CONFIGURATION.md) | Complete environment variable reference |
 | [Tor Setup](Docs/TOR_SETUP.md) | Tor integration and configuration |
-| [Architecture](Docs/ARCHITECTURE.md) | System architecture and internals |
+| [Architecture](Docs/ARCHITECTURE.md) | Middleware, async tasks, build/runtime layout |
 | [API Documentation](Docs/API_DOCUMENTATION.md) | REST API reference |
 | [Database Architecture](Docs/DATABASE/DATABASE_ARCHITECTURE.md) | Database design and modes |
-| [Security](Docs/SECURITY/SECURITY.md) | Security features and hardening |
+| [Security](Docs/SECURITY/SECURITY.md) | Application security features and hardening |
+| [Container Hardening](SECURITY.md) | Non-root image trust model and sudo helpers |
+| [Test Harness](Docs/TEST_RIG.md) | Integration test suite and compose overlay |
 | [Traffic Analysis](Docs/Traffic-Analysis.md) | Privacy and traffic correlation analysis |
+| [Distroless WireGuard](Docs/Docker/DISTROLESS_WIREGUARD.md) | Reusing minimal scratch-base patterns |
 | [Kubernetes Deployment](k8s/README.md) | Kubernetes deployment guide |
 | [Changelog](Docs/CHANGELOG.md) | Version history |
+| [Merging oxidized](Docs/MERGE_OXIDIZED.md) | Checklist for landing the oxidized branch into main |
 
 ---
 

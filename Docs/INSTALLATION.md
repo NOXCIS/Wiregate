@@ -11,6 +11,7 @@ This guide covers all installation methods for WireGate.
 - [Kubernetes](#kubernetes)
 - [Bare Metal](#bare-metal)
 - [Non-Root Container](#non-root-container)
+- [Integration Testing](#integration-testing)
 - [Post-Installation](#post-installation)
 
 ---
@@ -568,31 +569,74 @@ cd Wiregate/Src
 ```bash
 python3 -m venv venv
 source venv/bin/activate
+pip install --upgrade pip
 pip install --require-hashes --no-deps -r requirements.lock
 ```
 
-3. Build the frontend:
+3. Build native Rust services and the dashboard (recommended):
+
 ```bash
-cd static
-npm install
-npm run build
-cd ..
+# Builds frontend (pnpm), Rust binaries, and Python one-file binaries
+make all
+
+# Or build components individually:
+#   make frontend rust-bins py-bins
+# Use Nuitka instead of PyInstaller:
+#   make all PY_BUILDER=nuitka
 ```
 
-4. Run WireGate:
+4. Install to a target directory (optional):
+
+```bash
+make install PREFIX=/opt/wiregate INSTALL_DIR=/opt/wiregate/WireGate
+```
+
+5. Run WireGate:
+
 ```bash
 sudo ./wiregate.sh start
+```
+
+For development without frozen binaries, activate the venv and run the Python module directly:
+
+```bash
+source venv/bin/activate
+sudo -E python wiregate.py
+```
+
+**Rust toolchain**: `make rust-bins` requires Rust 1.90+ (`Src/rust/rust-toolchain.toml`). The Makefile's `builder-deps` target installs `rustc` and `cargo` on supported distributions.
+
+**Frontend-only rebuild**:
+
+```bash
+cd static/app
+corepack enable && pnpm install --frozen-lockfile && pnpm run build
 ```
 
 ---
 
 ## Non-Root Container
 
-WireGate supports running as a non-root user for enhanced security.
+WireGate supports running as a non-root user for enhanced security. Production images use the `wiregate` user (UID 1000) with `tini` as PID 1.
 
-### Building Non-Root Image
+### Dockerfile Options
+
+| Dockerfile | Python packaging | When to use |
+|------------|------------------|-------------|
+| `Dockerfile.nonroot.Nuitka` | Nuitka | **Recommended** — best runtime performance, matches distroless patterns |
+| `Dockerfile.nonroot` | PyInstaller | Default in `docker-compose.yml`; stable and well-tested |
+| `Dockerfile.nonroot.PyOIDizer` | PyOxidizer | Experimental embedded-Python build |
+| `Dockerfile.Nuitka` / `Dockerfile` | Nuitka / PyInstaller | Legacy root-user images |
+
+All non-root variants share the same runtime layout: Rust binaries, scoped sudo helpers under `Src/sbin/`, and a scratch-based minimal base.
+
+### Building Non-Root Images
 
 ```bash
+# Recommended (Nuitka)
+DOCKER_BUILDKIT=1 docker build -f Dockerfile.nonroot.Nuitka -t wiregate:latest .
+
+# Default compose image (PyInstaller)
 docker build -f Dockerfile.nonroot -t wiregate:nonroot .
 ```
 
@@ -603,22 +647,50 @@ The container still requires certain capabilities:
 ```yaml
 services:
   wiregate:
-    image: wiregate:nonroot
+    image: wiregate:latest
     cap_add:
       - NET_ADMIN
       - SYS_MODULE
     devices:
       - /dev/net/tun:/dev/net/tun
+    healthcheck:
+      test: ["CMD", "/WireGate/healthcheck", "--dashboard"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
     # ... rest of configuration
 ```
 
 ### Security Benefits
 
-- Reduced attack surface
-- Principle of least privilege
-- Compliance with security requirements prohibiting root containers
+- Reduced attack surface (non-root runtime user)
+- Principle of least privilege via scoped sudo helpers
+- Hash-pinned Python dependencies and digest-pinned base images
+- Compliance with policies prohibiting root containers
 
-See [nonroot.README.md](../nonroot.README.md) for detailed non-root documentation.
+See [SECURITY.md](../SECURITY.md) for the container hardening trust model, sudo helper inventory, and supply-chain notes.
+
+---
+
+## Integration Testing
+
+After deployment, validate the stack with the live-container test harness:
+
+```bash
+# Full API suite (brings up compose stack, runs all test_*.sh suites)
+bash scripts/tests/run_all_tests.sh
+
+# Single suite against an already-running stack
+NO_LIFECYCLE=1 bash scripts/tests/test_peers.sh
+
+# Real WireGuard tunnels via the client sidecar
+bash scripts/multi_client_test.sh
+
+# Tear down test overlay
+docker compose -f docker-compose.yml -f docker-compose.test.yml down -v
+```
+
+See [Test Harness Guide](TEST_RIG.md) for the complete script reference, mesh profile, and environment variables.
 
 ---
 

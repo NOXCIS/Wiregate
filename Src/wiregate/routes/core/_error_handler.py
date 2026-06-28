@@ -32,7 +32,7 @@ class ValidationError(Exception):
 
 
 # Re-export existing exceptions for convenience
-from ...modules.DataBase.validation import DatabaseError  # noqa: E402
+from ...modules.DataBase.Validation import DatabaseError  # noqa: E402
 from ...modules.Tor.service import TorError  # noqa: E402
 
 # ---------------------------------------------------------------------------

@@ -1,6 +1,7 @@
 // traffic-weir library surface. Exposes modules to integration tests.
 
 pub mod config;
+pub mod peer_ops;
 // flags lives in the shared wiregate-common crate; re-exported here so the
 // binary and integration tests can keep referring to `traffic_weir::flags`.
 pub use wiregate_common::flags;

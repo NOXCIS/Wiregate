@@ -1,7 +1,7 @@
 import os
 import json
 
-from ...modules.DashboardConfig import DashboardConfig
+from ...modules.Config.DashboardConfig import DashboardConfig
 
 
 class Locale:

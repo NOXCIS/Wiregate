@@ -6,7 +6,7 @@
 # checks are emitted:
 #   1. Portable workspace tests   (cargo test --workspace) — no special perms.
 #   2. traffic-weir linux-tc tests (feature-gated, needs Linux + tc + root or
-#      CAP_NET_ADMIN).  Skipped unless running as root or WG_RUST_TC=1.
+#      CAP_NET_ADMIN via Docker).  Skipped when WG_RUST_TC=0.
 #
 # Toolchain: cargo (Rust >= 1.85).  When cargo is absent the whole suite is
 # skipped rather than failed, matching the suite-skips-missing-tools pattern.
@@ -62,12 +62,11 @@ fi
 # ── 2. traffic-weir linux-tc tests (need CAP_NET_ADMIN) ──────────────────────
 # These create dummy interfaces (`ip link add … type dummy`) and attach real
 # qdiscs via `tc`, so they need Linux + iproute2 + CAP_NET_ADMIN.  Preference:
-#   a) run directly when already privileged (root, or WG_RUST_TC=1 on a host
-#      that grants the binary NET_ADMIN);
+#   a) run directly when already privileged (root);
 #   b) otherwise run in a throwaway `rust` container with --cap-add NET_ADMIN
 #      (no host root needed) — the idiomatic way to get the capability on an
 #      unprivileged dev host;
-#   c) skip only when neither privilege nor Docker is available.
+#   c) skip when WG_RUST_TC=0 or neither privilege nor Docker is available.
 
 # Run the linux-tc tests directly on this host (assumes sufficient privilege).
 tc_run_direct() {
@@ -96,10 +95,12 @@ tc_run_docker() {
         >>"$API_LOG" 2>&1
 }
 
-if [ "$(uname -s)" != "Linux" ]; then
+if [ "${WG_RUST_TC:-1}" = "0" ]; then
+    test_skip "traffic-weir linux-tc tests" "WG_RUST_TC=0"
+elif [ "$(uname -s)" != "Linux" ]; then
     test_skip "traffic-weir linux-tc tests" "not Linux"
-elif { [ "$(id -u)" = "0" ] || [ "${WG_RUST_TC:-0}" = "1" ]; } && command -v tc >/dev/null 2>&1; then
-    echo "[RUST] cargo test -p traffic-weir --features linux-tc (direct)..."
+elif [ "$(id -u)" = "0" ] && command -v tc >/dev/null 2>&1; then
+    echo "[RUST] cargo test -p traffic-weir --features linux-tc (direct, root)..."
     if tc_run_direct; then
         test_pass "traffic-weir linux-tc tests (direct)"
     else
@@ -113,7 +114,7 @@ elif command -v docker >/dev/null 2>&1; then
         test_fail "traffic-weir linux-tc tests (docker NET_ADMIN)" "linux-tc tests failed in container; see test-results/logs/rust.log"
     fi
 else
-    test_skip "traffic-weir linux-tc tests" "needs root, WG_RUST_TC=1, or docker for CAP_NET_ADMIN"
+    test_skip "traffic-weir linux-tc tests" "needs root, docker, or unset WG_RUST_TC=0 to skip"
 fi
 
 finish_suite "Rust Workspace"

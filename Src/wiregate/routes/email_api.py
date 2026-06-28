@@ -15,8 +15,8 @@ from ..models.responses import StandardResponse
 from ..models.requests import EmailSend
 from ..modules.Share.Email import EmailSender
 from ..modules.Core import Configurations
-from ..modules.DashboardConfig import DashboardConfig
-from ..modules.Security.fastapi_dependencies import require_authentication, get_async_db
+from ..modules.Config.DashboardConfig import DashboardConfig
+from ..modules.Security.RouteDependencies import require_authentication, get_async_db
 
 # Create router
 router = APIRouter()
@@ -57,7 +57,7 @@ async def email_send(
                 attachmentData = download['file']
                 # Process template if needed (with auto-escaping for security)
                 template = jinja_env.from_string(body)
-                body = template.render(peer=p.toJson(), configurationFile=download)
+                body = template.render(peer=await p.toJson(), configurationFile=download)
     
     # Send email
     email_sender = EmailSender(DashboardConfig)
@@ -108,7 +108,7 @@ async def email_preview_body(
         # Use auto-escaping template environment for security
         template = jinja_env.from_string(body)
         download = p.downloadPeer()
-        rendered_body = template.render(peer=p.toJson(), configurationFile=download)
+        rendered_body = template.render(peer=await p.toJson(), configurationFile=download)
         return StandardResponse(status=True, data=rendered_body)
     except Exception as e:
         return StandardResponse(status=False, message=str(e))

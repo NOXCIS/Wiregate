@@ -65,7 +65,7 @@ fi
 
 # ── Create an isolated AWG configuration ─────────────────────────────────────
 cfg="TAWG_$(date +%s | cut -c6-)"
-octet=$(( $(date +%s) % 250 + 1 ))
+octet=$(test_random_subnet_octet)
 port=$(( 54100 + (RANDOM % 600) ))
 created=0
 cleanup() {

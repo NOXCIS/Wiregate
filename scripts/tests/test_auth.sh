@@ -94,7 +94,9 @@ rm -f "$COOKIE_FILE" "$CSRF_TOKEN_FILE"
 COOKIE_FILE="$ORIG_COOKIE"; CSRF_TOKEN_FILE="$ORIG_CSRF"
 
 # Restore the shared session for subsequent suites.
-authenticate > /dev/null 2>&1 || true
+if ! authenticate > /dev/null 2>&1; then
+    echo "WARNING: failed to restore shared session after auth tests" >&2
+fi
 
 finish_suite "Authentication API"
 exit $?

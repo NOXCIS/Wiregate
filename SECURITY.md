@@ -4,9 +4,8 @@ Versions currently being supported with security updates.
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 0.1.4   | :white_check_mark: |
-| 0.1.3   | :white_check_mark: |
-| < 0.1.2   | :x:                |
+| orangutan-v2.0.0+ | :white_check_mark: |
+| < orangutan-v2.0.0 | :x:                |
 
 ## Container Hardening (non-root images)
 
@@ -44,6 +43,8 @@ inline-scoped helpers in `/etc/sudoers.d/wiregate`:
 
 | Helper                          | Purpose                                            |
 | ------------------------------- | -------------------------------------------------- |
+| `ip-netlink.sh <sub> <if> [addr]`| Scoped ip addr show / flush / add; validates iface|
+| `run-wg-hook.sh <path>`        | Execute hook script; validates path + sh -n        |
 | `fix-permissions.sh`            | Idempotent chown/chmod of hard-coded WireGate paths|
 | `fix-config-perms.sh <basename>`| Per-config fixup; basename whitelisted via regex   |
 | `link-awg-config.sh <basename>` | Create `/etc/amnezia/amneziawg/<x>` symlink        |
@@ -89,27 +90,35 @@ privileged syscall runs.
 * Alpine APK installation uses HTTPS for the small curated mirror
   list in `scripts/select-mirror.sh`.  This complements (not
   replaces) APK's signed-index verification.
+* The Rust toolchain image (`rust:1.90-alpine`) is digest-pinned in all
+  four Dockerfiles.  Run `scripts/pin-rust-image.sh [tag]` to refresh
+  the digest when upgrading the Rust version.
+* Nuitka `--assume-yes-for-downloads` has been removed from all build
+  paths.  The build toolchain (ccache, clang, gcc) comes from the
+  digest-pinned Alpine base image + apk packages only.  Nuitka RUN
+  lines redirect stdin from `/dev/null` as a belt-and-suspenders
+  against interactive prompts.
 
 ### Known residual risks
 
-* `iptables` / `ip6tables` / `ip` / `tc` are still granted unscoped
-  via sudoers because the `iptable-rules/*.sh` scripts compose rule
-  bodies dynamically.  An attacker controlling the wiregate user
-  could rewrite firewall rules.  A future hardening pass should
-  template these rules through a helper that validates the chain
-  and target.
+* ~~`iptables` / `ip6tables` / `ip` / `tc` are still granted unscoped
+  via sudoers~~ — **resolved**.  Bare `ip` has been replaced by the
+  scoped `ip-netlink.sh` helper (see sudoers table).  Bare
+  `iptables`/`ip6tables` are no longer in the wiregate sudoers
+  grant; iptables rules run inside hook scripts that are executed
+  as root by `run-wg-hook.sh` after path validation.  `tc` is
+  invoked only by `traffic-weir` (which has its own scoped sudo
+  grant).
 * The `tor-bins` and `awg-bins` source images (`noxcis/tor-bins:latest`,
   `noxcis/awg-bins:latest`) are pulled by *tag*, not digest.  These
   contain binaries with elevated effective privilege at runtime and
   should be pinned by digest in CI and rebuilt from a reproducible
   source pipeline.
 * The Rust toolchain image used by the `rust-builder` stage
-  (`rust:1.90-alpine`) is pinned by *version tag*, not by digest.  A
-  compromised upstream tag could inject a backdoored compiler into the
-  statically-linked `healthcheck` / `torflux` / `traffic-weir` /
-  `wg-tcp-tunnel` binaries.  CI should pin it as
-  `rust:1.90-alpine@sha256:<digest>` (see the `TODO(supply-chain)`
-  markers in `Dockerfile.nonroot` / `Dockerfile.nonroot.Nuitka`).
+  (`rust:1.90-alpine`) is now pinned by SHA-256 digest
+  (`rust:1.90-alpine@sha256:b4b54b176a74db7e5c68fdfe6029be39a02ccbcfe72b6e5a3e18e2c61b57ae26`)
+  in all four Dockerfiles.  Use `scripts/pin-rust-image.sh` to refresh
+  the digest on CI when upgrading the Rust toolchain version.
 * `Src/sbin/cat-tor-config.sh` and the broader `/etc/tor` layout
   rely on the `tor` group being readable by `wiregate`.  Group
   membership is set at image build time; if you bind-mount a Tor

@@ -87,8 +87,9 @@ fi
 
 # ── Upload backup (needs 7z to build a test archive) ─────────────────────────
 sevenzip=""
-command -v 7z >/dev/null 2>&1 && sevenzip=7z
-[ -z "$sevenzip" ] && command -v 7za >/dev/null 2>&1 && sevenzip=7za
+if resolve_7z >/dev/null; then
+    sevenzip=$(resolve_7z)
+fi
 
 if [ -n "$backup_file" ] && [ -n "$sevenzip" ]; then
     timestamp=$(printf '%s' "$backup_file" | sed -n 's/.*_\([0-9]\{14\}\)\.conf/\1/p')
@@ -115,13 +116,17 @@ if [ -n "$backup_file" ] && [ -n "$sevenzip" ]; then
             fi
             rm -f "$temp_archive" /tmp/wiregate_backup_content.txt "$up_file"
         else
-            test_skip "Upload configuration backup" "could not build test 7z archive"
+            test_fail "Upload configuration backup" "could not build test 7z archive"
         fi
     else
-        test_skip "Upload configuration backup" "could not derive timestamp from backup filename"
+        test_fail "Upload configuration backup" "could not derive timestamp from backup filename"
     fi
 else
-    test_skip "Upload configuration backup" "7z tool not available"
+    if [ -z "$backup_file" ]; then
+        test_fail "Upload configuration backup" "no backup file available"
+    else
+        test_fail "Upload configuration backup" "7z tool not available (install p7zip-full or use docker)"
+    fi
 fi
 
 # ── Delete backup ────────────────────────────────────────────────────────────

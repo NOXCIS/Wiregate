@@ -24,14 +24,23 @@ JOB_WAIT="${WG_JOB_EXEC_TIMEOUT:-90}"
 # ── Configuration / peer helpers ─────────────────────────────────────────────
 # Create an isolated config; echoes the config name (empty on failure).
 make_config() {
-    local name="EXEC_$1_$(date +%s | cut -c6-)"
-    local octet=$(( (RANDOM % 250) + 1 ))
-    api POST "/api/addConfiguration" \
-        "{\"ConfigurationName\":\"${name}\",\"Address\":\"10.${octet}.0.1/24\",\"ListenPort\":$(( 53000 + (RANDOM % 900) )),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}" >/dev/null
-    if [ "$HTTP_STATUS" = "200" ] && [ "$(json_status)" = "true" ]; then
+    local prefix="$1" attempt=0 name="" octet="" port=""
+    while [ "$attempt" -lt 8 ]; do
+        name="EXEC_${prefix}_$(date +%s | cut -c6-)"
+        # Avoid docker bridge (10.2.0.0/24) and default zone LANs when picking test nets.
+        octet=$(( 100 + (RANDOM % 140) ))
+        port=$(( 53000 + (RANDOM % 900) ))
+        api POST "/api/addConfiguration" \
+            "{\"ConfigurationName\":\"${name}\",\"Address\":\"10.${octet}.0.1/24\",\"ListenPort\":${port},\"PrivateKey\":\"\",\"Protocol\":\"wg\"}" >/dev/null
+        if [ "$HTTP_STATUS" = "200" ] && [ "$(json_status)" = "true" ]; then
+            sleep 1
+            printf '%s' "$name"
+            return 0
+        fi
+        attempt=$((attempt + 1))
         sleep 1
-        printf '%s' "$name"
-    fi
+    done
+    return 1
 }
 
 del_config() { [ -n "$1" ] && api POST "/api/deleteConfiguration" "{\"Name\":\"$1\"}" >/dev/null; }
@@ -52,11 +61,6 @@ add_peer() {
 }
 
 save_job() { api POST "/api/savePeerScheduleJob/" "{\"Job\":$1}"; }
-
-# URL-encode peer ids (they contain /, +, =) for query strings.
-urlencode() {
-    printf '%s' "$1" | python3 -c "import sys,urllib.parse; print(urllib.parse.quote(sys.stdin.read()), end='')" 2>/dev/null || printf '%s' "$1"
-}
 
 # ── State predicates (split the body on the restricted-peers key) ────────────
 peer_active() {     # cfg pid
@@ -322,17 +326,11 @@ echo ""
 # =============================================================================
 # T8 — rate_limit action (dedicated config): a total_data job whose JSON Value
 #      carries the threshold + upload/download rates applies a real traffic-weir
-#      limit, verified through GET /api/get_peer_rate_limit.  Skips (not fails)
-#      when the traffic-weir binary is absent, mirroring test_peers.sh.
+#      limit, verified through GET /api/get_peer_rate_limit.  Requires the
+#      traffic-weir binary shipped in Dockerfile.nonroot (same as test_peers.sh).
 # =============================================================================
 echo "── Scheduled rate limit (total_data lst → rate_limit) ───────────────────"
-weir_available=0
-if check_container && container_exec "[ -x /WireGate/traffic-weir ]"; then
-    weir_available=1
-fi
-if [ "$weir_available" = "0" ]; then
-    test_skip "Scheduled rate limit" "traffic-weir binary not present in container"
-else
+if require_traffic_weir "Scheduled rate limit"; then
     RLCFG="$(make_config RL)"
     if [ -n "$RLCFG" ]; then
         CREATED_CONFIGS+=("$RLCFG")
@@ -360,10 +358,10 @@ else
                 fi
             fi
         else
-            test_skip "Scheduled rate limit" "could not add peer"
+            test_fail "Scheduled rate limit" "could not add peer"
         fi
     else
-        test_skip "Scheduled rate limit" "could not create dedicated config"
+        test_fail "Scheduled rate limit" "could not create dedicated config"
     fi
 fi
 echo ""

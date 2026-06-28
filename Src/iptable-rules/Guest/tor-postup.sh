@@ -22,6 +22,4 @@ iptables -A $CHAIN_NAME -i $WIREGUARD_INTERFACE -s $WIREGUARD_LAN -d $WIREGUARD_
 iptables -t nat -I POSTROUTING -o $MASQUERADE_INTERFACE -d 10.2.0.100 -p udp -m multiport --dports 53,853,443 -j MASQUERADE -s $WIREGUARD_LAN
 iptables -t nat -I POSTROUTING -o $MASQUERADE_INTERFACE -d 10.2.0.100 -p tcp -m multiport --dports 53,853,443 -j MASQUERADE -s $WIREGUARD_LAN
 
-# Drop invalid TCP FIN/ACK and RST/ACK packets not from loopback
-iptables -A OUTPUT ! -o lo ! -d 127.0.0.1 ! -s 127.0.0.1 -p tcp --tcp-flags ACK,FIN ACK,FIN -j DROP
-iptables -A OUTPUT ! -o lo ! -d 127.0.0.1 ! -s 127.0.0.1 -p tcp --tcp-flags ACK,RST ACK,RST -j DROP
+tor_drop_invalid_tcp_acks "$CHAIN_NAME"

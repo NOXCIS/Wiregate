@@ -76,12 +76,21 @@ write_setconf_file() {
 # Try wg-quick first; fall back to direct setup for container environments
 # where resolvconf or sysctl may not be available.
 if err_output=$(cd "$hook_cwd" && "$QUICK_CMD" up "$iface" 2>&1); then
-    exit 0
+    # Verify the interface actually came up (awg-quick may return 0
+    # even when the kernel module is absent and amneziawg-go hasn't
+    # created the interface yet).
+    if ip link show dev "$iface" >/dev/null 2>&1; then
+        exit 0
+    fi
+    # Interface not present — fall through to the direct-setup path
+    # (the error message contains 'amneziawg-go' which matches the
+    # grep pattern below).
+    err_output="amneziawg-go userspace interface not ready"
 fi
 
 # wg-quick failed — work around container / setconf issues we can handle here.
 if printf '%s' "$err_output" | grep -qiE \
-    'resolvconf|init system|src_valid_mark|permission denied|Missing WireGuard|Unknown device type|Protocol not supported|amneziawg-go|Message too large|Segmentation fault|Configuration parsing error|Line unrecognized'; then
+    'resolvconf|init system|src_valid_mark|permission denied|Missing WireGuard|Unknown device type|Protocol not supported|amneziawg-go|Message too large|Segmentation fault|Configuration parsing error|Line unrecognized|world accessible'; then
     printf '%s: %s-quick failed, using direct setup (%s)\n' \
         "$(basename "$0")" "$variant" \
         "$(printf '%s' "$err_output" | head -1)" >&2
@@ -154,7 +163,11 @@ if printf '%s' "$err_output" | grep -qiE \
 
     postup=$(awk -F'=' '/^[[:space:]]*PostUp[[:space:]]*=/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); print $2; exit}' "$resolved")
     if [ -n "$postup" ]; then
-        if ! (cd "$hook_cwd" && eval "$postup"); then
+        # Run hook script through the constrained sudo helper which
+        # validates the path under /WireGate/iptable-rules/ and runs
+        # `sh -n` before execution.  This replaces the legacy `eval`
+        # that would execute arbitrary shell content as root.
+        if ! sudo /WireGate/sbin/run-wg-hook.sh "$postup"; then
             printf '%s: PostUp hook failed after direct setup\n' "$(basename "$0")" >&2
             exit 1
         fi

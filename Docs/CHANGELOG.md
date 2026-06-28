@@ -1,5 +1,18 @@
 # WireGate Changelog
 
+## orangutan-v2.0.0
+- **Production V2 release** — first stable Orangutan line; supersedes all prior beta builds
+- **Rust native services** — Replaced Go/C++ helpers with Rust binaries: `healthcheck`, `torflux`, `traffic-weir`, `wg-tcp-tunnel` (`Src/rust/`)
+- **Shared Rust library** — `wiregate-common` crate consolidates Tor protocol, flags, and log-format parity tests
+- **Non-root container hardening** — Scoped sudo helpers (`Src/sbin/`), digest-pinned base images, hash-pinned `requirements.lock`
+- **Python packaging** — Nuitka and PyInstaller Dockerfiles; optional PyOxidizer experimental image
+- **Database migrations** — Alembic baseline + shipped `migrations/` for frozen one-file binaries
+- **Code structure** — Split monolithic `Core.py` / `core_api.py` into `modules/core/` and `routes/core/` packages
+- **Centralised settings** — `Settings.py` dataclass replaces scattered `os.getenv` calls
+- **Integration test harness** — Live-stack tests via `docker-compose.test.yml` and `scripts/tests/` (see [TEST_RIG.md](TEST_RIG.md))
+- **Frontend** — Vue component splits, Vitest unit tests, pnpm lockfile with Corepack integrity pin
+- **Supply-chain** — Documented residual risks and reporting in [SECURITY.md](../SECURITY.md)
+
 ## sol-beta-v2.5.2
 - DO NOT USE IN PROD IS BETA
 - Complete FastAPI Migration - All Flask routes migrated to FastAPI
