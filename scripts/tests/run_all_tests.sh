@@ -249,6 +249,8 @@ ORDERED_SUITES=(
     "test_sse"
     "test_system"
     "test_infra"
+    "test_async_load"
+    "test_parallel_hammer"
 )
 
 # run_mode_pass MODE — bring up/recreate stack for MODE and run API suites.

@@ -223,6 +223,86 @@ test-unit:frontend:
       - test-results/api-tests-frontend.json
       - test-results/logs/frontend.log
 
+# ── test-unit: traffic-weir Rust crate ─────────────────────────────────────
+test-unit:traffic-weir:
+  stage: test-unit
+  image: rust:1.90-alpine
+  tags:
+    - $WG_CI_RUNNER_TAG
+  rules: *mr_or_main_push
+  needs: [fix-perms]
+  allow_failure: true
+  timeout: 30m
+  cache:
+    key: "rust-traffic-weir-${CI_COMMIT_REF_SLUG}"
+    paths:
+      - .cargo/
+      - .rustup/
+      - Src/rust/target/
+    policy: pull-push
+  variables:
+    CARGO_HOME: "${CI_PROJECT_DIR}/.cargo"
+    RUSTUP_HOME: "${CI_PROJECT_DIR}/.rustup"
+  before_script:
+    - apk add --no-cache bash
+    - chmod +x scripts/tests/traffic_weir/*.sh
+  script:
+    - export PATH="${CARGO_HOME}/bin:${PATH}"
+    - bash scripts/tests/traffic_weir/run-all-tests.sh
+
+test-unit:traffic-weir-coverage:
+  stage: test-unit
+  image: rust:1.90-alpine
+  tags:
+    - $WG_CI_RUNNER_TAG
+  rules: *schedule_or_manual
+  needs: [fix-perms]
+  allow_failure: true
+  timeout: 30m
+  cache:
+    key: "rust-traffic-weir-${CI_COMMIT_REF_SLUG}"
+    paths:
+      - .cargo/
+      - .rustup/
+      - Src/rust/target/
+    policy: pull-push
+  variables:
+    CARGO_HOME: "${CI_PROJECT_DIR}/.cargo"
+    RUSTUP_HOME: "${CI_PROJECT_DIR}/.rustup"
+  before_script:
+    - apk add --no-cache bash
+    - cargo install cargo-llvm-cov 2>/dev/null || true
+    - chmod +x scripts/tests/traffic_weir/*.sh
+  script:
+    - export PATH="${CARGO_HOME}/bin:${PATH}"
+    - bash scripts/tests/traffic_weir/test-coverage.sh
+
+test-unit:traffic-weir-build:
+  stage: test-unit
+  image: rust:1.90-alpine
+  tags:
+    - $WG_CI_RUNNER_TAG
+  rules: *schedule_or_manual
+  needs: [fix-perms]
+  allow_failure: true
+  timeout: 30m
+  cache:
+    key: "rust-traffic-weir-${CI_COMMIT_REF_SLUG}"
+    paths:
+      - .cargo/
+      - .rustup/
+      - Src/rust/target/
+    policy: pull-push
+  variables:
+    CARGO_HOME: "${CI_PROJECT_DIR}/.cargo"
+    RUSTUP_HOME: "${CI_PROJECT_DIR}/.rustup"
+  before_script:
+    - apk add --no-cache bash
+    - chmod +x scripts/tests/traffic_weir/*.sh
+  script:
+    - export PATH="${CARGO_HOME}/bin:${PATH}"
+    - bash scripts/tests/traffic_weir/build.sh
+
 # ── test-api (simple — every MR) ───────────────────────────────────────────
 test-api:simple:
   stage: test-api
@@ -260,6 +340,53 @@ test-api:scale:
       optional: true
   script:
     - bash .gitlab/ci/run-api-tests.sh scale
+
+# ── test-integration (E2E smoke / multi-client / mesh — manual) ────────────
+test-api:integration:
+  stage: test-api-scale
+  extends:
+    - .docker_shell
+    - .test_artifacts
+  rules: *protected_manual
+  timeout: 1h
+  needs:
+    - job: build:docker
+      optional: true
+  script:
+    - bash .gitlab/ci/prepare-env.sh
+    - export WG_TEARDOWN=1
+    - bash scripts/integration_test.sh
+
+test-api:multi-client:
+  stage: test-api-scale
+  extends:
+    - .docker_shell
+    - .test_artifacts
+  rules: *protected_manual
+  timeout: 1h
+  needs:
+    - job: build:docker
+      optional: true
+  script:
+    - bash .gitlab/ci/prepare-env.sh
+    - export WG_TEARDOWN=1
+    - bash scripts/multi_client_test.sh
+
+test-api:mesh-server:
+  stage: test-api-scale
+  extends:
+    - .docker_shell
+    - .test_artifacts
+  rules: *protected_manual
+  timeout: 1h
+  needs:
+    - job: build:docker
+      optional: true
+  script:
+    - bash .gitlab/ci/prepare-env.sh
+    - export WG_TEARDOWN=1
+    - export COMPOSE_PROFILES=mesh
+    - bash scripts/mesh_server_test.sh
 
 # ── benchmark (fast simple mode ~2 min; scheduled or manual) ─────────────────
 benchmark:simple:

@@ -32,6 +32,8 @@ run_slice get_configurations "$BENCH_DIR/bench_get_configurations.sh"
 export BENCH_SKIP_STACK=1
 run_slice churn "$BENCH_DIR/bench_churn.sh"
 run_slice weir_batch "$BENCH_DIR/bench_weir_batch.sh"
+run_slice mesh "$BENCH_DIR/bench_mesh.sh"
+run_slice compare "$BENCH_DIR/bench_compare.sh"
 
 python3 - <<PY > "$SUMMARY_FILE"
 import json
