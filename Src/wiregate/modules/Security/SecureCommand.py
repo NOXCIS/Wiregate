@@ -467,6 +467,12 @@ class SecureCommandExecutor:
                         temp_file = f.name
                     
                     args.extend(['preshared-key', temp_file])
+
+                if 'endpoint' in kwargs and kwargs['endpoint']:
+                    args.extend(['endpoint', kwargs['endpoint']])
+
+                if 'persistent_keepalive' in kwargs and kwargs['persistent_keepalive'] is not None:
+                    args.extend(['persistent-keepalive', str(kwargs['persistent_keepalive'])])
                 
                 # Add remove command
                 if 'remove' in kwargs and kwargs['remove']:
@@ -749,6 +755,12 @@ def execute_awg_command(action: str, interface: str = None, **kwargs) -> Dict[st
                 temp_file = f.name
             
             args.extend(['preshared-key', temp_file])
+
+        if 'endpoint' in kwargs and kwargs['endpoint']:
+            args.extend(['endpoint', kwargs['endpoint']])
+
+        if 'persistent_keepalive' in kwargs and kwargs['persistent_keepalive'] is not None:
+            args.extend(['persistent-keepalive', str(kwargs['persistent_keepalive'])])
         
         # Handle remove operation
         if kwargs.get('remove', False):

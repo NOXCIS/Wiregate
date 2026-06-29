@@ -5,6 +5,7 @@ for creating partial mesh networks from WireGuard/AmneziaWG configurations
 """
 import logging
 import ipaddress
+import os
 import uuid
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Any
@@ -523,6 +524,188 @@ class MeshNetworkManager:
         import secrets
         import base64
         return base64.b64encode(secrets.token_bytes(32)).decode('utf-8')
+
+    @staticmethod
+    def _mesh_peer_endpoint_host() -> str:
+        """Loopback (or override) for same-host mesh peer endpoints."""
+        return os.environ.get('MESH_PEER_ENDPOINT', '127.0.0.1')
+
+    @staticmethod
+    def _config_file_has_peer(config_path: str, public_key: str) -> bool:
+        try:
+            with open(config_path, 'r', encoding='utf-8') as conf_file:
+                return f"PublicKey = {public_key}" in conf_file.read()
+        except OSError:
+            return False
+
+    def _resolve_mesh_node_public_key(self, node: MeshNode) -> str:
+        """Refresh MeshNode.public_key from live Configuration when stale."""
+        existing = (node.public_key or "").strip()
+        if existing:
+            return existing
+
+        if node.is_external:
+            if node.private_key:
+                try:
+                    from ..Security.SecureCommand import execute_wg_command
+                    result = execute_wg_command(
+                        action='pubkey', private_key=node.private_key
+                    )
+                    if result.get('success') and result.get('stdout'):
+                        node.public_key = result['stdout'].strip()
+                        return node.public_key
+                except Exception as e:
+                    logger.warning(
+                        f"Could not derive public key for external node {node.name}: {e}"
+                    )
+            logger.warning(
+                f"Cannot resolve public key for external mesh node {node.name}"
+            )
+            return ""
+
+        from ..Core import Configurations
+
+        config_name = node.id if node.id in Configurations else node.name
+        if config_name not in Configurations:
+            logger.warning(
+                f"Cannot resolve public key for mesh node {node.name}: "
+                f"configuration {config_name} not found"
+            )
+            return ""
+
+        config = Configurations[config_name]
+        public_key = (config.PublicKey or "").strip()
+        if not public_key and config.PrivateKey:
+            public_key = (config._getPublicKey() or "").strip()
+            if public_key:
+                config.PublicKey = public_key
+
+        if public_key:
+            node.public_key = public_key
+            return public_key
+
+        logger.warning(
+            f"Cannot resolve public key for mesh node {node.name} "
+            f"(configuration {config_name})"
+        )
+        return ""
+
+    def _append_mesh_peer_to_conf(
+        self,
+        config_path: str,
+        remote_node: MeshNode,
+        allowed_ips: str,
+        preshared_key: str,
+        endpoint: str,
+        keepalive: int,
+    ) -> None:
+        peer_block = (
+            f"\n# mesh peer {remote_node.name}\n"
+            f"[Peer]\n"
+            f"PublicKey = {remote_node.public_key}\n"
+        )
+        if preshared_key:
+            peer_block += f"PresharedKey = {preshared_key}\n"
+        peer_block += (
+            f"AllowedIPs = {allowed_ips}\n"
+            f"Endpoint = {endpoint}\n"
+            f"PersistentKeepalive = {keepalive}\n"
+        )
+        with open(config_path, 'a', encoding='utf-8') as conf_file:
+            conf_file.write(peer_block)
+
+    def _apply_mesh_peer(
+        self,
+        config,
+        remote_node: MeshNode,
+        allowed_ips: str,
+        preshared_key: str,
+        keepalive: int,
+    ) -> tuple[bool, str]:
+        """Persist a mesh peer on disk and on a live interface when up."""
+        from ..Config.DashboardConfig import DashboardConfig
+        from ..Security.SecureCommand import (
+            execute_wg_command,
+            execute_awg_command,
+            execute_wg_quick_command,
+            execute_awg_quick_command,
+        )
+
+        public_key = self._resolve_mesh_node_public_key(remote_node)
+        if not public_key:
+            return False, f"no public key for mesh peer {remote_node.name}"
+
+        wg_conf_path = DashboardConfig.GetConfig("Server", "wg_conf_path")[1]
+        config_path = os.path.join(wg_conf_path, f"{config.Name}.conf")
+        endpoint = f"{self._mesh_peer_endpoint_host()}:{remote_node.listen_port}"
+        cmd_prefix = config.get_iface_proto()
+
+        if self._config_file_has_peer(config_path, remote_node.public_key):
+            if config.getStatus():
+                if cmd_prefix == "awg":
+                    result = execute_awg_command(
+                        'set',
+                        config.Name,
+                        peer_key=remote_node.public_key,
+                        allowed_ips=allowed_ips,
+                        preshared_key=preshared_key or None,
+                        endpoint=endpoint,
+                        persistent_keepalive=keepalive,
+                    )
+                else:
+                    result = execute_wg_command(
+                        'set',
+                        config.Name,
+                        peer_key=remote_node.public_key,
+                        allowed_ips=allowed_ips,
+                        preshared_key=preshared_key or None,
+                        endpoint=endpoint,
+                        persistent_keepalive=keepalive,
+                    )
+                if not result.get('success'):
+                    return False, result.get('error', result.get('stderr', 'wg set failed'))
+            return True, "peer already present"
+
+        config._fix_config_file_permissions(silent=True)
+        self._append_mesh_peer_to_conf(
+            config_path,
+            remote_node,
+            allowed_ips,
+            preshared_key,
+            endpoint,
+            keepalive,
+        )
+        config._fix_config_file_permissions(silent=True)
+
+        if config.getStatus():
+            if cmd_prefix == "awg":
+                result = execute_awg_command(
+                    'set',
+                    config.Name,
+                    peer_key=remote_node.public_key,
+                    allowed_ips=allowed_ips,
+                    preshared_key=preshared_key or None,
+                    endpoint=endpoint,
+                    persistent_keepalive=keepalive,
+                )
+                if result.get('success'):
+                    result = execute_awg_quick_command('save', config.Name)
+            else:
+                result = execute_wg_command(
+                    'set',
+                    config.Name,
+                    peer_key=remote_node.public_key,
+                    allowed_ips=allowed_ips,
+                    preshared_key=preshared_key or None,
+                    endpoint=endpoint,
+                    persistent_keepalive=keepalive,
+                )
+                if result.get('success'):
+                    result = execute_wg_quick_command('save', config.Name)
+            if not result.get('success'):
+                return False, result.get('error', result.get('stderr', 'failed to apply live peer'))
+
+        return True, "peer added"
     
     def apply_mesh(self, mesh: MeshNetwork, 
                    create_new: bool = True,
@@ -553,6 +736,16 @@ class MeshNetworkManager:
             result["success"] = False
             result["message"] = "No connections defined in mesh"
             return result
+
+        if create_new:
+            result["success"] = False
+            result["message"] = (
+                "create_new mesh configurations is not implemented; "
+                "use create_new=false to wire peers into existing configs"
+            )
+            return result
+        
+        keepalive = int(DashboardConfig.GetConfig("Peers", "peer_keep_alive")[1])
         
         try:
             for conn in mesh.connections:
@@ -565,53 +758,51 @@ class MeshNetworkManager:
                 if not node_a or not node_b:
                     continue
                 
-                # Skip external nodes for now (they can't be modified)
-                # Add peer entries to non-external nodes
-                
                 if not node_a.is_external and node_a.id in Configurations:
                     try:
-                        # Add node_b as peer to node_a's configuration
-                        peer_data = {
-                            "public_key": node_b.public_key,
-                            "allowed_ips": [conn.allowed_ips_a_to_b],
-                            "preshared_key": conn.preshared_key,
-                            "DNS": DashboardConfig.GetConfig("Peers", "peer_global_DNS")[1],
-                            "endpoint_allowed_ip": conn.allowed_ips_a_to_b,
-                            "mtu": int(DashboardConfig.GetConfig("Peers", "peer_MTU")[1]),
-                            "keepalive": int(DashboardConfig.GetConfig("Peers", "peer_keep_alive")[1])
-                        }
-                        
-                        # This would add the peer - for preview, just record it
+                        config_a = Configurations[node_a.id]
+                        ok, detail = self._apply_mesh_peer(
+                            config_a,
+                            node_b,
+                            conn.allowed_ips_a_to_b,
+                            conn.preshared_key,
+                            keepalive,
+                        )
+                        action = "add_peer" if ok else "add_peer_failed"
                         result["modified_configs"].append({
                             "config": node_a.id,
-                            "action": "add_peer",
+                            "action": action,
                             "peer": node_b.name,
-                            "peer_data": peer_data
+                            "detail": detail,
                         })
-                        
+                        if not ok:
+                            result["errors"].append(
+                                f"Error adding peer {node_b.name} to {node_a.id}: {detail}"
+                            )
                     except Exception as e:
                         result["errors"].append(f"Error adding peer to {node_a.id}: {str(e)}")
                 
                 if not node_b.is_external and node_b.id in Configurations:
                     try:
-                        # Add node_a as peer to node_b's configuration
-                        peer_data = {
-                            "public_key": node_a.public_key,
-                            "allowed_ips": [conn.allowed_ips_b_to_a],
-                            "preshared_key": conn.preshared_key,
-                            "DNS": DashboardConfig.GetConfig("Peers", "peer_global_DNS")[1],
-                            "endpoint_allowed_ip": conn.allowed_ips_b_to_a,
-                            "mtu": int(DashboardConfig.GetConfig("Peers", "peer_MTU")[1]),
-                            "keepalive": int(DashboardConfig.GetConfig("Peers", "peer_keep_alive")[1])
-                        }
-                        
+                        config_b = Configurations[node_b.id]
+                        ok, detail = self._apply_mesh_peer(
+                            config_b,
+                            node_a,
+                            conn.allowed_ips_b_to_a,
+                            conn.preshared_key,
+                            keepalive,
+                        )
+                        action = "add_peer" if ok else "add_peer_failed"
                         result["modified_configs"].append({
                             "config": node_b.id,
-                            "action": "add_peer",
+                            "action": action,
                             "peer": node_a.name,
-                            "peer_data": peer_data
+                            "detail": detail,
                         })
-                        
+                        if not ok:
+                            result["errors"].append(
+                                f"Error adding peer {node_a.name} to {node_b.id}: {detail}"
+                            )
                     except Exception as e:
                         result["errors"].append(f"Error adding peer to {node_b.id}: {str(e)}")
             
@@ -619,7 +810,11 @@ class MeshNetworkManager:
                 result["success"] = False
                 result["message"] = f"Completed with {len(result['errors'])} errors"
             else:
-                result["message"] = f"Mesh applied successfully: {len(result['modified_configs'])} peer entries"
+                applied = sum(
+                    1 for entry in result["modified_configs"]
+                    if entry.get("action") == "add_peer"
+                )
+                result["message"] = f"Mesh applied successfully: {applied} peer entries"
             
         except Exception as e:
             result["success"] = False

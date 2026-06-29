@@ -13,21 +13,29 @@
 # down via an EXIT trap — shared zone configs are never touched.
 #
 # Tunables (defaults ≈ 2–5 min on a typical dev stack):
-#   MESH_STRESS_NODES=20          configs created for mesh node churn
-#   MESH_STRESS_ROUNDS=2          add/remove node + connection churn rounds
+#   MESH_STRESS_NODES=20          MS_* configs created; all registered in one mesh
+#   MESH_CHURN_ROUNDS=4           remove/re-add node churn rounds (full interconnect restored each round)
+#   MESH_CHURN_BATCH=4            nodes removed then re-added per churn round (batch indices advance each round)
 #   MESH_STRESS_CONCURRENCY=20    max in-flight curls per wave
 #   MESH_READ_STORM=120           concurrent mesh read requests per storm
 #   MESH_CONNECT_STORM=60         concurrent connection/bulk POSTs per storm
-#   MESH_SYNC_ROUNDS=2            preview + apply (plan-only) rounds per mesh
-#   MESH_CHURN_BATCH=4            nodes added/removed per churn round
+#   MESH_SYNC_ROUNDS=2            preview + apply sync rounds per mesh
+# Churn indexing: round r removes MESH_CFGS[(r-1)*batch .. (r-1)*batch+batch-1].
+# Default 4 rounds × 4 nodes = 16 distinct nodes cycled after initial full-mesh seed (20 nodes → indices 0–15).
+# Full interconnect: every node pair is connected via POST .../connections/bulk
+# (n nodes → n×(n−1)/2 connections; 20 nodes → 190 connections).
 #   MESH_RATE_BUDGET=850          client-side pacing (0 disables; auto-off in TESTING_MODE)
 #   MESH_RECOVER_TRIES=12         health polls when dashboard drops mid-storm
 #   MESH_RECOVER_WAIT=15          seconds between recovery polls
 #   MESH_SETTLE_SEC=2             pause after bulk mutations before read storms
+#   MESH_TRAFFIC_VERIFY=1         after full interconnect: apply peers, bring configs up, ping sample
+#   MESH_TRAFFIC_PAIRS=key        key|ring|all|<N> — paths to verify (key ≈ ring + cross diagonals)
+#   MESH_TRAFFIC_TIMEOUT=15       per-pair ICMP timeout (seconds)
+#   MESH_TRAFFIC_SETTLE=8         pause after interfaces up before probing
 #
 # Heavy hammer (commented reference — not defaults):
 #   MESH_STRESS_NODES=50 MESH_READ_STORM=480 MESH_CONNECT_STORM=160 \
-#   MESH_STRESS_ROUNDS=5 MESH_STRESS_CONCURRENCY=40 MESH_SYNC_ROUNDS=4 \
+#   MESH_CHURN_ROUNDS=5 MESH_CHURN_BATCH=8 MESH_STRESS_CONCURRENCY=40 MESH_SYNC_ROUNDS=4 \
 #   bash scripts/tests/test_mesh_stress.sh
 set -uo pipefail
 
@@ -43,15 +51,19 @@ init_suite "mesh_stress"
 
 # ── Tunables ─────────────────────────────────────────────────────────────────
 MESH_STRESS_NODES="${MESH_STRESS_NODES:-20}"
-MESH_STRESS_ROUNDS="${MESH_STRESS_ROUNDS:-2}"
+MESH_CHURN_ROUNDS="${MESH_CHURN_ROUNDS:-${MESH_STRESS_ROUNDS:-4}}"
+MESH_CHURN_BATCH="${MESH_CHURN_BATCH:-4}"
 MESH_STRESS_CONCURRENCY="${MESH_STRESS_CONCURRENCY:-20}"
 MESH_READ_STORM="${MESH_READ_STORM:-120}"
 MESH_CONNECT_STORM="${MESH_CONNECT_STORM:-60}"
 MESH_SYNC_ROUNDS="${MESH_SYNC_ROUNDS:-2}"
-MESH_CHURN_BATCH="${MESH_CHURN_BATCH:-4}"
 MESH_RECOVER_TRIES="${MESH_RECOVER_TRIES:-12}"
 MESH_RECOVER_WAIT="${MESH_RECOVER_WAIT:-15}"
 MESH_SETTLE_SEC="${MESH_SETTLE_SEC:-2}"
+MESH_TRAFFIC_VERIFY="${MESH_TRAFFIC_VERIFY:-1}"
+MESH_TRAFFIC_PAIRS="${MESH_TRAFFIC_PAIRS:-key}"
+MESH_TRAFFIC_TIMEOUT="${MESH_TRAFFIC_TIMEOUT:-15}"
+MESH_TRAFFIC_SETTLE="${MESH_TRAFFIC_SETTLE:-8}"
 
 TS="$(date +%s | cut -c6-)"
 TAB="$(printf '\t')"
@@ -357,11 +369,11 @@ mesh_read_storm() {
 
 # Build JSON array of connection pairs for bulk endpoint (all pairs in NODES array).
 mesh_bulk_connections_json() {
-    local -n _nodes=$1
+    local -n nodes_arr=$1
     local i j na nb body='{"connections":[' first=1
-    for i in $(seq 0 $((${#_nodes[@]} - 2))); do
-        for j in $(seq $((i + 1)) $((${#_nodes[@]} - 1))); do
-            na="${_nodes[$i]}"; nb="${_nodes[$j]}"
+    for i in $(seq 0 $((${#nodes_arr[@]} - 2))); do
+        for j in $(seq $((i + 1)) $((${#nodes_arr[@]} - 1))); do
+            na="${nodes_arr[$i]}"; nb="${nodes_arr[$j]}"
             [ "$first" = "1" ] || body+=','
             first=0
             body+="{\"node_a_id\":\"${na}\",\"node_b_id\":\"${nb}\"}"
@@ -369,6 +381,274 @@ mesh_bulk_connections_json() {
     done
     body+="],\"generate_preshared_keys\":true}"
     printf '%s' "$body"
+}
+
+# Pair count for full interconnect: n×(n−1)/2.
+mesh_full_pair_count() {
+    local n="$1"
+    echo $((n * (n - 1) / 2))
+}
+
+# JSON configurations array for mesh create.
+mesh_configs_json() {
+    local -n _cfgs=$1
+    local i body='[' first=1
+    for i in $(seq 0 $((${#_cfgs[@]} - 1))); do
+        [ "$first" = "1" ] || body+=','
+        first=0
+        body+="\"${_cfgs[$i]}\""
+    done
+    body+=']'
+    printf '%s' "$body"
+}
+
+# POST one bulk full-mesh interconnect for the given node list.
+mesh_full_interconnect() {
+    local label="$1" nodes_name="$2"
+    local -n active_nodes="$nodes_name"
+    local n pairs bulk_body jf
+    n="${#active_nodes[@]}"
+    if [ "$n" -lt 2 ]; then
+        test_skip "$label" "need >=2 nodes for interconnect (got ${n})"
+        return 0
+    fi
+    pairs="$(mesh_full_pair_count "$n")"
+    bulk_body="$(mesh_bulk_connections_json "$nodes_name")"
+    jf="$(mktemp /tmp/wg_mesh_fullix.XXXXXX)"
+    printf 'POST%s/api/mesh/%s/connections/bulk%s%s\n' \
+        "$TAB" "$MESH_ID" "$TAB" "$bulk_body" > "$jf"
+    parallel_jobs "${label} (${n} nodes, ${pairs} pairs)" status "$jf"
+    rm -f "$jf"
+}
+
+# Storm concurrent bulk full-mesh interconnect POSTs.
+mesh_full_interconnect_storm() {
+    local label="$1" nodes_name="$2"
+    local -n active_nodes="$nodes_name"
+    local n pairs bulk_body jf
+    n="${#active_nodes[@]}"
+    if [ "$n" -lt 2 ]; then
+        test_skip "$label" "need >=2 nodes for interconnect storm (got ${n})"
+        return 0
+    fi
+    pairs="$(mesh_full_pair_count "$n")"
+    bulk_body="$(mesh_bulk_connections_json "$nodes_name")"
+    jf="$(mktemp /tmp/wg_mesh_ixstorm.XXXXXX)"
+    gen_repeat "$MESH_CONNECT_STORM" POST "/api/mesh/${MESH_ID}/connections/bulk" "$bulk_body" > "$jf"
+    parallel_jobs "${label} (${n} nodes, ${pairs} pairs)" status "$jf"
+    rm -f "$jf"
+}
+
+# Derive tunnel IP for MS_* node index (1-based), matching addConfiguration Address.
+mesh_node_tunnel_ip() {
+    local idx="$1"
+    local oct sub
+    oct=$((80 + (idx / 256)))
+    sub=$((idx % 256))
+    printf '10.%s.%s.1' "$oct" "$sub"
+}
+
+# Config name → 1-based index in MESH_CFGS.
+mesh_cfg_index() {
+    local name="$1" i
+    for i in $(seq 0 $((${#MESH_CFGS[@]} - 1))); do
+        [ "${MESH_CFGS[$i]}" = "$name" ] && { echo $((i + 1)); return 0; }
+    done
+    return 1
+}
+
+# Lookup interface public key for a mesh config (uses cached getConfigurations body).
+mesh_node_pubkey() {
+    local cfg="$1"
+    printf '%s' "${MESH_CFG_CACHE:-}" | python3 -c "
+import json, sys
+name = sys.argv[1]
+try:
+    payload = json.load(sys.stdin)
+except json.JSONDecodeError:
+    sys.exit(0)
+for entry in payload.get('data') or []:
+    if entry.get('Name') == name:
+        key = (entry.get('PublicKey') or '').strip()
+        if key:
+            print(key)
+        break
+" "$cfg"
+}
+
+mesh_cache_config_pubkeys() {
+    api GET "/api/getConfigurations"
+    MESH_CFG_CACHE="$HTTP_BODY"
+}
+
+mesh_bring_configs_up() {
+    local cfg up=0 fail=0
+    for cfg in "${MESH_CFGS[@]}"; do
+        api GET "/api/getWireguardConfigurationInfo?configurationName=${cfg}"
+        if [ "$(json_field Status)" = "true" ]; then
+            up=$((up + 1))
+            continue
+        fi
+        api GET "/api/toggleConfiguration/?configurationName=${cfg}"
+        if [ "$HTTP_STATUS" = "200" ] && { [ "$(json_status)" = "true" ] || body_contains "already"; }; then
+            up=$((up + 1))
+        else
+            fail=$((fail + 1))
+        fi
+    done
+    if [ "$fail" -gt 0 ]; then
+        test_fail "Mesh traffic bring-up" "${up}/${#MESH_CFGS[@]} interfaces up (${fail} toggle failures)"
+        return 1
+    fi
+    test_pass "Mesh traffic bring-up (${up}/${#MESH_CFGS[@]} interfaces up)"
+    return 0
+}
+
+# ICMP from src tunnel IP → dst tunnel IP (icmplib inside wiregate container).
+mesh_icmp_pair_ok() {
+    local src_ip="$1" dst_ip="$2" timeout="$3"
+    container_exec "python3 - <<'PY'
+from icmplib import ping
+import sys
+try:
+    r = ping('${dst_ip}', count=2, timeout=${timeout}, source='${src_ip}', privileged=False)
+except Exception:
+    r = ping('${dst_ip}', count=2, timeout=${timeout}, source='${src_ip}', privileged=True)
+sys.exit(0 if r.is_alive else 1)
+PY"
+}
+
+# wg handshake freshness: latest-handshakes epoch > 0 and within max_age seconds.
+# PyInstaller image has no python3 on PATH; use sudo wg + awk (wiregate NOPASSWD).
+mesh_wg_handshake_ok() {
+    local iface="$1" pubkey="$2" max_age="$3"
+    container_exec "now=\$(date +%s); sudo wg show '${iface}' latest-handshakes 2>/dev/null | awk -F'\t' -v pub='${pubkey}' -v now=\"\$now\" -v max='${max_age}' '
+        \$1 == pub && \$2 > 0 && (now - \$2) <= max { found=1 }
+        END { exit found ? 0 : 1 }'"
+}
+
+# Build ordered (src_idx,dst_idx) pairs — 1-based indices into MESH_CFGS.
+mesh_traffic_pair_list() {
+    local mode="$1" n i j half q tmp_all
+    n="${#MESH_CFGS[@]}"
+    [ "$n" -ge 2 ] || return 0
+
+    if [[ "$mode" =~ ^[0-9]+$ ]]; then
+        tmp_all="$(mktemp /tmp/wg_mesh_allpairs.XXXXXX)"
+        : > "$tmp_all"
+        for i in $(seq 1 "$n"); do
+            for j in $(seq 1 "$n"); do
+                [ "$i" != "$j" ] && printf '%s %s\n' "$i" "$j" >> "$tmp_all"
+            done
+        done
+        if command -v shuf >/dev/null 2>&1; then
+            shuf -n "$mode" "$tmp_all"
+        else
+            head -n "$mode" "$tmp_all"
+        fi
+        rm -f "$tmp_all"
+        return 0
+    fi
+
+    case "$mode" in
+        all)
+            for i in $(seq 1 "$n"); do
+                for j in $(seq 1 "$n"); do
+                    [ "$i" != "$j" ] && printf '%s %s\n' "$i" "$j"
+                done
+            done
+            ;;
+        ring)
+            for i in $(seq 1 "$n"); do
+                j=$((i % n + 1))
+                printf '%s %s\n' "$i" "$j"
+            done
+            ;;
+        key|*)
+            for i in $(seq 1 "$n"); do
+                j=$((i % n + 1))
+                printf '%s %s\n' "$i" "$j"
+            done
+            half=$((n / 2))
+            [ "$half" -ge 1 ] && printf '1 %s\n' "$((half + 1))"
+            [ "$n" -ge 2 ] && printf '1 %s\n' "$n"
+            q=$((n / 4)); [ "$q" -lt 1 ] && q=1
+            printf '%s %s\n' "$((q + 1))" "$((n - q + 1))"
+            ;;
+    esac
+}
+
+mesh_verify_traffic() {
+    local mode="$1" pairs_file src_idx dst_idx src_cfg dst_cfg src_ip dst_ip pubkey
+    local ok=0 fail=0 total=0 skipped=0 label
+    local -a seen=()
+
+    if [ "$MESH_TRAFFIC_VERIFY" = "0" ]; then
+        test_skip "Mesh traffic verification" "MESH_TRAFFIC_VERIFY=0"
+        return 0
+    fi
+    if ! check_container; then
+        test_skip "Mesh traffic verification" "wiregate container not running"
+        return 0
+    fi
+
+    echo ""
+    echo "=== Mesh traffic verification (${MESH_TRAFFIC_PAIRS} paths) ==="
+
+    api POST "/api/mesh/${MESH_ID}/apply" '{"create_new":false}'
+    if ! assert_ok "Mesh apply (wire peers to configs)"; then
+        test_fail "Mesh traffic verification" "apply failed ($(_ctx))"
+        return 1
+    fi
+
+    mesh_bring_configs_up || return 1
+    echo "[mesh-stress] waiting ${MESH_TRAFFIC_SETTLE}s for handshakes..."
+    sleep "$MESH_TRAFFIC_SETTLE"
+
+    mesh_cache_config_pubkeys
+
+    pairs_file="$(mktemp /tmp/wg_mesh_pairs.XXXXXX)"
+    mesh_traffic_pair_list "$mode" > "$pairs_file"
+    sort -u "$pairs_file" -o "$pairs_file"
+
+    while read -r src_idx dst_idx; do
+        [ -n "$src_idx" ] && [ -n "$dst_idx" ] || continue
+        dup="${src_idx}:${dst_idx}"
+        for s in "${seen[@]:-}"; do [ "$s" = "$dup" ] && continue 2; done
+        seen+=("$dup")
+
+        src_cfg="${MESH_CFGS[$((src_idx - 1))]}"
+        dst_cfg="${MESH_CFGS[$((dst_idx - 1))]}"
+        src_ip="$(mesh_node_tunnel_ip "$src_idx")"
+        dst_ip="$(mesh_node_tunnel_ip "$dst_idx")"
+        pubkey="$(mesh_node_pubkey "$dst_cfg")"
+        total=$((total + 1))
+        label="Mesh traffic ${src_cfg} → ${dst_cfg} (${src_ip} → ${dst_ip})"
+
+        if mesh_icmp_pair_ok "$src_ip" "$dst_ip" "$MESH_TRAFFIC_TIMEOUT"; then
+            test_pass "$label ICMP"
+            ok=$((ok + 1))
+        elif [ -n "$pubkey" ] && mesh_wg_handshake_ok "$src_cfg" "$pubkey" "$((MESH_TRAFFIC_TIMEOUT * 2))"; then
+            test_pass "$label (wg handshake; ICMP unavailable)"
+            ok=$((ok + 1))
+        else
+            test_fail "$label" "ICMP and wg handshake check failed"
+            fail=$((fail + 1))
+        fi
+    done < "$pairs_file"
+    rm -f "$pairs_file"
+    unset MESH_CFG_CACHE
+
+    if [ "$total" -eq 0 ]; then
+        test_skip "Mesh traffic pair summary" "no pairs generated"
+        return 0
+    fi
+    if [ "$fail" -eq 0 ]; then
+        test_pass "Mesh traffic verification summary (${ok}/${total} paths OK)"
+        return 0
+    fi
+    test_fail "Mesh traffic verification summary" "${ok}/${total} paths OK, ${fail} failed"
+    return 1
 }
 
 next_free_port() {
@@ -387,7 +667,8 @@ next_free_port() {
 echo "=========================================="
 echo "WireGate Mesh Stress / Load Tests"
 echo "=========================================="
-echo "nodes=${MESH_STRESS_NODES} rounds=${MESH_STRESS_ROUNDS} batch=${MESH_CHURN_BATCH}"
+_full_pairs="$(mesh_full_pair_count "$MESH_STRESS_NODES")"
+echo "nodes=${MESH_STRESS_NODES} full_interconnect_pairs=${_full_pairs} churn_rounds=${MESH_CHURN_ROUNDS} churn_batch=${MESH_CHURN_BATCH}"
 echo "read_storm=${MESH_READ_STORM} connect_storm=${MESH_CONNECT_STORM} sync_rounds=${MESH_SYNC_ROUNDS} concurrency=${MESH_STRESS_CONCURRENCY}"
 echo ""
 
@@ -463,65 +744,50 @@ if [ "${#MESH_CFGS[@]}" -lt 2 ]; then
     exit 1
 fi
 
-# Seed mesh with the first two nodes.
-seed_a="${MESH_CFGS[0]}"
-seed_b="${MESH_CFGS[1]}"
+# Create mesh with all MS_* nodes registered at once.
+_mesh_cfgs_json="$(mesh_configs_json MESH_CFGS)"
 api POST "/api/mesh/create" \
-    "{\"name\":\"MS_mesh_${TS}\",\"configurations\":[\"${seed_a}\",\"${seed_b}\"]}"
-if assert_ok "Create seed mesh (2 nodes)"; then
+    "{\"name\":\"MS_mesh_${TS}\",\"configurations\":${_mesh_cfgs_json}}"
+if assert_ok "Create full mesh (${MESH_STRESS_NODES} nodes)"; then
     MESH_ID="$(json_field id)"
     if [ -n "$MESH_ID" ]; then
         track_mesh "$MESH_ID"
-        test_pass "Seed mesh id captured"
+        test_pass "Full mesh id captured"
     else
-        test_fail "Seed mesh id captured" "no id in response ($(_ctx))"
+        test_fail "Full mesh id captured" "no id in response ($(_ctx))"
     fi
 else
-    test_fail "Mesh stress abort" "could not create seed mesh"
+    test_fail "Mesh stress abort" "could not create full mesh"
     finish_suite "Mesh Stress"
     exit 1
 fi
 
-# ── 3. Node registration churn ───────────────────────────────────────────────
+mesh_full_interconnect "Initial full interconnect" MESH_CFGS
+sleep "$MESH_SETTLE_SEC"
+
+# ── 2b. Mesh traffic verification (full interconnect → apply → probe) ────────
+mesh_verify_traffic "$MESH_TRAFFIC_PAIRS"
+
+# ── 3. Node churn — remove batches, re-interconnect, re-add, restore full mesh ─
 _churn_abort=0
-for r in $(seq 1 "$MESH_STRESS_ROUNDS"); do
+for r in $(seq 1 "$MESH_CHURN_ROUNDS"); do
     if ! require_dashboard "Churn [$r] preflight"; then
         _churn_abort=1
         break
     fi
 
-    start_idx=$((2 + (r - 1) * MESH_CHURN_BATCH))
+    start_idx=$(( (r - 1) * MESH_CHURN_BATCH ))
     end_idx=$((start_idx + MESH_CHURN_BATCH - 1))
     [ "$end_idx" -ge "${#MESH_CFGS[@]}" ] && end_idx=$((${#MESH_CFGS[@]} - 1))
     if [ "$start_idx" -gt "$end_idx" ]; then
-        test_skip "Churn [$r] add nodes" "no remaining configs (start=${start_idx})"
+        test_skip "Churn [$r] remove nodes" "no configs in batch (start=${start_idx})"
         continue
     fi
 
-    jf="$(mktemp /tmp/wg_mesh_addnode.XXXXXX)"
-    : > "$jf"
     batch_nodes=()
     for i in $(seq "$start_idx" "$end_idx"); do
-        cfg="${MESH_CFGS[$i]}"
-        batch_nodes+=("$cfg")
-        printf 'POST%s/api/mesh/%s/node%s{"configuration":"%s"}\n' \
-            "$TAB" "$MESH_ID" "$TAB" "$cfg" >> "$jf"
+        batch_nodes+=("${MESH_CFGS[$i]}")
     done
-    parallel_jobs "Churn [$r] parallel add nodes (${#batch_nodes[@]})" status "$jf"
-    rm -f "$jf"
-    sleep "$MESH_SETTLE_SEC"
-
-    # Bulk full-mesh connections among seed + batch nodes.
-    conn_nodes=("$seed_a" "$seed_b")
-    conn_nodes+=("${batch_nodes[@]}")
-    bulk_body="$(mesh_bulk_connections_json conn_nodes)"
-    jf="$(mktemp /tmp/wg_mesh_bulk.XXXXXX)"
-    gen_repeat "$MESH_CONNECT_STORM" POST "/api/mesh/${MESH_ID}/connections/bulk" "$bulk_body" > "$jf"
-    parallel_jobs "Churn [$r] connection bulk storm" status "$jf"
-    rm -f "$jf"
-    sleep "$MESH_SETTLE_SEC"
-
-    mesh_read_storm "Churn [$r] mesh read storm" "$MESH_ID" "$MESH_READ_STORM"
 
     jf="$(mktemp /tmp/wg_mesh_delnode.XXXXXX)"
     : > "$jf"
@@ -531,39 +797,41 @@ for r in $(seq 1 "$MESH_STRESS_ROUNDS"); do
     parallel_jobs "Churn [$r] parallel remove nodes (${#batch_nodes[@]})" status "$jf"
     rm -f "$jf"
     sleep "$MESH_SETTLE_SEC"
+
+    remaining_nodes=()
+    for cfg in "${MESH_CFGS[@]}"; do
+        _in_batch=0
+        for b in "${batch_nodes[@]}"; do
+            [ "$cfg" = "$b" ] && _in_batch=1 && break
+        done
+        [ "$_in_batch" = "0" ] && remaining_nodes+=("$cfg")
+    done
+    mesh_full_interconnect_storm "Churn [$r] interconnect remaining" remaining_nodes
+    sleep "$MESH_SETTLE_SEC"
+
+    mesh_read_storm "Churn [$r] mesh read storm" "$MESH_ID" "$MESH_READ_STORM"
+
+    jf="$(mktemp /tmp/wg_mesh_addnode.XXXXXX)"
+    : > "$jf"
+    for cfg in "${batch_nodes[@]}"; do
+        printf 'POST%s/api/mesh/%s/node%s{"configuration":"%s"}\n' \
+            "$TAB" "$MESH_ID" "$TAB" "$cfg" >> "$jf"
+    done
+    parallel_jobs "Churn [$r] parallel re-add nodes (${#batch_nodes[@]})" status "$jf"
+    rm -f "$jf"
+    sleep "$MESH_SETTLE_SEC"
+
+    mesh_full_interconnect_storm "Churn [$r] restore full interconnect" MESH_CFGS
+    sleep "$MESH_SETTLE_SEC"
 done
 
 if [ "$_churn_abort" = "1" ]; then
     echo "[mesh-stress] node churn aborted early — attempting recovery..."
     wait_for_dashboard "Post-churn recovery" || true
+    mesh_full_interconnect "Post-churn full interconnect recovery" MESH_CFGS
 fi
 
-# Re-add a working set for sync stress (first 6 configs or all if fewer).
-sync_nodes=()
-sync_limit=6
-[ "$sync_limit" -gt "${#MESH_CFGS[@]}" ] && sync_limit="${#MESH_CFGS[@]}"
-for i in $(seq 0 $((sync_limit - 1))); do
-    sync_nodes+=("${MESH_CFGS[$i]}")
-done
-
-jf="$(mktemp /tmp/wg_mesh_resync.XXXXXX)"
-: > "$jf"
-for cfg in "${sync_nodes[@]}"; do
-    [ "$cfg" = "$seed_a" ] || [ "$cfg" = "$seed_b" ] && continue
-    printf 'POST%s/api/mesh/%s/node%s{"configuration":"%s"}\n' \
-        "$TAB" "$MESH_ID" "$TAB" "$cfg" >> "$jf"
-done
-if [ -s "$jf" ]; then
-    parallel_jobs "Re-add nodes for sync stress (${#sync_nodes[@]})" status "$jf"
-fi
-rm -f "$jf"
-
-bulk_body="$(mesh_bulk_connections_json sync_nodes)"
-jf="$(mktemp /tmp/wg_mesh_syncbulk.XXXXXX)"
-gen_repeat "$MESH_CONNECT_STORM" POST "/api/mesh/${MESH_ID}/connections/bulk" "$bulk_body" > "$jf"
-parallel_jobs "Connection bulk storm (sync prep)" status "$jf"
-rm -f "$jf"
-sleep "$MESH_SETTLE_SEC"
+sync_nodes=("${MESH_CFGS[@]}")
 
 # ── 4. Concurrent mesh API read storms ───────────────────────────────────────
 mesh_read_storm "Primary mesh read storm" "$MESH_ID" "$MESH_READ_STORM"
@@ -583,7 +851,7 @@ for sr in $(seq 1 "$MESH_SYNC_ROUNDS"); do
 
     jf="$(mktemp /tmp/wg_mesh_apply.XXXXXX)"
     gen_repeat "$MESH_CONNECT_STORM" POST "/api/mesh/${MESH_ID}/apply" '{"create_new":false}' > "$jf"
-    parallel_jobs "Sync round $sr apply storm (plan-only)" http "$jf"
+    parallel_jobs "Sync round $sr apply storm" http "$jf"
     rm -f "$jf"
     sleep "$MESH_SETTLE_SEC"
 done
