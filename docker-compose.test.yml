@@ -32,6 +32,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.nonroot
+    image: wiregate:prod
     environment:
       # Disable API rate limiting during compose test runs (see RateLimitMiddleware).
       TESTING_MODE: "true"
@@ -101,13 +102,8 @@ services:
       start_period: 15s
 
   test-client:
-    # Uses the same wiregate:prod image as the server instead of a
-    # separate Dockerfile.test-client — the prod image already has
-    # wg, awg, curl, bash, iptables, iproute2, and every other tool
-    # the client sidecar needs.
-    build:
-      context: .
-      dockerfile: Dockerfile.nonroot
+    # Reuses wiregate:prod built above — same Dockerfile.nonroot, no duplicate build.
+    image: wiregate:prod
     container_name: wiregate-test-client
     hostname: wiregate-test-client
     restart: unless-stopped
