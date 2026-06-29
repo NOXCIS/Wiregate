@@ -65,8 +65,10 @@ class PeerJobLogger:
         try:
             from .PeerJobs import AllPeerJobs
             allJobs = AllPeerJobs.getAllJobs(configName)
-            allJobsID = [x.JobID for x in allJobs]
-            
+            allJobsID = {x.JobID for x in allJobs}
+            if configName and not allJobsID:
+                return []
+
             # Get all logs from database
             records = await self.db_manager.get_all_records('PeerJobLogs')
             
@@ -92,6 +94,8 @@ class PeerJobLogger:
             
             # Sort by date descending
             logs.sort(key=lambda x: x.LogDate, reverse=True)
+            if not all:
+                logs = logs[:100]
             
         except Exception as e:
             logger.error(f"Error getting logs: {e}")

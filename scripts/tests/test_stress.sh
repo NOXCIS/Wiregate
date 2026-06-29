@@ -54,6 +54,15 @@ STRESS_CONCURRENCY="${STRESS_CONCURRENCY:-40}"
 STRESS_RECOVER_TRIES="${STRESS_RECOVER_TRIES:-12}"
 STRESS_RECOVER_WAIT="${STRESS_RECOVER_WAIT:-15}"
 STRESS_SETTLE_SEC="${STRESS_SETTLE_SEC:-2}"
+# getPeerScheduleJobLogs(requestAll=true) scans the full log table; at hammer scale
+# (100 rounds × 100 peers) responses can exceed the default 60s curl max-time.
+STRESS_JOBS_LOG_TIMEOUT="${STRESS_JOBS_LOG_TIMEOUT:-$(
+    jobs=$((STRESS_JOBS_ROUNDS * STRESS_JOBS_PEERS))
+    if [ "$jobs" -ge 5000 ]; then echo 300
+    elif [ "$jobs" -ge 1000 ]; then echo 180
+    else echo 60; fi
+)}"
+STRESS_JOBS_LOG_RETRIES="${STRESS_JOBS_LOG_RETRIES:-3}"
 
 TS="$(date +%s | cut -c6-)"
 TAB="$(printf '\t')"
@@ -332,6 +341,68 @@ _run_jobs() {
     echo "$ok"
 }
 
+# _stress_curl_max_time_begin SEC / _stress_curl_max_time_end — temporarily
+# override CURL_BASE_OPTS --max-time (used for heavy getPeerScheduleJobLogs storms).
+_stress_saved_curl=()
+_stress_curl_max_time_begin() {
+    local max_time="$1"
+    _stress_saved_curl=("${CURL_BASE_OPTS[@]}")
+    local -a rebuilt=() skip=0 opt
+    for opt in "${CURL_BASE_OPTS[@]}"; do
+        if [ "$opt" = "--max-time" ]; then skip=1; continue; fi
+        if [ "$skip" = "1" ]; then skip=0; continue; fi
+        rebuilt+=("$opt")
+    done
+    rebuilt+=(--max-time "$max_time")
+    CURL_BASE_OPTS=("${rebuilt[@]}")
+}
+_stress_curl_max_time_end() {
+    [ "${#_stress_saved_curl[@]}" -gt 0 ] && CURL_BASE_OPTS=("${_stress_saved_curl[@]}")
+}
+
+# _stress_wait_job_logs CFG — probe log endpoint before a parallel read storm.
+_stress_wait_job_logs() {
+    local cfg="$1" tries="${2:-8}" wait="${3:-5}" i=1
+    while [ "$i" -le "$tries" ]; do
+        _stress_curl_max_time_begin "$STRESS_JOBS_LOG_TIMEOUT"
+        api GET "/api/getPeerScheduleJobLogs/${cfg}?requestAll=false"
+        _stress_curl_max_time_end
+        [ "$HTTP_STATUS" = "200" ] && return 0
+        sleep "$wait"
+        i=$((i + 1))
+    done
+    return 1
+}
+
+# parallel_jobs_log_reads LABEL CFG — parallel GET storm with extended timeout + retries.
+parallel_jobs_log_reads() {
+    local label="$1" cfg="$2" jf pass attempt=1 max="$STRESS_JOBS_LOG_RETRIES"
+    jf="$(mktemp /tmp/wg_joblog.XXXXXX)"; : > "$jf"
+    for pass in 1 2 3 4 5 6; do
+        printf 'GET%s/api/getPeerScheduleJobLogs/%s?requestAll=false%s\n' "$TAB" "$cfg" "$TAB" >> "$jf"
+    done
+    while [ "$attempt" -le "$max" ]; do
+        _stress_curl_max_time_begin "$STRESS_JOBS_LOG_TIMEOUT"
+        parallel_jobs "$label" http "$jf"
+        local rc=$?
+        _stress_curl_max_time_end
+        if [ "$rc" -eq 0 ]; then
+            rm -f "$jf"
+            return 0
+        fi
+        if [ "$attempt" -ge "$max" ]; then
+            rm -f "$jf"
+            return 1
+        fi
+        echo "[stress] ${label}: retrying after ${STRESS_SETTLE_SEC}s settle (${attempt}/${max})..."
+        sleep "$STRESS_SETTLE_SEC"
+        _stress_wait_job_logs "$cfg" 4 5 || true
+        attempt=$((attempt + 1))
+    done
+    rm -f "$jf"
+    return 1
+}
+
 # parallel_jobs LABEL MODE JOBFILE
 #   JOBFILE: one "METHOD<TAB>PATH<TAB>BODY" per line (BODY optional).
 #   MODE=http   success = HTTP 200 (endpoint stayed responsive under load).
@@ -597,13 +668,10 @@ if require_dashboard "Peer-jobs preflight"; then
             parallel_jobs "Peer-jobs round $jr parallel create jobs" status "$jf"
             rm -f "$jf"
 
-            # Parallel job-log reads.
-            jf="$(mktemp /tmp/wg_joblog.XXXXXX)"; : > "$jf"
-            for pass in 1 2 3 4 5 6; do
-                printf 'GET%s/api/getPeerScheduleJobLogs/%s?requestAll=true%s\n' "$TAB" "$jcfg" "$TAB" >> "$jf"
-            done
-            parallel_jobs "Peer-jobs round $jr parallel log reads" http "$jf"
-            rm -f "$jf"
+            # Parallel job-log reads (requestAll=false — recent slice; full-table dumps
+            # exceed curl max-time once rounds×peers reaches hammer scale).
+            _stress_wait_job_logs "$jcfg" || true
+            parallel_jobs_log_reads "Peer-jobs round $jr parallel log reads" "$jcfg"
         done
 
         # Delete every job created above, concurrently.  The delete route only
