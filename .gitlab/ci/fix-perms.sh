@@ -7,7 +7,7 @@ fix_tree() {
   [ -d "$1" ] || return 0
   echo "Fixing ownership: $1"
   docker run --rm -v "$1:/w" alpine sh -c \
-    'rm -rf /w/configs/logs /w/configs/ssl /w/configs/master-key /w/configs/dnscrypt /w/configs/tor-staging 2>/dev/null; chown -R '"$(id -u):$(id -g)"' /w"
+    'rm -rf /w/configs/logs /w/configs/ssl /w/configs/master-key /w/configs/dnscrypt /w/configs/tor-staging 2>/dev/null; chown -R '"$(id -u):$(id -g)"' /w'
 }
 
 scope="${1:-workspace}"
