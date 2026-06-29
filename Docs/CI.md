@@ -32,7 +32,7 @@ Stress and benchmark jobs are **never** run automatically on every push.
 WireGate tests start a real compose stack with WireGuard (`NET_ADMIN`, `/dev/net/tun`,
 `/lib/modules`). A **self-hosted** runner with tag `docker` is required.
 
-### Shell executor (default — group runner 51479162, host `bob`)
+### Shell executor (default — group runner 51479162, host `docker-ci`)
 
 The project defaults to `WG_CI_EXECUTOR=shell`. Jobs tagged `docker` run directly on the
 Debian host and call `docker` / `docker compose` via `/var/run/docker.sock`. No job `image:`
@@ -48,7 +48,7 @@ Example `config.toml` excerpt:
 
 ```toml
 [[runners]]
-  name = "bob"
+  name = "docker-ci"
   url = "https://gitlab.com/"
   token = "…"
   executor = "shell"
@@ -61,6 +61,43 @@ Register with tag `docker` (GitLab group runner **51479162** on host `docker-ci`
 
 Compose jobs use `resource_group: wiregate-host-docker` so only one stack runs at a
 time on the shared host (fixed `container_name` values in compose files).
+
+
+### Passwordless sudo for `gitlab-runner` (docker-ci)
+
+Pipeline scripts under `.gitlab/ci/` and `.gitlab-ci.yml` do **not** invoke `sudo` today;
+`fix-perms` and `ci-cleanup-stack.sh` reclaim root-owned workspace files with
+`docker run … alpine chown` while `gitlab-runner` is in the `docker` group. On **docker-ci**,
+optional **least-privilege** NOPASSWD rules avoid password prompts if you add host-side
+cleanup or need `sudo docker` when the socket policy changes.
+
+Create `/etc/sudoers.d/gitlab-runner-wiregate` (mode `0440`) with:
+
+```sudoers
+# WireGate GitLab CI — group runner 51479162 on docker-ci
+Defaults:gitlab-runner !requiretty
+gitlab-runner ALL=(ALL) NOPASSWD: /usr/bin/docker
+gitlab-runner ALL=(ALL) NOPASSWD: /usr/bin/chown
+gitlab-runner ALL=(ALL) NOPASSWD: /usr/bin/chmod
+```
+
+Install as root on **docker-ci** (visudo-safe):
+
+```bash
+sudo install -o root -g root -m 0440 /dev/stdin /etc/sudoers.d/gitlab-runner-wiregate <<'EOF'
+# WireGate GitLab CI — group runner 51479162 on docker-ci
+Defaults:gitlab-runner !requiretty
+gitlab-runner ALL=(ALL) NOPASSWD: /usr/bin/docker
+gitlab-runner ALL=(ALL) NOPASSWD: /usr/bin/chown
+gitlab-runner ALL=(ALL) NOPASSWD: /usr/bin/chmod
+EOF
+sudo visudo -cf /etc/sudoers.d/gitlab-runner-wiregate
+sudo -u gitlab-runner sudo -n docker ps
+sudo -u gitlab-runner sudo -n chown --help >/dev/null
+```
+
+Do **not** grant `NOPASSWD: ALL`. Extend the file only when a new CI script uses a
+specific privileged command, then re-run `visudo -cf`.
 
 ### Docker executor + DinD (optional)
 
