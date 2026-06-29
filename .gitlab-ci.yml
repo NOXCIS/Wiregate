@@ -114,7 +114,7 @@ build:docker:
   timeout: 2h
   script:
     - docker compose -f docker-compose.yml -f docker-compose.test.yml build wiregate test-client
-    - docker images | head -20
+    - docker images --format 'table {{.Repository}}:{{.Tag}}\t{{.ID}}\t{{.Size}}' | head -20 || true
 
 # ── test-unit ────────────────────────────────────────────────────────────────
 test-unit:rust:
