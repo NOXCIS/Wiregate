@@ -223,10 +223,9 @@ test-unit:frontend:
       - test-results/api-tests-frontend.json
       - test-results/logs/frontend.log
 
-# ── test-unit: traffic-weir Rust crate ─────────────────────────────────────
+# ── test-unit: traffic-weir Rust crate (shell runner — Rust installed on host) ──
 test-unit:traffic-weir:
   stage: test-unit
-  image: rust:1.90-alpine
   tags:
     - $WG_CI_RUNNER_TAG
   rules: *mr_or_main_push
@@ -244,7 +243,9 @@ test-unit:traffic-weir:
     CARGO_HOME: "${CI_PROJECT_DIR}/.cargo"
     RUSTUP_HOME: "${CI_PROJECT_DIR}/.rustup"
   before_script:
-    - apk add --no-cache bash
+    - sh .gitlab/ci/install-ci-deps.sh
+    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+    - export PATH="${CARGO_HOME}/bin:${PATH}"
     - chmod +x scripts/tests/traffic_weir/*.sh
   script:
     - export PATH="${CARGO_HOME}/bin:${PATH}"
@@ -252,7 +253,6 @@ test-unit:traffic-weir:
 
 test-unit:traffic-weir-coverage:
   stage: test-unit
-  image: rust:1.90-alpine
   tags:
     - $WG_CI_RUNNER_TAG
   rules: *schedule_or_manual
@@ -270,7 +270,9 @@ test-unit:traffic-weir-coverage:
     CARGO_HOME: "${CI_PROJECT_DIR}/.cargo"
     RUSTUP_HOME: "${CI_PROJECT_DIR}/.rustup"
   before_script:
-    - apk add --no-cache bash
+    - sh .gitlab/ci/install-ci-deps.sh
+    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+    - export PATH="${CARGO_HOME}/bin:${PATH}"
     - cargo install cargo-llvm-cov 2>/dev/null || true
     - chmod +x scripts/tests/traffic_weir/*.sh
   script:
@@ -279,7 +281,6 @@ test-unit:traffic-weir-coverage:
 
 test-unit:traffic-weir-build:
   stage: test-unit
-  image: rust:1.90-alpine
   tags:
     - $WG_CI_RUNNER_TAG
   rules: *schedule_or_manual
@@ -297,7 +298,9 @@ test-unit:traffic-weir-build:
     CARGO_HOME: "${CI_PROJECT_DIR}/.cargo"
     RUSTUP_HOME: "${CI_PROJECT_DIR}/.rustup"
   before_script:
-    - apk add --no-cache bash
+    - sh .gitlab/ci/install-ci-deps.sh
+    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+    - export PATH="${CARGO_HOME}/bin:${PATH}"
     - chmod +x scripts/tests/traffic_weir/*.sh
   script:
     - export PATH="${CARGO_HOME}/bin:${PATH}"
