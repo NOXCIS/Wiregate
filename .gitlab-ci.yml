@@ -27,6 +27,15 @@ variables:
   CARGO_HOME: "${CI_PROJECT_DIR}/.cargo"
   RUSTUP_HOME: "${CI_PROJECT_DIR}/.rustup"
 
+default:
+  hooks:
+    pre_get_sources_script:
+      - |
+        if [ -n "${CI_PROJECT_DIR:-}" ] && [ -d "${CI_PROJECT_DIR}/configs" ]; then
+          echo "Resetting root-owned configs/ before git checkout..."
+          docker run --rm -v "${CI_PROJECT_DIR}:/w" -w /w alpine             sh -c "chown -R $(id -u):$(id -g) configs" 2>/dev/null || true
+        fi
+
 # ── Reusable rule fragments ──────────────────────────────────────────────────
 .mr_or_main: &mr_or_main
   - if: $CI_PIPELINE_SOURCE == "merge_request_event"
