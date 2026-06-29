@@ -1,0 +1,11 @@
+# CI overlay for shell runners: replace git-tracked config bind mounts with named
+# volumes so Docker (root in container) cannot leave root-owned files in the checkout.
+services:
+  wiregate:
+    volumes:
+      - ci_dnscrypt:/WireGate/dnscrypt
+      - ci_tor_staging:/WireGate/tor
+
+volumes:
+  ci_dnscrypt:
+  ci_tor_staging:

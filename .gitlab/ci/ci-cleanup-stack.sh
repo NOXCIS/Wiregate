@@ -18,6 +18,7 @@ docker rm -f \
     wiregate-test-dashboard-proxy \
     2>/dev/null || true
 
+docker compose -f docker-compose.yml -f docker-compose.test.yml -f docker-compose.ci.yml down -v --remove-orphans 2>/dev/null || \
 docker compose -f docker-compose.yml -f docker-compose.test.yml down -v --remove-orphans 2>/dev/null || true
 
 # Remove any prefixed duplicates from interrupted compose runs.

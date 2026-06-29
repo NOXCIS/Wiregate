@@ -22,6 +22,7 @@ variables:
   FF_NETWORK_PER_BUILD: "true"
   WG_CI_RUNNER_TAG: "docker"
   WG_CI_EXECUTOR: "shell"
+  WG_COMPOSE_CI_FILE: "docker-compose.ci.yml"
   WG_TEARDOWN: "1"
   CARGO_HOME: "${CI_PROJECT_DIR}/.cargo"
   RUSTUP_HOME: "${CI_PROJECT_DIR}/.rustup"
@@ -139,7 +140,7 @@ build:docker:
   rules: *mr_or_main_push
   timeout: 2h
   script:
-    - docker compose -f docker-compose.yml -f docker-compose.test.yml build wiregate
+    - docker compose -f docker-compose.yml -f docker-compose.test.yml -f docker-compose.ci.yml build wiregate
     - docker images wiregate:prod --format 'table {{.Repository}}:{{.Tag}}\t{{.ID}}\t{{.Size}}' | head -5 || true
 
 # ── test-unit ────────────────────────────────────────────────────────────────

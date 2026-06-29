@@ -148,6 +148,9 @@ LAST_URL=""
 WG_COMPOSE_FILE="${WG_COMPOSE_FILE:-docker-compose.yml}"
 WG_COMPOSE_TEST_FILE="${WG_COMPOSE_TEST_FILE:-docker-compose.test.yml}"
 WG_COMPOSE_FILES=(-f "$WG_COMPOSE_FILE" -f "$WG_COMPOSE_TEST_FILE")
+if [ -n "${WG_COMPOSE_CI_FILE:-}" ] && [ -f "$ROOT_DIR/$WG_COMPOSE_CI_FILE" ]; then
+    WG_COMPOSE_FILES+=(-f "$WG_COMPOSE_CI_FILE")
+fi
 
 # WIREGATE_CONTAINER is the live dashboard container used for `docker exec`
 # filesystem/state checks.  It is the compose service container_name.
