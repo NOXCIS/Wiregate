@@ -2,33 +2,36 @@
 import { parse } from "cidr-tools";
 import "@/utilities/wireguard.js";
 import { WireguardConfigurationsStore } from "@/stores/WireguardConfigurationsStore.js";
-import { fetchPost, getUrl } from "@/utilities/fetch.js";
+import { fetchPost, fetchGet } from "@/utilities/fetch.js";
+import { API } from "@/utilities/apiRoutes.js";
 import LocaleText from "@/components/text/localeText.vue";
-import { 
-  generateTorIPTables, 
-  generateTorIPTablesTeardown, 
-  generatePlainIPTables, 
-  generatePlainIPTablesTeardown, 
-  generateBlankIPTables 
+import {
+  generateTorIPTables,
+  generateTorIPTablesTeardown,
+  generatePlainIPTables,
+  generatePlainIPTablesTeardown,
+  generateBlankIPTables,
 } from "@/utilities/iptablesConfig.js";
 import { parseInterface } from "@/utilities/parseConfigurationFile.js";
 import { DashboardConfigurationStore } from "@/stores/DashboardConfigurationStore.js";
+import ConfigurationForm from "@/components/configurationComponents/newConfiguration/ConfigurationForm.vue";
+import AdvancedSettings from "@/components/configurationComponents/newConfiguration/AdvancedSettings.vue";
+import IpTablesScripts from "@/components/configurationComponents/newConfiguration/IpTablesScripts.vue";
 
 export default {
-   name: "newConfiguration",
-  components: { LocaleText },
-  setup(){
-    const store = WireguardConfigurationsStore()
+  name: "newConfiguration",
+  components: { LocaleText, ConfigurationForm, AdvancedSettings, IpTablesScripts },
+  setup() {
+    const store = WireguardConfigurationsStore();
     const dashboardStore = DashboardConfigurationStore();
-    
-    return {store, dashboardStore}
+    return { store, dashboardStore };
   },
   data() {
     return {
       isAWGOpen: false,
       selectedField: null,
       torEnabled: false,
-      isManualIPTables: false, // New flag for manual IPTables editing
+      isManualIPTables: false,
       newConfiguration: {
         ConfigurationName: "",
         Address: "",
@@ -56,13 +59,13 @@ export default {
         I4: "",
         I5: "",
         Protocol: "wg",
-        autoGenerateCPS: true
+        autoGenerateCPS: true,
       },
       previousIPTables: {
         PreUp: "",
         PreDown: "",
         PostUp: "",
-        PostDown: ""
+        PostDown: "",
       },
       hasUnsavedChanges: false,
       descriptions: {
@@ -75,37 +78,29 @@ export default {
         H2: "Custom type for Handshake Response. Must be unique and between 5 and 2147483647.",
         H3: "Custom type for another WireGuard message. Must be unique and between 5 and 2147483647.",
         H4: "Custom type for yet another WireGuard message. Must be unique and between 5 and 2147483647.",
-        I1: "Primary CPS packet for QUIC obfuscation. Auto-generates QUIC-style large hex blob. Tags: <b 0xHEX> (binary), <c> (counter), <t> (timestamp), <r N> (random), <rc N> (ASCII), <rd N> (digits).",
-        I2: "Secondary CPS packet. Auto-generates HTTP GET-like pattern. Available tags: <b 0xHEX>, <c>, <t>, <r N>, <rc N>, <rd N>.",
-        I3: "Tertiary CPS packet. Auto-generates DNS query-like pattern. Available tags: <b 0xHEX>, <c>, <t>, <r N>, <rc N>, <rd N>.",
-        I4: "Quaternary CPS packet. Auto-generates JSON-like pattern. Available tags: <b 0xHEX>, <c>, <t>, <r N>, <rc N>, <rd N>.",
-        I5: "Fifth CPS packet. Auto-generates HTTP Response-like pattern. Available tags: <b 0xHEX>, <c>, <t>, <r N>, <rc N>, <rd N>."
+        I1: 'Primary CPS packet for QUIC obfuscation. Auto-generates QUIC-style large hex blob. Tags: <b 0xHEX> (binary), <c> (counter), <t> (timestamp), <r N> (random), <rc N> (ASCII), <rd N> (digits).',
+        I2: 'Secondary CPS packet. Auto-generates HTTP GET-like pattern. Available tags: <b 0xHEX>, <c>, <t>, <r N>, <rc N>, <rd N>.',
+        I3: 'Tertiary CPS packet. Auto-generates DNS query-like pattern. Available tags: <b 0xHEX>, <c>, <t>, <r N>, <rc N>, <rd N>.',
+        I4: 'Quaternary CPS packet. Auto-generates JSON-like pattern. Available tags: <b 0xHEX>, <c>, <t>, <r N>, <rc N>, <rd N>.',
+        I5: 'Fifth CPS packet. Auto-generates HTTP Response-like pattern. Available tags: <b 0xHEX>, <c>, <t>, <r N>, <rc N>, <rd N>.',
       },
       numberOfAvailableIPs: "0",
       error: false,
       errorMessage: "",
       success: false,
-      loading: false
+      loading: false,
     };
   },
   async created() {
-    console.log('[DEBUG] Component created - checking methods');
-    console.log('[DEBUG] validateCPSFormat available:', typeof this.validateCPSFormat);
-    console.log('[DEBUG] getCPSValidationClass available:', typeof this.getCPSValidationClass);
-    console.log('[DEBUG] All methods:', Object.keys(this.$options.methods || {}));
-    
     this.wireguardGenerateKeypair();
     await this.generateRandomValues();
-    
-    // Only set default IPTables scripts for brand new configurations if not uploading a file
+
     if (!this.newConfiguration.PostUp && !this.newConfiguration.PreDown) {
       this.newConfiguration.PostUp = generatePlainIPTables(this.newConfiguration);
       this.newConfiguration.PreDown = generatePlainIPTablesTeardown(this.newConfiguration);
       this.newConfiguration.PreUp = generateBlankIPTables(this.newConfiguration);
       this.newConfiguration.PostDown = generateBlankIPTables(this.newConfiguration);
     }
-    
-    console.log('[DEBUG] After initialization - validateCPSFormat available:', typeof this.validateCPSFormat);
   },
   methods: {
     wireguardGenerateKeypair() {
@@ -115,107 +110,66 @@ export default {
       this.newConfiguration.PresharedKey = wg.presharedKey;
     },
     async generateRandomValues() {
-      // Use cryptographically secure random number generation
-      this.newConfiguration.Jc = this.secureRandomInt(3, 10); // 3 to 10 inclusive
+      this.newConfiguration.Jc = this.secureRandomInt(3, 10);
       this.newConfiguration.Jmin = this.secureRandomInt(50, 500);
       this.newConfiguration.Jmax = this.secureRandomInt(this.newConfiguration.Jmin + 1, 1000);
-      
+
       do {
         this.newConfiguration.S1 = this.secureRandomInt(15, 150);
       } while (this.newConfiguration.S1 + 56 === this.newConfiguration.S2);
-      
+
       do {
         this.newConfiguration.S2 = this.secureRandomInt(15, 150);
       } while (this.newConfiguration.S1 + 56 === this.newConfiguration.S2);
-      
+
       let hValues = new Set();
       while (hValues.size < 4) {
         hValues.add(this.secureRandomInt(5, 2147483647));
       }
       [this.newConfiguration.H1, this.newConfiguration.H2, this.newConfiguration.H3, this.newConfiguration.H4] = [...hValues];
-      
-      // Generate CPS packets if autoGenerateCPS is enabled
+
       if (this.newConfiguration.autoGenerateCPS) {
         await this.generateCPSPackets();
       }
     },
-    
+
     async generateCPSPackets() {
-      // Generate cryptographically secure random hex bytes
-      // Enhanced with pattern library support (70% library, 30% current generation)
-      const randomHexByte = () => {
-        const bytes = new Uint8Array(1);
-        window.crypto.getRandomValues(bytes);
-        return bytes[0].toString(16).padStart(2, '0');
-      };
-      
       const randomHexBytes = (count) => {
         const bytes = new Uint8Array(count);
         window.crypto.getRandomValues(bytes);
         return Array.from(bytes)
-          .map(b => b.toString(16).padStart(2, '0'))
-          .join('');
+          .map((b) => b.toString(16).padStart(2, "0"))
+          .join("");
       };
-      
-      // Helper to try getting pattern from library
-      // Always try library first (100% chance), only use synthetic as fallback
+
       const tryGetLibraryPattern = async (protocol) => {
         try {
-          const url = getUrl(`/api/cps-patterns/${protocol}`);
-          const res = await fetch(url, {
-            method: 'GET',
-            headers: { 'Content-Type': 'application/json' },
-            credentials: 'include'
-          });
-          if (res.ok) {
-            const jsonData = await res.json();
-            if (jsonData.status && jsonData.data && jsonData.data.cps_pattern) {
-              console.debug(`✓ Retrieved ${protocol} pattern from library`);
-              return jsonData.data.cps_pattern;
-            } else {
-              console.debug(`✗ Library returned no pattern for ${protocol}`);
-            }
-          } else {
-            console.debug(`✗ Library fetch failed for ${protocol}: ${res.status}`);
+          const data = await fetchGet(API.cpsPatterns(protocol));
+          if (data && data.status && data.data && data.data.cps_pattern) {
+            return data.data.cps_pattern;
           }
         } catch (e) {
-          // Fallback to generation
-          console.debug(`Pattern library not available for ${protocol}, using generation:`, e);
+          // Fallback
         }
         return null;
       };
-      
-      // Helper to randomize pattern (applies to both library and synthetic patterns)
+
       const randomizePattern = (pattern) => {
         if (!pattern) return pattern;
-        
-        // Check if pattern is a full hexstream (single <b 0x...> tag)
         const fullHexMatch = pattern.trim().match(/^<b\s+0x([0-9a-fA-F]+)>$/);
         if (fullHexMatch) {
-          // For full hexstreams, randomly modify 5-15% of the hex characters
-          // This maintains the overall structure while adding variation
           const hexString = fullHexMatch[1];
-          const hexArray = hexString.split('');
+          const hexArray = hexString.split("");
           const numChanges = Math.max(1, Math.floor(hexArray.length * this.secureRandomInt(5, 15) / 100));
-          
-          // Randomly select positions to modify
           const positions = new Set();
           while (positions.size < numChanges) {
             positions.add(this.secureRandomInt(0, hexArray.length - 1));
           }
-          
-          // Modify selected hex characters
-          positions.forEach(pos => {
-            const currentChar = hexArray[pos];
-            // Generate random hex character (0-9, a-f)
-            const newChar = this.secureRandomInt(0, 15).toString(16);
-            hexArray[pos] = newChar;
+          positions.forEach((pos) => {
+            hexArray[pos] = this.secureRandomInt(0, 15).toString(16);
           });
-          
-          return `<b 0x${hexArray.join('')}>`;
+          return `<b 0x${hexArray.join("")}>`;
         }
-        
-        // For tag-based patterns, randomize length tags
         return pattern
           .replace(/<r\s+(\d+)>/g, (match, len) => {
             const originalLen = parseInt(len);
@@ -233,111 +187,75 @@ export default {
             return `<rd ${variation}>`;
           });
       };
-      
-      // I1: QUIC (only use library patterns, randomize if found)
-      let i1Pattern = await tryGetLibraryPattern('quic');
+
+      let i1Pattern = await tryGetLibraryPattern("quic");
       this.newConfiguration.I1 = i1Pattern ? randomizePattern(i1Pattern) : "";
-      
-      // I2: HTTP GET (only use library patterns, randomize if found)
-      let i2Pattern = await tryGetLibraryPattern('http_get');
+      let i2Pattern = await tryGetLibraryPattern("http_get");
       this.newConfiguration.I2 = i2Pattern ? randomizePattern(i2Pattern) : "";
-      
-      // I3: DNS (only use library patterns, randomize if found)
-      let i3Pattern = await tryGetLibraryPattern('dns');
+      let i3Pattern = await tryGetLibraryPattern("dns");
       this.newConfiguration.I3 = i3Pattern ? randomizePattern(i3Pattern) : "";
-      
-      // I4: JSON (only use library patterns, randomize if found)
-      let i4Pattern = await tryGetLibraryPattern('json');
+      let i4Pattern = await tryGetLibraryPattern("json");
       this.newConfiguration.I4 = i4Pattern ? randomizePattern(i4Pattern) : "";
-      
-      // I5: HTTP Response (only use library patterns, randomize if found)
-      let i5Pattern = await tryGetLibraryPattern('http_response');
+      let i5Pattern = await tryGetLibraryPattern("http_response");
       this.newConfiguration.I5 = i5Pattern ? randomizePattern(i5Pattern) : "";
     },
-    
-    // Cryptographically secure random number generator
+
     secureRandomInt(min, max) {
       if (min > max) {
-        throw new Error('min must be less than or equal to max');
+        throw new Error("min must be less than or equal to max");
       }
-      
-      // Ensure min and max are integers
       min = Math.floor(min);
       max = Math.floor(max);
-      
-      // Calculate the range
       const range = max - min + 1;
-      
-      // Use rejection sampling to avoid modulo bias
-      // Always use 32-bit unsigned integers for consistency
-      const maxRandomValue = 0xFFFFFFFF; // 32-bit unsigned max
+      const maxRandomValue = 0xffffffff;
       const threshold = maxRandomValue - (maxRandomValue % range);
-      
       let randomValue;
       let attempts = 0;
-      const maxAttempts = 100; // Prevent infinite loops
-      
+      const maxAttempts = 100;
       do {
-        // Generate 4 random bytes (32 bits)
         const randomBytes = new Uint8Array(4);
-      window.crypto.getRandomValues(randomBytes);
-      
-        // Convert to 32-bit unsigned integer safely
-        // Use multiplication instead of bit shifting to avoid sign issues
-        randomValue = (randomBytes[0] * 0x1000000) + 
-                      (randomBytes[1] * 0x10000) + 
-                      (randomBytes[2] * 0x100) + 
-                      randomBytes[3];
-        
-        // Ensure it's unsigned (though multiplication should already give us this)
+        window.crypto.getRandomValues(randomBytes);
+        randomValue =
+          randomBytes[0] * 0x1000000 +
+          randomBytes[1] * 0x10000 +
+          randomBytes[2] * 0x100 +
+          randomBytes[3];
         randomValue = randomValue >>> 0;
-        
         attempts++;
         if (attempts > maxAttempts) {
-          // Fallback: use Math.random if rejection sampling fails too many times
-          console.warn('secureRandomInt: Too many rejection attempts, using fallback');
           return min + Math.floor(Math.random() * range);
         }
       } while (randomValue >= threshold);
-      
-      // Calculate result and ensure it's within bounds
       const result = min + (randomValue % range);
       return Math.max(min, Math.min(max, result));
     },
+
     validateHValues() {
       let hValues = [
         this.newConfiguration.H1,
         this.newConfiguration.H2,
         this.newConfiguration.H3,
-        this.newConfiguration.H4
+        this.newConfiguration.H4,
       ];
-      
-      let uniqueHValues = new Set(hValues.filter((v) => v !== '' && v >= 5 && v <= 2147483647));
+      let uniqueHValues = new Set(hValues.filter((v) => v !== "" && v >= 5 && v <= 2147483647));
       let isValid = hValues.length === uniqueHValues.size && uniqueHValues.size === 4;
 
       hValues.forEach((value, index) => {
         const ele = document.querySelector(`#H${index + 1}`);
         if (!ele) return;
-
         ele.classList.remove("is-invalid", "is-valid");
-        
-        if (
-          value === '' || 
-          !isValid || 
-          value < 5 || 
-          value > 2147483647
-        ) {
+        if (value === "" || !isValid || value < 5 || value > 2147483647) {
           ele.classList.add("is-invalid");
         } else {
           ele.classList.add("is-valid");
         }
       });
     },
+
     validateListenPort(event) {
       const value = event.target.value;
       const ele = event.target;
       ele.classList.remove("is-invalid", "is-valid");
-      
       if (value === "" || value < 0 || value > 65353 || !Number.isInteger(+value)) {
         ele.classList.add("is-invalid");
       } else {
@@ -345,7 +263,6 @@ export default {
       }
     },
 
-    // Toggle IPTables between Tor and plain
     toggleIPTables() {
       if (this.isManualIPTables) {
         this.dashboardStore.newMessage(
@@ -355,47 +272,35 @@ export default {
         );
         return;
       }
-
-      // Store current scripts before toggling
       this.previousIPTables = {
         PreUp: this.newConfiguration.PreUp,
         PostDown: this.newConfiguration.PostDown,
         PostUp: this.newConfiguration.PostUp,
-        PreDown: this.newConfiguration.PreDown
+        PreDown: this.newConfiguration.PreDown,
       };
-
       this.torEnabled = !this.torEnabled;
       this.updateIPTablesScripts();
       this.hasUnsavedChanges = true;
     },
 
-    // Update IPTables scripts based on toggle
     updateIPTablesScripts() {
-      // Store current scripts before updating
       const previousScripts = {
         PreUp: this.newConfiguration.PreUp,
         PostDown: this.newConfiguration.PostDown,
         PostUp: this.newConfiguration.PostUp,
-        PreDown: this.newConfiguration.PreDown
+        PreDown: this.newConfiguration.PreDown,
       };
-
       if (this.torEnabled) {
-        // Generate new Tor IPTables scripts
         this.newConfiguration.PostUp = generateTorIPTables(this.newConfiguration);
         this.newConfiguration.PreDown = generateTorIPTablesTeardown(this.newConfiguration);
-        // Optionally, handle PreUp and PostDown if necessary
         this.newConfiguration.PreUp = generateBlankIPTables(this.newConfiguration);
         this.newConfiguration.PostDown = generateBlankIPTables(this.newConfiguration);
       } else {
-        // Generate new plain IPTables scripts
         this.newConfiguration.PostUp = generatePlainIPTables(this.newConfiguration);
         this.newConfiguration.PreDown = generatePlainIPTablesTeardown(this.newConfiguration);
-        // Optionally, handle PreUp and PostDown if necessary
         this.newConfiguration.PreUp = generateBlankIPTables(this.newConfiguration);
         this.newConfiguration.PostDown = generateBlankIPTables(this.newConfiguration);
       }
-
-      // Check if scripts have actually changed
       if (
         previousScripts.PreUp !== this.newConfiguration.PreUp ||
         previousScripts.PostDown !== this.newConfiguration.PostDown ||
@@ -406,69 +311,55 @@ export default {
       }
     },
 
-    openFileUpload(){
+    openFileUpload() {
       document.querySelector("#fileUpload").click();
     },
+
     readFile(e) {
       const file = e.target.files[0];
       if (!file) return false;
-      
       const reader = new FileReader();
       reader.onload = (evt) => {
         const fileContent = evt.target.result;
         const parsedInterface = parseInterface(fileContent);
-        
         if (parsedInterface) {
-          // Set basic configuration
           this.newConfiguration = {
             ...this.newConfiguration,
-            ConfigurationName: file.name.replace('.conf', ''),
-            Protocol: parsedInterface.Protocol || 'wg',
-            
-            // IPTables scripts - always set these regardless of content
-            PreUp: parsedInterface.PreUp || '',
-            PostUp: parsedInterface.PostUp || '',
-            PreDown: parsedInterface.PreDown || '',
-            PostDown: parsedInterface.PostDown || '',
-            
-            // Other fields
-            Address: parsedInterface.Address || '',
-            ListenPort: parsedInterface.ListenPort?.toString() || '',
-            PrivateKey: parsedInterface.PrivateKey || '',
-            PublicKey: parsedInterface.PublicKey || '',
-            PresharedKey: parsedInterface.PresharedKey || ''
+            ConfigurationName: file.name.replace(".conf", ""),
+            Protocol: parsedInterface.Protocol || "wg",
+            PreUp: parsedInterface.PreUp || "",
+            PostUp: parsedInterface.PostUp || "",
+            PreDown: parsedInterface.PreDown || "",
+            PostDown: parsedInterface.PostDown || "",
+            Address: parsedInterface.Address || "",
+            ListenPort: parsedInterface.ListenPort?.toString() || "",
+            PrivateKey: parsedInterface.PrivateKey || "",
+            PublicKey: parsedInterface.PublicKey || "",
+            PresharedKey: parsedInterface.PresharedKey || "",
           };
-
-          // Handle AmneziaWG specific parameters if present
-          if (parsedInterface.Protocol === 'awg') {
+          if (parsedInterface.Protocol === "awg") {
             this.isAWGOpen = true;
-            const awgParams = ['Jc', 'Jmin', 'Jmax', 'S1', 'S2', 'H1', 'H2', 'H3', 'H4'];
-            awgParams.forEach(param => {
-              this.newConfiguration[param] = parsedInterface[param] || '';
+            const awgParams = ["Jc", "Jmin", "Jmax", "S1", "S2", "H1", "H2", "H3", "H4"];
+            awgParams.forEach((param) => {
+              this.newConfiguration[param] = parsedInterface[param] || "";
             });
           }
-
-          // If any IPTables scripts exist, show them in the UI
-          const hasIptablesContent = parsedInterface.PreUp || 
-                                    parsedInterface.PostUp || 
-                                    parsedInterface.PreDown || 
-                                    parsedInterface.PostDown;
-
+          const hasIptablesContent =
+            parsedInterface.PreUp ||
+            parsedInterface.PostUp ||
+            parsedInterface.PreDown ||
+            parsedInterface.PostDown;
           if (hasIptablesContent) {
             this.$nextTick(() => {
-              // Open the IPTables accordion
-              const accordion = document.querySelector('#newConfigurationOptionalAccordionCollapse');
+              const accordion = document.querySelector("#newConfigurationOptionalAccordionCollapse");
               if (accordion) {
-                accordion.classList.add('show');
-                
+                accordion.classList.add("show");
                 const button = document.querySelector('[data-bs-target="#newConfigurationOptionalAccordionCollapse"]');
                 if (button) {
-                  button.classList.remove('collapsed');
-                  button.setAttribute('aria-expanded', 'true');
+                  button.classList.remove("collapsed");
+                  button.setAttribute("aria-expanded", "true");
                 }
-
-                // Select the first non-empty IPTables field
-                ['PreUp', 'PostUp', 'PreDown', 'PostDown'].some(field => {
+                ["PreUp", "PostUp", "PreDown", "PostDown"].some((field) => {
                   if (parsedInterface[field]) {
                     this.selectedField = field;
                     return true;
@@ -478,88 +369,68 @@ export default {
               }
             });
           }
-
-          // Reset iptablesEnabled to false since it's independent of uploaded configs
           this.torEnabled = false;
-
-          // If IPTables scripts are provided via the file, enable manual IPTables editing
           if (hasIptablesContent) {
             this.isManualIPTables = true;
           } else {
             this.isManualIPTables = false;
           }
-
-          // Validate all fields after setting them
           this.$nextTick(() => {
-            // Validate standard fields
-            ['ListenPort', 'Address', 'PrivateKey'].forEach(field => {
+            ["ListenPort", "Address", "PrivateKey"].forEach((field) => {
               const input = document.querySelector(`#${field}`);
               if (input) {
-                input.dispatchEvent(new Event('input'));
+                input.dispatchEvent(new Event("input"));
               }
             });
-
-            // Validate AmneziaWG fields if needed
-            if (this.newConfiguration.Protocol === 'awg') {
-              ['Jc', 'Jmin', 'Jmax', 'S1', 'S2', 'H1', 'H2', 'H3', 'H4'].forEach(field => {
+            if (this.newConfiguration.Protocol === "awg") {
+              ["Jc", "Jmin", "Jmax", "S1", "S2", "H1", "H2", "H3", "H4"].forEach((field) => {
                 const input = document.querySelector(`#${field}`);
                 if (input) {
-                  input.dispatchEvent(new Event('input'));
+                  input.dispatchEvent(new Event("input"));
                 }
               });
               this.validateHValues();
             }
-
-            // If manual IPTables are enabled, validate them
             if (this.isManualIPTables) {
-              ['PreUp', 'PostUp', 'PreDown', 'PostDown'].forEach(field => {
+              ["PreUp", "PostUp", "PreDown", "PostDown"].forEach((field) => {
                 const input = document.querySelector(`#${field}`);
                 if (input) {
-                  input.dispatchEvent(new Event('input'));
+                  input.dispatchEvent(new Event("input"));
                 }
               });
             }
           });
-
-          // Show success message
-          this.dashboardStore.newMessage(
-            "WireGate",
-            `Configuration file uploaded successfully`,
-            "success"
-          );
+          this.dashboardStore.newMessage("WireGate", "Configuration file uploaded successfully", "success");
         } else {
-          this.dashboardStore.newMessage(
-            "WireGate",
-            "Failed to upload configuration file",
-            "danger"
-          );
+          this.dashboardStore.newMessage("WireGate", "Failed to upload configuration file", "danger");
         }
       };
       reader.readAsText(file);
     },
+
     validateParameters() {
       this.resetValidation();
       let isValid = true;
-
-      // Validate Configuration Name
       const configNameElement = document.querySelector("#ConfigurationName");
       if (configNameElement) {
-        if (!this.newConfiguration.ConfigurationName || 
-            !/^[a-zA-Z0-9_=+.-]{1,15}$/.test(this.newConfiguration.ConfigurationName) ||
-            this.store.Configurations.find((x) => x.Name === this.newConfiguration.ConfigurationName)) {
+        if (
+          !this.newConfiguration.ConfigurationName ||
+          !/^[a-zA-Z0-9_=+.-]{1,15}$/.test(this.newConfiguration.ConfigurationName) ||
+          this.store.Configurations.find((x) => x.Name === this.newConfiguration.ConfigurationName)
+        ) {
           configNameElement.classList.add("is-invalid");
           isValid = false;
         } else {
           configNameElement.classList.add("is-valid");
         }
       }
-
-      // Validate Address
       const addressElement = document.querySelector("#Address");
       if (addressElement) {
         try {
-          if (!this.newConfiguration.Address || 
-              this.newConfiguration.Address.trim().split("/").filter((x) => x.length > 0).length !== 2) {
+          if (
+            !this.newConfiguration.Address ||
+            this.newConfiguration.Address.trim().split("/").filter((x) => x.length > 0).length !== 2
+          ) {
             throw new Error();
           }
           parse(this.newConfiguration.Address);
@@ -569,8 +440,6 @@ export default {
           isValid = false;
         }
       }
-
-      // Validate Listen Port
       const portElement = document.querySelector("#ListenPort");
       if (portElement) {
         const port = this.newConfiguration.ListenPort;
@@ -581,10 +450,8 @@ export default {
           portElement.classList.add("is-valid");
         }
       }
-
-      // Validate IPTables fields if manual editing is enabled
       if (this.isManualIPTables) {
-        ['PreUp', 'PostUp', 'PreDown', 'PostDown'].forEach(field => {
+        ["PreUp", "PostUp", "PreDown", "PostDown"].forEach((field) => {
           const element = document.querySelector(`#${field}`);
           if (element) {
             if (!this.newConfiguration[field].trim()) {
@@ -596,30 +463,27 @@ export default {
           }
         });
       }
-
       return isValid;
     },
+
     resetValidation() {
-      const fields = ['ConfigurationName', 'Address', 'ListenPort', 'PreUp', 'PostUp', 'PreDown', 'PostDown'];
-      fields.forEach(field => {
+      const fields = ["ConfigurationName", "Address", "ListenPort", "PreUp", "PostUp", "PreDown", "PostDown"];
+      fields.forEach((field) => {
         const element = document.querySelector(`#${field}`);
         if (element) {
-          element.classList.remove('is-invalid', 'is-valid');
+          element.classList.remove("is-invalid", "is-valid");
         }
       });
       this.error = false;
       this.errorMessage = "";
     },
+
     async saveNewConfiguration() {
       if (this.validateParameters() && this.goodToSubmit) {
         this.loading = true;
         const apiData = this.prepareApiData();
-        
-        // For debugging: Log apiData to ensure scripts are included
-        console.log("API Data to be sent:", apiData);
-
         try {
-          await fetchPost("/api/addConfiguration", apiData, async (res) => {
+          await fetchPost(API.addConfiguration, apiData, async (res) => {
             if (res.status) {
               this.success = true;
               await this.store.getConfigurations();
@@ -627,23 +491,22 @@ export default {
             } else {
               this.error = true;
               this.errorMessage = res.message;
-              
-              // Handle specific field errors
               if (res.data) {
                 const errorField = document.querySelector(`#${res.data}`);
                 if (errorField) {
                   errorField.classList.remove("is-valid");
                   errorField.classList.add("is-invalid");
-                  
-                  // Reset validation state after error
                   this.$nextTick(() => {
                     this.loading = false;
-                    
-                    errorField.addEventListener('input', () => {
-                      errorField.classList.remove('is-invalid');
-                      this.error = false;
-                      this.errorMessage = "";
-                    }, { once: true });
+                    errorField.addEventListener(
+                      "input",
+                      () => {
+                        errorField.classList.remove("is-invalid");
+                        this.error = false;
+                        this.errorMessage = "";
+                      },
+                      { once: true }
+                    );
                   });
                 }
               }
@@ -654,7 +517,6 @@ export default {
           this.errorMessage = "An error occurred while saving the configuration. Please try again.";
           this.loading = false;
         }
-        
         if (!this.success) {
           this.loading = false;
         }
@@ -664,39 +526,53 @@ export default {
     isAWGParamValid(param) {
       const value = this.newConfiguration[param];
       if (!value && value !== 0) return false;
-      
       switch (param) {
-        case 'Jc':
+        case "Jc":
           return value >= 1 && value <= 128 && Number.isInteger(+value);
-        case 'Jmin':
-          return value >= 0 && value <= 1280 && 
-                 Number.isInteger(+value) && 
-                 (this.newConfiguration.Jmax === '' || +value < +this.newConfiguration.Jmax);
-        case 'Jmax':
-          return value > 0 && value <= 1280 && 
-                 Number.isInteger(+value) && 
-                 (this.newConfiguration.Jmin === '' || +value > +this.newConfiguration.Jmin);
-        case 'S1':
-          return value >= 15 && value <= 150 && 
-                 Number.isInteger(+value) && 
-                 (this.newConfiguration.S2 === '' || +value + 56 !== +this.newConfiguration.S2);
-        case 'S2':
-          return value >= 15 && value <= 150 && 
-                 Number.isInteger(+value) && 
-                 (this.newConfiguration.S1 === '' || +this.newConfiguration.S1 + 56 !== +value);
-        case 'H1':
-        case 'H2':
-        case 'H3':
-        case 'H4':
+        case "Jmin":
+          return (
+            value >= 0 &&
+            value <= 1280 &&
+            Number.isInteger(+value) &&
+            (this.newConfiguration.Jmax === "" || +value < +this.newConfiguration.Jmax)
+          );
+        case "Jmax":
+          return (
+            value > 0 &&
+            value <= 1280 &&
+            Number.isInteger(+value) &&
+            (this.newConfiguration.Jmin === "" || +value > +this.newConfiguration.Jmin)
+          );
+        case "S1":
+          return (
+            value >= 15 &&
+            value <= 150 &&
+            Number.isInteger(+value) &&
+            (this.newConfiguration.S2 === "" || +value + 56 !== +this.newConfiguration.S2)
+          );
+        case "S2":
+          return (
+            value >= 15 &&
+            value <= 150 &&
+            Number.isInteger(+value) &&
+            (this.newConfiguration.S1 === "" || +this.newConfiguration.S1 + 56 !== +value)
+          );
+        case "H1":
+        case "H2":
+        case "H3":
+        case "H4":
           const hValues = [
             this.newConfiguration.H1,
-            this.newConfiguration.H2, 
+            this.newConfiguration.H2,
             this.newConfiguration.H3,
-            this.newConfiguration.H4
-          ].filter(v => v !== '' && v >= 5 && v <= 2147483647);
-          return value >= 5 && value <= 2147483647 && 
-                 Number.isInteger(+value) &&
-                 new Set(hValues).size === hValues.length;
+            this.newConfiguration.H4,
+          ].filter((v) => v !== "" && v >= 5 && v <= 2147483647);
+          return (
+            value >= 5 &&
+            value <= 2147483647 &&
+            Number.isInteger(+value) &&
+            new Set(hValues).size === hValues.length
+          );
         default:
           return false;
       }
@@ -704,9 +580,8 @@ export default {
 
     isAWGParamInvalid(param) {
       const value = this.newConfiguration[param];
-      return value !== '' && !this.isAWGParamValid(param);
+      return value !== "" && !this.isAWGParamValid(param);
     },
-
 
     prepareApiData() {
       const {
@@ -729,31 +604,25 @@ export default {
         H2,
         H3,
         H4,
-        Protocol
+        Protocol,
       } = this.newConfiguration;
 
-      let scripts = {
-        PreUp,
-        PreDown,
-        PostUp,
-        PostDown
-      };
+      let scripts = { PreUp, PreDown, PostUp, PostDown };
 
       if (!this.isManualIPTables) {
-        // Generate scripts only if not in manual mode
-        scripts = this.torEnabled ? 
-          {
-            PreUp: generateBlankIPTables(this.newConfiguration),
-            PreDown: generateTorIPTablesTeardown(this.newConfiguration),
-            PostUp: generateTorIPTables(this.newConfiguration),
-            PostDown: generateBlankIPTables(this.newConfiguration)
-          } : 
-          {
-            PreUp: generateBlankIPTables(this.newConfiguration),
-            PreDown: generatePlainIPTablesTeardown(this.newConfiguration),
-            PostUp: generatePlainIPTables(this.newConfiguration),
-            PostDown: generateBlankIPTables(this.newConfiguration)
-          };
+        scripts = this.torEnabled
+          ? {
+              PreUp: generateBlankIPTables(this.newConfiguration),
+              PreDown: generateTorIPTablesTeardown(this.newConfiguration),
+              PostUp: generateTorIPTables(this.newConfiguration),
+              PostDown: generateBlankIPTables(this.newConfiguration),
+            }
+          : {
+              PreUp: generateBlankIPTables(this.newConfiguration),
+              PreDown: generatePlainIPTablesTeardown(this.newConfiguration),
+              PostUp: generatePlainIPTables(this.newConfiguration),
+              PostDown: generateBlankIPTables(this.newConfiguration),
+            };
       }
 
       const apiData = {
@@ -763,14 +632,14 @@ export default {
         PrivateKey,
         PublicKey,
         PresharedKey,
-        PreUp: scripts.PreUp,          // Include generated or manual PreUp
-        PreDown: scripts.PreDown,      // Include generated or manual PreDown
-        PostUp: scripts.PostUp,        // Include generated or manual PostUp
-        PostDown: scripts.PostDown,    // Always include PostDown
+        PreUp: scripts.PreUp,
+        PreDown: scripts.PreDown,
+        PostUp: scripts.PostUp,
+        PostDown: scripts.PostDown,
         Protocol,
       };
 
-      if (Protocol === 'awg') {
+      if (Protocol === "awg") {
         Object.assign(apiData, {
           Jc,
           Jmin,
@@ -788,26 +657,107 @@ export default {
           I5: this.newConfiguration.I5,
         });
       }
-
-      // Log the API data for debugging
-      console.log("Prepared API Data:", apiData);
-
       return apiData;
+    },
+
+    // Event handlers for subcomponents
+    onUpdateAWGField({ key, value }) {
+      this.newConfiguration[key] = value;
+    },
+    onUpdateCPSField({ key, value }) {
+      this.newConfiguration[key] = value;
+    },
+    onUpdateScriptValue({ field, value }) {
+      this.newConfiguration[field] = value;
+    },
+
+    handleCPSToggle() {
+      if (this.newConfiguration.autoGenerateCPS) {
+        this.generateCPSPackets();
+      } else {
+        this.newConfiguration.I1 = "";
+        this.newConfiguration.I2 = "";
+        this.newConfiguration.I3 = "";
+        this.newConfiguration.I4 = "";
+        this.newConfiguration.I5 = "";
+      }
+    },
+
+    isCPSParamInvalid(key) {
+      const value = this.newConfiguration[key];
+      if (!value || value === "") return false;
+      return !this.validateCPSFormat(value);
+    },
+
+    isCPSParamValid(key) {
+      const value = this.newConfiguration[key];
+      if (!value || value === "") return false;
+      return this.validateCPSFormat(value);
+    },
+
+    getCPSValidationClass(key) {
+      const value = this.newConfiguration[key];
+      if (!value || value === "") return {};
+      if (typeof this.validateCPSFormat === "function") {
+        const isValid = this.validateCPSFormat(value);
+        return {
+          "is-invalid": !isValid,
+          "is-valid": isValid,
+        };
+      }
+      return {};
+    },
+
+    validateCPSFormat(value) {
+      if (!value || value === "") return true;
+      const hexTag = /<b\s+0x[0-9a-fA-F]+>/g;
+      const counterTag = /<c>/g;
+      const timestampTag = /<t>/g;
+      const randomTag = /<r\s+(\d+)>/g;
+      const randomAsciiTag = /<rc\s+(\d+)>/g;
+      const randomDigitTag = /<rd\s+(\d+)>/g;
+      let testString = value;
+      testString = testString.replace(hexTag, "");
+      testString = testString.replace(counterTag, "");
+      testString = testString.replace(timestampTag, "");
+      testString = testString.replace(randomTag, "");
+      testString = testString.replace(randomAsciiTag, "");
+      testString = testString.replace(randomDigitTag, "");
+      if (testString.trim() !== "") return false;
+      const allLengthTags = [
+        ...value.matchAll(/<r\s+(\d+)>/g),
+        ...value.matchAll(/<rc\s+(\d+)>/g),
+        ...value.matchAll(/<rd\s+(\d+)>/g),
+      ];
+      for (const match of allLengthTags) {
+        const length = parseInt(match[1]);
+        if (length <= 0 || length > 1000) return false;
+      }
+      return true;
+    },
+
+    handleManualIPTablesToggle() {
+      if (this.isManualIPTables) {
+        if (confirm("Enabling manual IPTables script management will prevent automatic script generation. Continue?")) {
+          this.hasUnsavedChanges = true;
+        } else {
+          this.isManualIPTables = false;
+        }
+      } else {
+        this.updateIPTablesScripts();
+      }
     },
   },
   computed: {
-    // Configuration Name Validity
     isConfigNameValid() {
       const name = this.newConfiguration.ConfigurationName;
       const isValidFormat = /^[a-zA-Z0-9_=+.-]{1,15}$/.test(name);
-      const isUnique = !this.store.Configurations.find(x => x.Name === name);
+      const isUnique = !this.store.Configurations.find((x) => x.Name === name);
       return isValidFormat && isUnique;
     },
     isConfigNameInvalid() {
       return !this.isConfigNameValid;
     },
-
-    // Listen Port Validity
     isListenPortValid() {
       const port = this.newConfiguration.ListenPort;
       return port !== "" && port >= 1 && port <= 65353 && Number.isInteger(+port);
@@ -815,18 +765,13 @@ export default {
     isListenPortInvalid() {
       return !this.isListenPortValid;
     },
-
-    // Address Validity
     isAddressValid() {
       const address = this.newConfiguration.Address;
       try {
-        if (
-          !address ||
-          address.trim().split("/").filter(x => x.length > 0).length !== 2
-        ) {
+        if (!address || address.trim().split("/").filter((x) => x.length > 0).length !== 2) {
           return false;
         }
-        parse(address); // Assuming 'parse' throws an error for invalid CIDR
+        parse(address);
         return true;
       } catch (e) {
         return false;
@@ -835,42 +780,25 @@ export default {
     isAddressInvalid() {
       return !this.isAddressValid;
     },
-    
     goodToSubmit() {
       return (
         this.isConfigNameValid &&
         this.isListenPortValid &&
         this.isAddressValid &&
-        // Add other validation checks as needed
-        [...document.querySelectorAll("input[required]")]
-          .every(input => !input.classList.contains("is-invalid"))
+        [...document.querySelectorAll("input[required]")].every(
+          (input) => !input.classList.contains("is-invalid")
+        )
       );
     },
-    
-    // CPS validation helper - returns a function that can be used in template
-    cpsValidation() {
-      return (key) => {
-        const value = this.newConfiguration[key];
-        if (!value || value === "") return {};
-        
-        const isValid = this.validateCPSFormat(value);
-        return {
-          'is-invalid': !isValid,
-          'is-valid': isValid
-        };
-      };
-    },
-    
-    // Computed property for CPS validation classes
     cpsValidationClasses() {
       const classes = {};
-      ['I1', 'I2', 'I3', 'I4', 'I5'].forEach(key => {
+      ["I1", "I2", "I3", "I4", "I5"].forEach((key) => {
         const value = this.newConfiguration[key];
         if (value && this.validateCPSFormat) {
           if (this.validateCPSFormat(value)) {
-            classes[key] = { 'is-valid': true };
+            classes[key] = { "is-valid": true };
           } else {
-            classes[key] = { 'is-invalid': true };
+            classes[key] = { "is-invalid": true };
           }
         } else {
           classes[key] = {};
@@ -878,67 +806,80 @@ export default {
       });
       return classes;
     },
+    awgFields() {
+      return {
+        Jc: this.newConfiguration.Jc,
+        Jmin: this.newConfiguration.Jmin,
+        Jmax: this.newConfiguration.Jmax,
+        S1: this.newConfiguration.S1,
+        S2: this.newConfiguration.S2,
+        H1: this.newConfiguration.H1,
+        H2: this.newConfiguration.H2,
+        H3: this.newConfiguration.H3,
+        H4: this.newConfiguration.H4,
+      };
+    },
+    cpsFields() {
+      return {
+        I1: this.newConfiguration.I1,
+        I2: this.newConfiguration.I2,
+        I3: this.newConfiguration.I3,
+        I4: this.newConfiguration.I4,
+        I5: this.newConfiguration.I5,
+      };
+    },
+    awgFieldValidity() {
+      const validity = {};
+      ["Jc", "Jmin", "Jmax", "S1", "S2", "H1", "H2", "H3", "H4"].forEach((key) => {
+        const classes = {};
+        if (this.isAWGParamValid(key)) classes["is-valid"] = true;
+        if (this.isAWGParamInvalid(key)) classes["is-invalid"] = true;
+        validity[key] = classes;
+      });
+      return validity;
+    },
   },
   watch: {
-    'newConfiguration.PreUp'(newVal, oldVal) {
-      if (oldVal && newVal !== oldVal) {
-        this.hasUnsavedChanges = true;
-      }
+    "newConfiguration.PreUp"(newVal, oldVal) {
+      if (oldVal && newVal !== oldVal) this.hasUnsavedChanges = true;
     },
-    'newConfiguration.PostDown'(newVal, oldVal) {
-      if (oldVal && newVal !== oldVal) {
-        this.hasUnsavedChanges = true;
-      }
+    "newConfiguration.PostDown"(newVal, oldVal) {
+      if (oldVal && newVal !== oldVal) this.hasUnsavedChanges = true;
     },
-    'newConfiguration.PostUp'(newVal, oldVal) {
-      if (oldVal && newVal !== oldVal) {
-        this.hasUnsavedChanges = true;
-      }
+    "newConfiguration.PostUp"(newVal, oldVal) {
+      if (oldVal && newVal !== oldVal) this.hasUnsavedChanges = true;
     },
-    'newConfiguration.PreDown'(newVal, oldVal) {
-      if (oldVal && newVal !== oldVal) {
-        this.hasUnsavedChanges = true;
-      }
+    "newConfiguration.PreDown"(newVal, oldVal) {
+      if (oldVal && newVal !== oldVal) this.hasUnsavedChanges = true;
     },
-      
-    // ConfigurationName watcher
-    'newConfiguration.ConfigurationName'(newVal) {
-      // Existing validation logic
+    "newConfiguration.ConfigurationName"(newVal) {
       let ele = document.querySelector("#ConfigurationName");
       if (!ele) return;
       ele.classList.remove("is-invalid", "is-valid");
-      
-      const isInvalid = !/^[a-zA-Z0-9_=+.-]{1,15}$/.test(newVal) || 
-                        newVal.length === 0 || 
-                        this.store.Configurations.find(x => x.Name === newVal);
-      
+      const isInvalid =
+        !/^[a-zA-Z0-9_=+.-]{1,15}$/.test(newVal) ||
+        newVal.length === 0 ||
+        this.store.Configurations.find((x) => x.Name === newVal);
       if (isInvalid) {
         ele.classList.add("is-invalid");
       } else {
         ele.classList.add("is-valid");
-        // Always update IPTables scripts when name is valid and not in manual mode
         if (!this.isManualIPTables) {
           this.updateIPTablesScripts();
         }
       }
     },
-
-    // Address watcher
-    'newConfiguration.Address'(newVal) {
+    "newConfiguration.Address"(newVal) {
       const ele = document.querySelector("#Address");
       if (!ele) return;
-
       ele.classList.remove("is-invalid", "is-valid");
       try {
-        if (!newVal || 
-            newVal.trim().split("/").filter((x) => x.length > 0).length !== 2) {
+        if (!newVal || newVal.trim().split("/").filter((x) => x.length > 0).length !== 2) {
           throw new Error();
         }
         parse(newVal);
-        this.numberOfAvailableIPs = "Calculating..."; // Optional: Update with actual count if needed
+        this.numberOfAvailableIPs = "Calculating...";
         ele.classList.add("is-valid");
-        
-        // Always update IPTables scripts when address is valid and not in manual mode
         if (!this.isManualIPTables) {
           this.updateIPTablesScripts();
         }
@@ -947,66 +888,50 @@ export default {
         ele.classList.add("is-invalid");
       }
     },
-
-    // Protocol watcher
-    'newConfiguration.Protocol'(newVal) {
+    "newConfiguration.Protocol"(newVal) {
       if (this.torEnabled && !this.isManualIPTables) {
         this.updateIPTablesScripts();
       }
     },
-
-    // IPTables toggle watcher
     iptablesEnabled(newVal) {
       if (!this.isManualIPTables) {
         this.updateIPTablesScripts();
       }
     },
-
-    // Deep watcher for newConfiguration
     newConfiguration: {
       deep: true,
       handler(newVal, oldVal) {
-        // Check if any IPTables-relevant fields have changed
-        const relevantFields = ['ConfigurationName', 'Address', 'Protocol'];
-        const hasRelevantChanges = relevantFields.some(field => newVal[field] !== oldVal[field]);
-        
+        const relevantFields = ["ConfigurationName", "Address", "Protocol"];
+        const hasRelevantChanges = relevantFields.some((field) => newVal[field] !== oldVal[field]);
         if (hasRelevantChanges && this.torEnabled && !this.isManualIPTables) {
           this.updateIPTablesScripts();
         }
-      }
+      },
     },
-
-    // ListenPort watcher
     "newConfiguration.ListenPort"(newVal) {
       const ele = document.querySelector("#ListenPort");
       if (!ele) return;
-
       ele.classList.remove("is-invalid", "is-valid");
-
       if (newVal === "" || newVal < 0 || newVal > 65353 || !Number.isInteger(+newVal)) {
         ele.classList.add("is-invalid");
       } else {
         ele.classList.add("is-valid");
       }
     },
-    // PrivateKey watcher
     "newConfiguration.PrivateKey": {
       handler(newVal) {
         if (newVal && window.wireguard) {
           try {
             this.newConfiguration.PublicKey = window.wireguard.generatePublicKey(newVal);
           } catch (e) {
-            console.error('Error generating public key:', e);
+            // ignore
           }
         }
-      }
+      },
     },
-
-    // AmneziaWG parameters watchers
     "newConfiguration.Jc"(newVal) {
       const ele = document.querySelector("#Jc");
       if (!ele) return;
-
       ele.classList.remove("is-invalid", "is-valid");
       if (newVal === "" || newVal < 1 || newVal > 128 || !Number.isInteger(+newVal)) {
         ele.classList.add("is-invalid");
@@ -1017,17 +942,10 @@ export default {
     "newConfiguration.Jmin"(newVal) {
       const ele = document.querySelector("#Jmin");
       if (!ele) return;
-
       ele.classList.remove("is-invalid", "is-valid");
       const Jmax = this.newConfiguration.Jmax;
-      if (
-        newVal === "" ||
-        newVal < 0 || 
-        newVal > 1280 || 
-        (Jmax !== "" && +newVal >= +Jmax)
-      ) {
+      if (newVal === "" || newVal < 0 || newVal > 1280 || (Jmax !== "" && +newVal >= +Jmax)) {
         ele.classList.add("is-invalid");
-        isValid = false;
       } else {
         ele.classList.add("is-valid");
       }
@@ -1035,15 +953,9 @@ export default {
     "newConfiguration.Jmax"(newVal) {
       const ele = document.querySelector("#Jmax");
       if (!ele) return;
-
       ele.classList.remove("is-invalid", "is-valid");
       const Jmin = this.newConfiguration.Jmin;
-      if (
-        newVal === "" ||
-        newVal <= 0 || 
-        newVal > 1280 || 
-        (Jmin !== "" && +newVal <= +Jmin)
-      ) {
+      if (newVal === "" || newVal <= 0 || newVal > 1280 || (Jmin !== "" && +newVal <= +Jmin)) {
         ele.classList.add("is-invalid");
       } else {
         ele.classList.add("is-valid");
@@ -1052,15 +964,9 @@ export default {
     "newConfiguration.S1"(newVal) {
       const ele = document.querySelector("#S1");
       if (!ele) return;
-
       ele.classList.remove("is-invalid", "is-valid");
       const S2 = this.newConfiguration.S2;
-      if (
-        newVal === "" ||
-        newVal < 15 || 
-        newVal > 150 || 
-        (S2 !== "" && +newVal + 56 === +S2)
-      ) {
+      if (newVal === "" || newVal < 15 || newVal > 150 || (S2 !== "" && +newVal + 56 === +S2)) {
         ele.classList.add("is-invalid");
       } else {
         ele.classList.add("is-valid");
@@ -1069,15 +975,9 @@ export default {
     "newConfiguration.S2"(newVal) {
       const ele = document.querySelector("#S2");
       if (!ele) return;
-
       ele.classList.remove("is-invalid", "is-valid");
       const S1 = this.newConfiguration.S1;
-      if (
-        newVal === "" ||
-        newVal < 15 || 
-        newVal > 150 || 
-        (S1 !== "" && +S1 + 56 === +newVal)
-      ) {
+      if (newVal === "" || newVal < 15 || newVal > 150 || (S1 !== "" && +S1 + 56 === +newVal)) {
         ele.classList.add("is-invalid");
       } else {
         ele.classList.add("is-valid");
@@ -1095,602 +995,101 @@ export default {
     "newConfiguration.H4"(newVal) {
       this.validateHValues();
     },
-
-    // Handle manual IPTables toggle
-    async handleCPSToggle() {
-      if (this.newConfiguration.autoGenerateCPS) {
-        await this.generateCPSPackets();
-      } else {
-        // Clear CPS fields when manual mode is enabled
-        this.newConfiguration.I1 = "";
-        this.newConfiguration.I2 = "";
-        this.newConfiguration.I3 = "";
-        this.newConfiguration.I4 = "";
-        this.newConfiguration.I5 = "";
-      }
-    },
-    
-    isCPSParamInvalid(key) {
-      const value = this.newConfiguration[key];
-      if (!value || value === "") return false;
-      
-      return !this.validateCPSFormat(value);
-    },
-    
-    isCPSParamValid(key) {
-      const value = this.newConfiguration[key];
-      if (!value || value === "") return false;
-      
-      return this.validateCPSFormat(value);
-    },
-    
-    getCPSValidation(key) {
-      const value = this.newConfiguration[key];
-      if (!value || value === "") return null;
-      
-      if (this.validateCPSFormat(value)) {
-        return 'valid';
-      } else {
-        return 'invalid';
-      }
-    },
-    
-    getCPSInputClass(key) {
-      const value = this.newConfiguration[key];
-      if (!value || value === "") return {};
-      
-      const isValid = this.validateCPSFormat(value);
-      return {
-        'is-invalid': !isValid,
-        'is-valid': isValid
-      };
-    },
-    
-    getCPSValidationClass(key) {
-      console.log('[DEBUG] getCPSValidationClass called for key:', key);
-      console.log('[DEBUG] validateCPSFormat available:', typeof this.validateCPSFormat);
-      console.log('[DEBUG] methods object:', Object.keys(this.$options.methods || {}));
-      
-      const value = this.newConfiguration[key];
-      if (!value || value === "") {
-        return {};
-      }
-      
-      // Safely call validateCPSFormat
-      if (typeof this.validateCPSFormat === 'function') {
-        const isValid = this.validateCPSFormat(value);
-        return {
-          'is-invalid': !isValid,
-          'is-valid': isValid
-        };
-      } else {
-        console.error('[ERROR] validateCPSFormat is not a function!', this.validateCPSFormat);
-        return {};
-      }
-    },
-    
-    validateCPSFormat(value) {
-      console.log('[DEBUG] validateCPSFormat called with:', value);
-      console.log('[DEBUG] validateCPSFormat method exists:', typeof this.validateCPSFormat);
-      console.log('[DEBUG] this context:', this);
-      
-      if (!value || value === "") return true;
-      
-      // Pattern for individual tags
-      const hexTag = /<b\s+0x[0-9a-fA-F]+>/g;
-      const counterTag = /<c>/g;
-      const timestampTag = /<t>/g;
-      const randomTag = /<r\s+(\d+)>/g;
-      const randomAsciiTag = /<rc\s+(\d+)>/g;  // Random ASCII characters (a-z, A-Z)
-      const randomDigitTag = /<rd\s+(\d+)>/g;  // Random digits (0-9)
-      
-      // Check if the string only contains valid tags
-      let testString = value;
-      testString = testString.replace(hexTag, '');
-      testString = testString.replace(counterTag, '');
-      testString = testString.replace(timestampTag, '');
-      testString = testString.replace(randomTag, '');
-      testString = testString.replace(randomAsciiTag, '');
-      testString = testString.replace(randomDigitTag, '');
-      
-      // If there's anything left, it's invalid
-      if (testString.trim() !== '') {
-        console.log('[DEBUG] validateCPSFormat: invalid - leftover text:', testString.trim());
-        return false;
-      }
-      
-      // Validate random length constraints for all variable-length tags
-      const allLengthTags = [
-        ...value.matchAll(/<r\s+(\d+)>/g),
-        ...value.matchAll(/<rc\s+(\d+)>/g),
-        ...value.matchAll(/<rd\s+(\d+)>/g)
-      ];
-      
-      for (const match of allLengthTags) {
-        const length = parseInt(match[1]);
-        if (length <= 0 || length > 1000) {
-          console.log('[DEBUG] validateCPSFormat: invalid - length out of range:', length);
-          return false;
-        }
-      }
-      
-      console.log('[DEBUG] validateCPSFormat: valid');
-      return true;
-    },
-    
-    handleManualIPTablesToggle() {
-      if (this.isManualIPTables) {
-        // User opts to manage IPTables scripts manually
-        // Optionally, confirm with the user
-        if (confirm("Enabling manual IPTables script management will prevent automatic script generation. Continue?")) {
-          this.hasUnsavedChanges = true;
-          // Optionally, preserve existing scripts or reset them
-        } else {
-          // Revert the toggle if the user cancels
-          this.isManualIPTables = false;
-        }
-      } else {
-        // User opts to use automated IPTables scripts
-        // Generate scripts based on current toggle state
-        this.updateIPTablesScripts();
-      }
-    },
   },
- 
   mounted() {
-    console.log('[DEBUG] Component mounted - checking methods');
-    console.log('[DEBUG] validateCPSFormat available:', typeof this.validateCPSFormat);
-    console.log('[DEBUG] getCPSValidationClass available:', typeof this.getCPSValidationClass);
-    console.log('[DEBUG] Component instance methods:', Object.getOwnPropertyNames(Object.getPrototypeOf(this)).filter(name => name !== 'constructor'));
-    
     const fileUpload = document.querySelector("#fileUpload");
     if (fileUpload) {
       fileUpload.addEventListener("change", this.readFile, false);
     }
-  }
+  },
 };
 </script>
-
 
 <template>
   <div class="mt-md-5 mt-3 text-body">
     <div class="ms-sm-auto d-flex mb-4 gap-2 flex-column">
-      
-      <!-- Header Section -->
-      <div class="mb-4 d-flex align-items-center justify-content-between">
-        <h3 class="mb-0 text-body">
-          <LocaleText t="New Configuration"></LocaleText>
-        </h3>
-        <div class="d-flex gap-2">
-          <button class="titleBtn py-2 text-decoration-none btn text-primary-emphasis bg-primary-subtle rounded-3 border-1 border-primary-subtle"
-                  @click="openFileUpload()"
-                  type="button" aria-expanded="false">
-            <i class="bi bi-upload me-2"></i>
-            <LocaleText t="Upload File"></LocaleText>
-          </button>
-          <input type="file" id="fileUpload" multiple class="d-none" accept=".conf" />
-        </div>
-      </div>
-
-      
-
       <!-- Form -->
       <form class="text-body d-flex flex-column gap-3" @submit.prevent="saveNewConfiguration">
-        <div class="card rounded-3 shadow">
-          <div class="card-header">
-            <LocaleText t="Protocol"></LocaleText>
-          </div>
-          <div class="card-body d-flex gap-2 protocolBtnGroup">
-            <a
-              @click="this.newConfiguration.Protocol = 'wg'"
-              :class="{'opacity-30': this.newConfiguration.Protocol !== 'wg'}"
-              class="btn btn-primary wireguardBg border-0" style="flex-basis: 100%"
-            >
-              <i class="bi bi-check-circle-fill me-2" v-if="this.newConfiguration.Protocol === 'wg'"></i>
-              <i class="bi bi-circle me-2" v-else></i>
-              <strong>
-                WireGuard
-              </strong>
-            </a>
-            <a
-              @click="this.newConfiguration.Protocol = 'awg'"
-              :class="{'opacity-30': this.newConfiguration.Protocol !== 'awg'}"
-              class="btn btn-primary amneziawgBg border-0" style="flex-basis: 100%"
-            >
-              <i class="bi bi-check-circle-fill me-2" v-if="this.newConfiguration.Protocol === 'awg'"></i>
-              <i class="bi bi-circle me-2" v-else></i>
-              <strong>
-                AmneziaWG
-              </strong>
-            </a>
-            <a
-              @click="toggleIPTables"
-              :class="{
-                'btn-success': torEnabled, 
-                'btn-secondary': !torEnabled,
-                'opacity-30': !torEnabled || isManualIPTables
-              }"
-              class="btn border-0 torBg d-flex align-items-center justify-content-center position-relative" 
-              style="flex-basis: 100%"
-              :disabled="isManualIPTables"
-            >
-              <i class="bi bi-check-circle-fill me-2" v-if="torEnabled"></i>
-              <i class="bi bi-circle me-2" v-else></i>
-              <strong class="d-flex tor-logo align-items-center">
-              </strong>
-            </a>
-          </div>
-        </div>
+        <ConfigurationForm
+          :configuration-name="newConfiguration.ConfigurationName"
+          :listen-port="newConfiguration.ListenPort"
+          :address="newConfiguration.Address"
+          :private-key="newConfiguration.PrivateKey"
+          :public-key="newConfiguration.PublicKey"
+          :protocol="newConfiguration.Protocol"
+          :tor-enabled="torEnabled"
+          :is-manual-i-p-tables="isManualIPTables"
+          :loading="loading"
+          :error="error"
+          :error-message="errorMessage"
+          :number-of-available-i-ps="numberOfAvailableIPs"
+          :is-config-name-valid="isConfigNameValid"
+          :is-config-name-invalid="isConfigNameInvalid"
+          :is-listen-port-valid="isListenPortValid"
+          :is-listen-port-invalid="isListenPortInvalid"
+          :is-address-valid="isAddressValid"
+          :is-address-invalid="isAddressInvalid"
+          @update:configuration-name="newConfiguration.ConfigurationName = $event"
+          @update:listen-port="newConfiguration.ListenPort = $event"
+          @update:address="newConfiguration.Address = $event"
+          @update:private-key="newConfiguration.PrivateKey = $event"
+          @update:protocol="newConfiguration.Protocol = $event"
+          @toggle-iptables="toggleIPTables"
+          @generate-keypair="wireguardGenerateKeypair"
+          @upload-file="openFileUpload"
+          @validate-listen-port="validateListenPort"
+        />
 
-        <!-- Configuration Name -->
-<div class="card rounded-3 shadow">
-  <div class="card-header">
-    <LocaleText t="Configuration Name"></LocaleText>
-  </div>
-  <div class="card-body">
-    <input
-      type="text"
-      class="form-control"
-      :class="{
-        'is-invalid': isConfigNameInvalid,
-        'is-valid': isConfigNameValid
-      }"
-      placeholder="ex. wg1"
-      id="ConfigurationName"
-      autocomplete="off"
-      aria-label="Configuration Name"
-      v-model="newConfiguration.ConfigurationName"
-      :disabled="loading"
-      required
-    />
-    <div class="invalid-feedback">
-      <div v-if="error">{{ errorMessage }}</div>
-      <div v-else>
-        <LocaleText t="Configuration name is invalid. Possible reasons:"></LocaleText>
-        <ul class="mb-0">
-          <li>
-            <LocaleText t="Configuration name already exists."></LocaleText>
-          </li>
-          <li>
-            <LocaleText t="Configuration name can only contain 15 lower/uppercase alphabet, numbers, underscore, equal sign, plus sign, period, and hyphen."></LocaleText>
-          </li>
-        </ul>
-      </div>
-    </div>
-  </div>
-</div>
+        <AdvancedSettings
+          :is-a-w-g-open="isAWGOpen"
+          :protocol="newConfiguration.Protocol"
+          :awg-fields="awgFields"
+          :cps-fields="cpsFields"
+          :auto-generate-c-p-s="newConfiguration.autoGenerateCPS"
+          :descriptions="descriptions"
+          :awg-field-validity="awgFieldValidity"
+          :cps-validation-classes="cpsValidationClasses"
+          @toggle-a-w-g-open="isAWGOpen = !isAWGOpen"
+          @update:awg-field="onUpdateAWGField"
+          @update:cps-field="onUpdateCPSField"
+          @toggle-c-p-s="newConfiguration.autoGenerateCPS = !newConfiguration.autoGenerateCPS; handleCPSToggle()"
+        />
 
+        <hr />
 
-        <!-- Listen Port Section -->
-<div class="card rounded-3 shadow">
-  <div class="card-header">
-    <LocaleText t="Listen Port"></LocaleText>
-  </div>
-  <div class="card-body">
-    <input 
-      type="number" 
-      class="form-control"
-      :class="{
-        'is-invalid': isListenPortInvalid,
-        'is-valid': isListenPortValid
-      }"
-      placeholder="0-65353" 
-      id="ListenPort" 
-      autocomplete="off"
-      aria-label="Listen Port"
-      v-model.number="newConfiguration.ListenPort"
-      :disabled="loading"
-      min="1"
-      max="65353"
-      @input="validateListenPort"
-      required
-    >
-    <div class="invalid-feedback">
-      <div v-if="error">{{ errorMessage }}</div>
-      <div v-else>
-        <LocaleText t="Invalid port"></LocaleText>
-      </div>
-    </div>
-  </div>
-</div>
-
-
-        <!-- Private/Public Key Section -->
-        <div class="card rounded-3 shadow">
-          <div class="card-header">
-            <LocaleText t="Private Key"></LocaleText> & <LocaleText t="Public Key"></LocaleText>
-          </div>
-          <div class="card-body" style="font-family: var(--bs-font-monospace)">
-            <div class="mb-2">
-              <label class="text-muted fw-bold mb-1" for="PrivateKey">
-                <small><LocaleText t="Private Key"></LocaleText></small>
-              </label>
-              <div class="input-group">
-                <input 
-                  type="text" 
-                  class="form-control" 
-                  id="PrivateKey" 
-                  autocomplete="off"
-                  aria-label="Private Key"
-                  v-model="newConfiguration.PrivateKey" 
-                  :disabled="loading"
-                >
-                <button 
-                  class="btn btn-outline-primary" 
-                  type="button" 
-                  title="Regenerate Private Key"
-                  @click="wireguardGenerateKeypair"
-                  :disabled="loading"
-                >
-                  <i class="bi bi-arrow-repeat"></i>
-                </button>
-              </div>
-            </div>
-            <div>
-              <label class="text-muted fw-bold mb-1" for="PublicKey">
-                <small><LocaleText t="Public Key"></LocaleText></small>
-              </label>
-              <input 
-                type="text" 
-                class="form-control" 
-                id="PublicKey" 
-                autocomplete="off"
-                aria-label="Public Key"
-                v-model="newConfiguration.PublicKey"
-                disabled
-              >
-            </div>
-          </div>
-        </div>
-
-        <!-- IP Address/CIDR -->
-<div class="card rounded-3 shadow">
-  <div class="card-header d-flex align-items-center">
-    <LocaleText t="IP Address/CIDR"></LocaleText>
-    <span class="badge rounded-pill text-bg-success ms-auto">
-      {{ numberOfAvailableIPs }} Available IPs
-    </span>
-  </div>
-  <div class="card-body">
-    <input 
-      type="text" 
-      class="form-control" 
-      :class="{
-        'is-invalid': isAddressInvalid,
-        'is-valid': isAddressValid
-      }"
-      placeholder="Ex: 10.0.0.1/24" 
-      id="Address" 
-      autocomplete="off"
-      aria-label="IP Address/CIDR"
-      v-model="newConfiguration.Address"
-      :disabled="loading"
-      required
-    >
-    <div class="invalid-feedback">
-      <div v-if="error">{{ errorMessage }}</div>
-      <div v-else>
-        IP Address/CIDR is invalid
-      </div>
-    </div>
-  </div>
-</div>
-
-
-        <!-- Optional Settings for AmneziaWG Parameters -->
-        <div v-if="newConfiguration.Protocol === 'awg'">
-          <div class="card shadow" :class="{'rounded-3': isAWGOpen, 'rounded-pill': !isAWGOpen}">
-            <div 
-              @click="isAWGOpen = !isAWGOpen" 
-              class="card-header awg-header fw-bold d-flex justify-content-between align-items-center cursor-pointer"
-              :class="{'rounded-3': !isAWGOpen}"
-            >
-              <LocaleText t="AmneziaWG Parameters"></LocaleText>
-              <i :class="['bi', isAWGOpen ? 'bi-chevron-up' : 'bi-chevron-down']"></i>
-            </div>
-            
-            <div v-show="isAWGOpen" class="card-body">
-              <div v-for="key in ['Jc', 'Jmin', 'Jmax', 'S1', 'S2', 'H1', 'H2', 'H3', 'H4']" :key="key" class="mb-3">
-                <label :for="key" class="text-muted fw-bold mb-1">
-                  <small>{{ key }}</small>
-                </label>
-                <div v-if="descriptions[key]" class="form-text text-muted">
-                  <small>{{ descriptions[key] }}</small>
-                </div>
-                <input
-                  type="number"
-                  class="form-control"
-                  :class="{'is-invalid': isAWGParamInvalid(key), 'is-valid': isAWGParamValid(key)}"
-                  v-model="newConfiguration[key]"
-                  :id="key"
-                  :placeholder="key"
-                  autocomplete="off"
-                  :aria-label="key"
-                />
-                <div class="invalid-feedback">
-                  <LocaleText :t="`Invalid value for ${key}`"></LocaleText>
-                </div>
-                <div class="valid-feedback">
-                  <LocaleText :t="`Valid value for ${key}`"></LocaleText>
-                </div>
-              </div>
-              
-              <!-- CPS Packets Section -->
-              <hr class="my-4">
-              <div class="d-flex align-items-center mb-3">
-                <h6 class="mb-0">
-                  <LocaleText t="AmneziaWG 1.5 CPS Packets (Optional)"></LocaleText>
-                </h6>
-                <div class="form-check form-switch ms-auto">
-                  <input 
-                    class="form-check-input" 
-                    type="checkbox" 
-                    role="switch" 
-                    id="autoGenerateCPS"
-                    v-model="newConfiguration.autoGenerateCPS"
-                    @change="handleCPSToggle"
-                  >
-                  <label class="form-check-label" for="autoGenerateCPS">
-                    <small><LocaleText t="Auto-generate CPS packets"></LocaleText></small>
-                  </label>
-                </div>
-              </div>
-              
-              <div class="alert alert-info py-2 px-3" v-if="newConfiguration.I1 || newConfiguration.autoGenerateCPS">
-                <small>
-                  <i class="bi bi-info-circle me-2"></i>
-                  <LocaleText t="CPS packets enable protocol obfuscation by mimicking other protocols. Leave empty to use AmneziaWG 1.0."></LocaleText>
-                </small>
-              </div>
-              
-              <div v-for="key in ['I1', 'I2', 'I3', 'I4', 'I5']" :key="key" class="mb-3">
-                <label :for="key" class="text-muted fw-bold mb-1">
-                  <small>{{ key }}</small>
-                </label>
-                <div v-if="descriptions[key]" class="form-text text-muted">
-                  <small>{{ descriptions[key] }}</small>
-                </div>
-                <input
-                  type="text"
-                  class="form-control"
-                  :class="cpsValidationClasses[key] || {}"
-                  v-model="newConfiguration[key]"
-                  :id="key"
-                  :placeholder="key === 'I1' ? '<b 0xc0><c><t><r 16>' : key"
-                  autocomplete="off"
-                  :aria-label="key"
-                  :disabled="newConfiguration.autoGenerateCPS"
-                />
-                <div class="invalid-feedback">
-                  <LocaleText :t="`Invalid CPS format for ${key}`"></LocaleText>
-                </div>
-                <div class="valid-feedback">
-                  <LocaleText :t="`Valid CPS format for ${key}`"></LocaleText>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <hr>
-
-
-        <!-- IpTables Editor -->
-        <div class="accordion" id="newConfigurationOptionalAccordion">
-          <div class="border-primary-subtle accordion-item">
-            <h2 class="accordion-header">
-              <button 
-                class="accordion-button " 
-                type="button"
-                data-bs-toggle="collapse" 
-                data-bs-target="#newConfigurationOptionalAccordionCollapse"
-              >
-                <LocaleText t="IPTables Settings"></LocaleText>
-                
-              </button>
-              
-            </h2>
-
-            <div 
-              id="newConfigurationOptionalAccordionCollapse"
-              class="accordion-collapse " 
-              data-bs-parent="#newConfigurationOptionalAccordion"
-            >
-              <div class="accordion-body">
-                
-
-                  <!-- Manual IPTables Toggle -->
-                  <div class="mb-4">
-                    <div class="alert p-2" :class="isManualIPTables ? 'alert-warning' : 'alert-secondary'">
-                      <div class="form-check form-switch d-flex align-items-center gap-3">
-                        <input
-                          class="form-check-input me-2"
-                          type="checkbox" 
-                          role="switch"
-                          id="manualIPTablesToggle"
-                          v-model="isManualIPTables"
-                          @change="handleManualIPTablesToggle"
-                        >
-                        <label class="form-check-label mb-0" for="manualIPTablesToggle">
-                          <LocaleText t="Manual Edit Mode" v-if="isManualIPTables"></LocaleText>
-                          <LocaleText t="Enable Manual IPTables Scripts Editing" v-else></LocaleText>
-                        </label>
-                        <i class="bi ms-2" :class="isManualIPTables ? 'bi-exclamation-triangle-fill' : 'bi-exclamation-triangle-fill'"></i>
-                      </div>
-                    </div>
-                  </div>
-
-                <!-- Controls Section -->
-                <div class="d-flex flex-column gap-3 mb-4">
-                  <!-- Script Type Buttons -->
-                  <div class="d-flex gap-2 flex-wrap">
-                    <a 
-                      v-for="field in ['PreUp', 'PreDown', 'PostUp', 'PostDown']"
-                      :key="field"
-                      class="btn bg-primary-subtle border-primary-subtle"
-                      :class="selectedField === field ? 'btn-primary' : 'text-muted btn-outline-secondary'"
-                      @click.prevent="selectedField = field"
-                      href="#"
-                      role="button"
-                    >
-                      {{ field }}
-                    </a> 
-                  </div>
-
-                  
-
-                  <!-- Unsaved Changes Badge -->
-                  <div v-if="hasUnsavedChanges" class="d-flex justify-content-end">
-                    <span class="badge bg-warning">
-                      <i class="bi bi-exclamation-triangle me-1"></i>
-                      Unsaved Changes
-                    </span>
-                  </div>
-                </div>
-
-                <!-- Editor Section -->
-                <div v-if="selectedField" class="card rounded-3 shadow">
-                  <div class="card-header d-flex align-items-center justify-content-between">
-                    <span>{{ selectedField }}</span>
-                    <button
-                      class="btn btn-sm btn-warning"
-                      @click.prevent="selectedField = null"
-                    >
-                      <i class="bi bi-x-lg"></i>
-                    </button>
-                  </div>
-                  <div class="script-box p-0 text-primary-emphasis">
-                    <textarea
-                      :id="selectedField.toLowerCase()"
-                      v-model="newConfiguration[selectedField]"
-                      class="form-control script-box-active border-0 form-control-sm font-monospace resizable-textarea"
-                      :placeholder="`Enter ${selectedField} commands...`"
-                      rows="12"
-                      spellcheck="false"
-                      :disabled="loading"
-                    ></textarea>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+        <IpTablesScripts
+          :selected-field="selectedField"
+          :has-unsaved-changes="hasUnsavedChanges"
+          :is-manual-i-p-tables="isManualIPTables"
+          :loading="loading"
+          :script-values="{
+            PreUp: newConfiguration.PreUp,
+            PreDown: newConfiguration.PreDown,
+            PostUp: newConfiguration.PostUp,
+            PostDown: newConfiguration.PostDown,
+          }"
+          @select-field="selectedField = $event"
+          @update:script-value="onUpdateScriptValue"
+          @toggle-manual="isManualIPTables = !isManualIPTables; handleManualIPTablesToggle()"
+          @deselect-field="selectedField = null"
+        />
 
         <!-- Submit Button -->
-        <button class="btn btn-dark btn-brand rounded-3 px-3 py-2 shadow ms-auto"
-                :disabled="!this.goodToSubmit || this.loading || this.success">
-          <span v-if="this.success" class="d-flex w-100">
+        <button
+          class="btn btn-dark btn-brand rounded-3 px-3 py-2 shadow ms-auto"
+          :disabled="!goodToSubmit || loading || success"
+        >
+          <span v-if="success" class="d-flex w-100">
             <LocaleText t="Success"></LocaleText>!
-             <i class="bi bi-check-circle-fill ms-2"></i>
+            <i class="bi bi-check-circle-fill ms-2"></i>
           </span>
-          <span v-else-if="!this.loading" class="d-flex w-100">
+          <span v-else-if="!loading" class="d-flex w-100">
             <i class="bi bi-save-fill me-2"></i>
             <LocaleText t="Save"></LocaleText>
           </span>
           <span v-else class="d-flex w-100 align-items-center">
             <LocaleText t="Saving..."></LocaleText>
-            <span class="ms-2 spinner-border spinner-border-sm" role="status">
-            </span>
+            <span class="ms-2 spinner-border spinner-border-sm" role="status"> </span>
           </span>
         </button>
       </form>
@@ -1699,32 +1098,4 @@ export default {
 </template>
 
 <style scoped>
-.resizable-textarea {
-  resize: vertical;
-  overflow-y: auto;
-  overflow-x: auto;
-  min-height: 150px;
-  max-height: 500px;
-  width: 100%;
-  border-radius: 0 0 0.5rem 0.5rem;
-}
-
-/* Scrollbar styling */
-.resizable-textarea::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-.resizable-textarea::-webkit-scrollbar-track {
-  background: #f1f1f1;
-}
-
-.resizable-textarea::-webkit-scrollbar-thumb {
-  background: #888;
-  border-radius: 4px;
-}
-
-.resizable-textarea::-webkit-scrollbar-thumb:hover {
-  background: #555;
-}
 </style>

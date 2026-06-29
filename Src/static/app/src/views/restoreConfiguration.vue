@@ -1,7 +1,8 @@
 <script setup>
 import LocaleText from "@/components/text/localeText.vue";
 import {onMounted, ref} from "vue";
-import {fetchGet, fetchPost} from "@/utilities/fetch.js";
+import {fetchGet, fetchPost, fetchUpload} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import BackupGroup from "@/components/restoreConfigurationComponents/backupGroup.vue";
 import ConfirmBackup from "@/components/restoreConfigurationComponents/confirmBackup.vue";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
@@ -19,7 +20,7 @@ const selectedConfiguration = ref("");
 const isDragging = ref(false);
 
 onMounted(() => {
-    fetchGet("/api/getAllConfigurationBackup", {}, (res) => {
+    fetchGet(API.getAllConfigurationBackup, {}, (res) => {
         if (res.status) {
             backups.value = res.data;
         } else {
@@ -53,14 +54,9 @@ const handleUpload = async () => {
         const formData = new FormData();
         formData.append('files', selectedFile.value);
 
-        const response = await fetch('/api/uploadConfigurationBackup', {
-            method: 'POST',
-            body: formData,
-        });
+        const result = await fetchUpload(API.uploadConfigurationBackup, formData);
 
-        const result = await response.json();
-        
-        if (result.status) {
+        if (result && result.status) {
             // Clear file selection
             selectedFile.value = null;
             const fileInput = document.querySelector('input[type="file"]');
@@ -75,13 +71,12 @@ const handleUpload = async () => {
 
             // Immediately refresh backups list
             try {
-                const backupResponse = await fetch("/api/getAllConfigurationBackup");
-                const backupResult = await backupResponse.json();
-                
-                if (backupResult.status) {
+                const backupResult = await fetchGet(API.getAllConfigurationBackup);
+
+                if (backupResult && backupResult.status) {
                     backups.value = backupResult.data;
                 } else {
-                    throw new Error(backupResult.message || "Failed to refresh backup list");
+                    throw new Error((backupResult && backupResult.message) || "Failed to refresh backup list");
                 }
             } catch (refreshError) {
                 dashboardStore.newMessage(
@@ -106,17 +101,13 @@ const handleUpload = async () => {
 
 const refreshBackups = async () => {
     try {
-        console.log('Refreshing backups...');
-        const backupResponse = await fetch("/api/getAllConfigurationBackup");
-        const backupResult = await backupResponse.json();
-        console.log('Backup response:', backupResult);
+        const backupResult = await fetchGet(API.getAllConfigurationBackup);
         
-        if (backupResult.status) {
-            console.log('Setting backups data:', backupResult.data);
+        if (backupResult && backupResult.status) {
             backups.value = backupResult.data;
         } else {
-            console.error('Failed to refresh backups:', backupResult.message);
-            throw new Error(backupResult.message || "Failed to refresh backup list");
+            console.error('Failed to refresh backups:', backupResult && backupResult.message);
+            throw new Error((backupResult && backupResult.message) || "Failed to refresh backup list");
         }
     } catch (refreshError) {
         console.error('Error refreshing backups:', refreshError);
@@ -129,18 +120,11 @@ const refreshBackups = async () => {
 };
 
 const deleteBackup = (configurationName, backup) => {
-    console.log('Deleting backup:', {
-        configurationName: configurationName,
-        backupFileName: backup.filename
-    });
-    
-    fetchPost("/api/deleteConfigurationBackup", {
+    fetchPost(API.deleteConfigurationBackup, {
         configurationName: configurationName,
         backupFileName: backup.filename
     }, (res) => {
-        console.log('Delete backup response:', res);
         if (res.status) {
-            console.log('Refreshing backups after delete');
             refreshBackups();
             dashboardStore.newMessage("Server", "Backup deleted", "success")
         } else {

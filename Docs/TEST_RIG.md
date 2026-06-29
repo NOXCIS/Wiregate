@@ -1,0 +1,236 @@
+# WireGate Test Harness — Documentation
+
+WireGate's test suites run against the **live docker-compose stack**, not a
+bespoke spawned container fleet. The production `docker-compose.yml` plus a thin
+`docker-compose.test.yml` overlay (which adds the test sidecars) bring up the
+real `wiregate` image exactly as it ships; the suites then drive its API,
+inspect its container state, and exercise real WireGuard tunnels through a
+client sidecar.
+
+---
+
+## Table of Contents
+
+- [Overview](#overview)
+- [CI/CD pipeline](#cicd-pipeline)
+- [Quick Start](#quick-start)
+- [The test overlay](#the-test-overlay)
+- [Test scripts reference](#test-scripts-reference)
+- [Environment variables](#environment-variables)
+- [Tier-3 infrastructure suite](#tier-3-infrastructure-suite)
+- [Reports](#reports)
+- [Troubleshooting](#troubleshooting)
+
+---
+
+## Overview
+
+```mermaid
+flowchart LR
+  runner[run_all_tests.sh] -->|compose up -d| stack
+  subgraph stack [docker-compose.yml + docker-compose.test.yml]
+    wg[wiregate :6060]
+    pg[postgres]
+    rd[redis]
+    mp[wiregate-test-mailpit]
+    ld[wiregate-test-ldap]
+    cl[wiregate-test-client]
+    nb["wiregate-node-b (profile: mesh)"]
+  end
+  runner -->|wait /api/health, auth via .env| wg
+  runner -->|run test_*.sh + rigs| wg
+```
+
+Design principles (unchanged from the previous harness, minus the ephemeral
+image build):
+
+| Principle | What it means |
+|-----------|---------------|
+| **Live container** | Suites run against the real compose stack on `:6060`. Credentials come from `.env` (`WGD_USER` / `WGD_PASS`). No ephemeral image build, no bespoke fleet. |
+| **No `jq`** | Every request is issued with raw `curl`; responses are inspected via HTTP status + `grep`/`sed` on the raw body (`scripts/test_helpers.sh`). |
+| **Full request/response logging** | Every exchange is appended to `test-results/logs/<suite>.log`. |
+| **Strict assertions** | Helpers assert exact behavior. Endpoints whose verdict depends on the environment use `assert_well_formed` (200 + valid status). |
+| **Self-sufficient suites** | Suites that need a configuration/peer create and clean up their own. |
+
+---
+
+## CI/CD pipeline
+
+GitLab CI (`.gitlab-ci.yml`) runs lint, Docker build, unit tests, and **simple-mode**
+API suites on every merge request. Scale mode, benchmarks, and stress/hammer jobs are
+manual or scheduled so a push never triggers multi-hour load tests.
+
+See **[CI.md](CI.md)** for stage-to-script mapping, runner requirements (privileged
+Docker + DinD), artifact paths, and how to trigger manual hammer/mesh jobs.
+
+---
+
+## Quick Start
+
+```bash
+# Run the whole API suite against the live stack. The runner brings the stack
+# up (building the image), waits for /api/health, runs every test_*.sh suite,
+# aggregates the JSON reports, and LEAVES THE STACK RUNNING.
+bash scripts/tests/run_all_tests.sh
+
+# Tear the stack down when you're done:
+docker compose -f docker-compose.yml -f docker-compose.test.yml down -v
+```
+
+Run a single suite against the already-running stack:
+
+```bash
+NO_LIFECYCLE=1 bash scripts/tests/test_peers.sh
+```
+
+Real-tunnel and mesh rigs:
+
+```bash
+bash scripts/multi_client_test.sh                 # real WireGuard tunnels via the client sidecar
+bash scripts/mesh_server_test.sh                  # mesh API surface (single live node)
+COMPOSE_PROFILES=mesh bash scripts/mesh_server_test.sh   # + cross-node end-to-end (node-b)
+bash scripts/integration_test.sh                  # frontend + core API + CRUD smoke
+```
+
+---
+
+## The test overlay
+
+`docker-compose.test.yml` is merged on top of the production compose file and
+only adds services to the existing `private_network`:
+
+| Service / container | IP | Purpose |
+|---------------------|----|---------|
+| `wiregate-test-mailpit` | `10.2.0.6` | Real SMTP + HTTP API for the email group |
+| `wiregate-test-ldap` | `10.2.0.7` | Seeded OpenLDAP for the LDAP group |
+| `wiregate-test-client` | `10.2.0.10` | WireGuard-capable client (`wg`, `iperf3`) for tunnel / rate-limit tests |
+| `wiregate-node-b` | `10.2.0.8` | Optional 2nd node for mesh E2E (profile `mesh`, dashboard `:6061`, DB `wiregate_b`) |
+
+The live `wiregate` container resolves the sidecars by hostname over the compose
+network, so the suites' default `WG_TEST_MAILPIT` / `WG_TEST_LDAP` names just
+work. The `mesh` profile node is opt-in:
+
+```bash
+COMPOSE_PROFILES=mesh docker compose -f docker-compose.yml -f docker-compose.test.yml up -d
+```
+
+---
+
+## Test scripts reference
+
+| File | Purpose |
+|------|---------|
+| `scripts/tests/run_all_tests.sh` | Canonical runner: compose up the live stack, wait healthy, run every `test_*.sh`, aggregate reports, leave the stack up. |
+| `scripts/tests/test_*.sh` | Per-area API suites (auth, configs, peers, cps, backups, infra, mesh, rate_limit, …). |
+| `scripts/multi_client_test.sh` | Role-based configs + **real WireGuard tunnels** from the `wiregate-test-client` sidecar to the live server; verifies handshakes. |
+| `scripts/mesh_server_test.sh` | Mesh API surface against the live node; cross-node E2E when `COMPOSE_PROFILES=mesh`. |
+| `scripts/integration_test.sh` | Frontend SPA + core API + create→peer→delete CRUD smoke. |
+| `scripts/test_helpers.sh` | Shared jq-free request/assert library + compose lifecycle + client-sidecar helpers. |
+| `scripts/tests/test_rate_limit.sh` | traffic-weir rate-limit API + `tc` qdisc inspection against the live binary (optional iperf3 enforcement). |
+| `scripts/tests/test_async_load.sh` | Async concurrency benchmark (`scripts/benchmark_async_concurrency.py`): throughput + latency (p50/p95/p99) at ramping concurrency; informational, not pass/fail. |
+| `scripts/tests/traffic_weir/` | traffic-weir Rust unit and integration tests (independent of the live stack). |
+| `docker-compose.test.yml` | Test overlay (sidecars + optional mesh node). |
+| `Dockerfile.test-client` | Alpine client image with `wireguard-tools`, `amneziawg`, and `iperf3`. |
+
+---
+
+## Environment variables
+
+### Runner (`run_all_tests.sh`)
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `NO_LIFECYCLE` | `0` | Do not manage the stack; run against `TEST_APP_URL` as-is. |
+| `WG_TEARDOWN` | `0` | Tear the whole stack down on exit instead of leaving it up. |
+| `WG_TEST_PORT` | `6060` | Dashboard port. |
+| `TEST_USERNAME` / `TEST_PASSWORD` | `WGD_USER` / `WGD_PASS` from `.env` | Dashboard credentials. |
+| `TEST_INFRA` | `1` | Run the Tier-3 infra suite against the Mailpit + OpenLDAP sidecars. `SPOOF_INFRA` is honoured as a deprecated alias. |
+| `RUN_EMAIL_TESTS`, `RUN_LDAP_TESTS`, `RUN_TOR_TESTS`, `RUN_WEIR_TESTS`, `RUN_NUKE_TESTS`, `RUN_PING_TESTS`, `RUN_POOL_TESTS` | `0` | Opt-in groups in `test_infra.sh` (auto-enabled by `TEST_INFRA` when the matching sidecar/binary is available). |
+
+### Mesh / multi-client
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `COMPOSE_PROFILES=mesh` | unset | Enable the optional second node for cross-node mesh E2E. |
+| `WG_NODE_B_URL` | `https://localhost:6061` | Second node's dashboard. |
+| `RUN_WEIR_BANDWIDTH` | `0` | Attempt the iperf3 enforcement measurement in `test_rate_limit.sh`. |
+
+---
+
+## Tier-3 infrastructure suite
+
+With `TEST_INFRA=1` (the runner default) the compose overlay provides two real
+backing services so `scripts/tests/test_infra.sh` runs for real instead of
+skipping:
+
+- **Mailpit** (`wiregate-test-mailpit`) — a real SMTP server with an HTTP API,
+  started with `MP_SMTP_AUTH_ACCEPT_ANY=1` / `MP_SMTP_AUTH_ALLOW_INSECURE=1` so
+  WireGate's mandatory `smtplib.login()` succeeds over a plain connection.
+  `/api/email/send` completes a real SMTP transaction; the suite then queries
+  Mailpit's `/api/v1/messages` to confirm delivery.
+- **OpenLDAP** (`wiregate-test-ldap`) — seeded from
+  `scripts/tests/fixtures/ldap/bootstrap.ldif` (base `dc=wiregate,dc=local`,
+  admin `cn=admin,dc=wiregate,dc=local` / `adminpass`, `ou=users`, test account
+  `uid=wiregateuser` / `testpass`). The LDAP group exercises
+  `/api/testLDAPConnection`, the settings round-trip (asserting no
+  `bind_password` leak) and a real LDAP login through `/api/authenticate` in an
+  isolated session.
+
+Both sidecars carry compose healthchecks, so the runner only proceeds once they
+are ready.
+
+---
+
+## Reports
+
+- Per-suite JSON: `test-results/api-tests-<suite>.json`
+- Per-suite request/response logs: `test-results/logs/<suite>.log`
+- The runner aggregates pass/fail/skip counts directly from the JSON reports.
+
+---
+
+## Troubleshooting
+
+### Stack never becomes healthy
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.test.yml logs --tail 50 wiregate
+```
+
+Common causes: Postgres/Redis not yet healthy (the runner waits up to 180s),
+port `6060` already in use, or a bad value in `.env`.
+
+### Host port unreachable after recreate
+
+After `docker compose up --force-recreate`, the host neighbour table can keep
+an `INCOMPLETE` entry for the static compose IP (`10.2.0.3`) while the veth
+MAC changed.  Symptom: `curl https://127.0.0.1:6060/api/health` times out,
+but the container healthcheck passes and in-network probes succeed.
+
+Clear the stale entry (replace `br-…` with your compose bridge from
+`ip neigh show 10.2.0.3`):
+
+```bash
+sudo ip neigh del 10.2.0.3 dev br-XXXXXXXXXXXX
+curl -sk https://127.0.0.1:6060/api/health
+```
+
+This is a host/kernel ARP cache issue, not a WireGate application failure.
+
+### WireGuard handshake fails (multi_client / rate_limit)
+
+```bash
+docker exec wiregate wg show                 # server-side state
+docker exec wiregate-test-client wg show wg0 # client-side state
+```
+
+The client reaches the server as `wiregate:<listen-port>` over the compose
+network; the config's listen port must be inside the published `4430-4433/udp`
+range.
+
+### Rate-limit tests skip
+
+The rate-limit suite needs the `traffic-weir` binary in the live container
+(`/WireGate/traffic-weir`) and a kernel that supports the chosen `tc` scheduler.
+When either is absent the affected assertions `SKIP` with a reason rather than
+failing.

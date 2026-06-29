@@ -3,6 +3,7 @@ import LocaleText from "@/components/text/localeText.vue";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import {onMounted, ref} from "vue";
 import {fetchGet} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import QRCode from "qrcode";
 import {useRoute} from "vue-router";
 const emit = defineEmits(['close'])
@@ -20,7 +21,7 @@ const error = ref({
 
 onMounted(() => {
 	const route = useRoute();
-	fetchGet("/api/downloadPeer/"+route.params.id, {
+	fetchGet(API.downloadPeer(route.params.id), {
 		id: props.selectedPeer.id
 	}, (res) => {
 		if (res.status){

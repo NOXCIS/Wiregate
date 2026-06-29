@@ -2,6 +2,7 @@
 FastAPI Application for Wiregate
 Main FastAPI app with lifespan events for background threads
 """
+import asyncio
 import logging
 import secrets
 from contextlib import asynccontextmanager
@@ -10,7 +11,73 @@ from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 import os
 
+from .Config.Settings import settings
+
 logger = logging.getLogger(__name__)
+
+
+def _resolve_alembic_paths():
+    """Locate the Alembic migration scripts and (optional) alembic.ini.
+
+    Resolution must work in two very different layouts:
+
+    * Development / plain Python: scripts live next to this package at
+      ``<pkg>/migrations`` and ``alembic.ini`` sits in the source root.
+    * Production: the app is a Nuitka/PyInstaller onefile binary running with
+      CWD ``/WireGate``. Migration scripts are loaded by Alembic from the
+      filesystem (not imported), so they are shipped as plain files into
+      ``/WireGate/migrations`` with ``/WireGate/alembic.ini`` alongside.
+
+    Environment overrides (``WIREGATE_MIGRATIONS_DIR`` / ``WIREGATE_ALEMBIC_INI``)
+    take precedence. Returns ``(script_location, ini_path_or_None)``;
+    ``script_location`` is ``None`` if no migrations directory is found.
+    """
+    pkg_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # .../wiregate
+    src_dir = os.path.dirname(pkg_dir)
+    cwd = os.getcwd()
+
+    migrations_override = settings.wiregate_migrations_dir or None
+    script_candidates = [
+        migrations_override,
+        os.path.join(cwd, "migrations"),            # production image: /WireGate/migrations
+        os.path.join(pkg_dir, "migrations"),        # dev: Src/wiregate/migrations
+        os.path.join(cwd, "wiregate", "migrations"),
+    ]
+    script_location = next(
+        (p for p in script_candidates if p and os.path.isdir(p)), None
+    )
+
+    alembic_override = settings.wiregate_alembic_ini or None
+    ini_candidates = [
+        alembic_override,
+        os.path.join(cwd, "alembic.ini"),           # production image: /WireGate/alembic.ini
+        os.path.join(src_dir, "alembic.ini"),       # dev: Src/alembic.ini
+    ]
+    ini_path = next((p for p in ini_candidates if p and os.path.isfile(p)), None)
+
+    return script_location, ini_path
+
+
+def _run_alembic_upgrade_head() -> None:
+    """Apply Alembic migrations (fixed/global table schema) up to head.
+
+    Alembic is synchronous, so this is invoked from the async lifespan via a
+    thread executor. The target database (SQLite vs PostgreSQL) is selected
+    inside migrations/env.py from wiregate.modules.Config.
+    """
+    from alembic import command
+    from alembic.config import Config
+
+    script_location, ini_path = _resolve_alembic_paths()
+    if not script_location:
+        raise RuntimeError(
+            "Alembic migrations directory not found (looked for WIREGATE_MIGRATIONS_DIR, "
+            "<cwd>/migrations, <package>/migrations)"
+        )
+
+    cfg = Config(ini_path) if ini_path else Config()
+    cfg.set_main_option("script_location", script_location)
+    command.upgrade(cfg, "head")
 
 # Import only what we need for background threads (no Flask app needed)
 # Lazy import for PyInstaller compatibility - import when needed
@@ -63,8 +130,20 @@ async def lifespan(app: FastAPI):
     logger.info("FastAPI application starting up...")
     
     try:
-        # Run startup validation
-        from .StartupValidation import validate_startup_config
+        # Reclaim paths entrypoint.sh already fixed — wg-quick/awg-quick and bind
+        # mounts can reset ownership before Python reads configs or Amnezia paths.
+        from .Security.SecureCommand import async_fix_runtime_permissions
+        perm_result = await async_fix_runtime_permissions()
+        if perm_result.get('success'):
+            logger.info("✓ Runtime permissions reclaimed")
+        else:
+            logger.warning(
+                "Failed to reclaim runtime permissions: %s",
+                perm_result.get('error', perm_result.get('stderr', 'unknown')),
+            )
+
+        # Alembic runs from wiregate.py before uvicorn binds (see wiregate.py).
+        from .Security.StartupValidation import validate_startup_config
         validation_valid, validation_report = await validate_startup_config()
         
         if not validation_valid:
@@ -78,8 +157,8 @@ async def lifespan(app: FastAPI):
             logger.info("✓ Startup validation passed")
         
         # Initialize async database manager
-        from .DataBase.AsyncDataBaseManager import init_async_db
-        await init_async_db()
+        from .DataBase.Accessors import init_db
+        await init_db()
         logger.info("✓ Async database manager initialized")
         
         # Initialize deferred async components (ShareLinks, APIKeys)
@@ -91,10 +170,9 @@ async def lifespan(app: FastAPI):
             logger.warning(f"Failed to initialize PeerShareLinks: {e}")
         
         try:
-            from .DashboardConfig import DashboardConfig
-            if hasattr(DashboardConfig, 'APIKeyManager') and DashboardConfig.APIKeyManager:
-                await DashboardConfig.APIKeyManager.ensure_initialized()
-                logger.info("✓ APIKeyManager initialized")
+            from .Config.DashboardConfig import DashboardConfig
+            await DashboardConfig._api_key_manager.ensure_initialized()
+            logger.info("✓ APIKeyManager initialized")
         except Exception as e:
             logger.warning(f"Failed to initialize APIKeyManager: {e}")
         
@@ -119,12 +197,21 @@ async def lifespan(app: FastAPI):
         # Start background threads
         await startThreads()
         logger.info("✓ Background threads started")
+
+        from .CORE.WorkerCoordination import init_worker_coordination
+        if await init_worker_coordination():
+            logger.info("✓ Cross-worker Redis pub/sub coordination active")
         
         yield  # Application is running
         
     finally:
-        # Shutdown: stop async tasks and thread pools
+        # Shutdown: stop cross-worker coordination and async tasks
         logger.info("FastAPI application shutting down...")
+        try:
+            from .CORE.WorkerCoordination import shutdown_worker_coordination
+            await shutdown_worker_coordination()
+        except Exception as e:
+            logger.error(f"Error stopping worker coordination: {e}")
         try:
             await stopThreads()
             logger.info("✓ Background tasks and thread pools stopped")
@@ -140,8 +227,8 @@ async def lifespan(app: FastAPI):
         
         # Close async database connections
         try:
-            from .DataBase.AsyncDataBaseManager import get_async_db_manager
-            async_db = await get_async_db_manager()
+            from .DataBase.Accessors import get_db
+            async_db = await get_db()
             if hasattr(async_db, 'close_connections'):
                 await async_db.close_connections()
             logger.info("✓ Async database connections closed")
@@ -153,15 +240,74 @@ async def lifespan(app: FastAPI):
 fastapi_app = FastAPI(
     title="Wiregate Dashboard API",
     description="WireGuard VPN Management Dashboard with FastAPI",
-    version="2.5.1",
+    version="2.0.0",
     lifespan=lifespan,
     docs_url="/api/docs" if DASHBOARD_MODE == 'development' else None,
     redoc_url="/api/redoc" if DASHBOARD_MODE == 'development' else None,
     openapi_url="/api/openapi.json" if DASHBOARD_MODE == 'development' else None
 )
 
-# Generate secret key for session middleware
-SESSION_SECRET_KEY = secrets.token_urlsafe(64)
+def _load_or_create_session_secret() -> str:
+    """Return a STABLE session signing/encryption secret.
+
+    Session cookies are encrypted + signed with this key (see SessionMiddleware).
+    If the key changes between restarts, every previously issued cookie becomes
+    undecryptable and users are silently logged out (HTTP 401 on every request).
+    A freshly-generated-per-process key also breaks multi-worker deployments,
+    since each worker would sign with a different key.
+
+    Resolution order (first match wins):
+      1. ``SESSION_SECRET_KEY`` env var - lets operators pin the key explicitly
+         (recommended for HA / multi-replica deployments behind a load balancer).
+      2. A persisted key file in the DB volume - generated once with a strong
+         random value and reused on subsequent starts.
+      3. Ephemeral in-memory key - last-resort fallback if the file is unwritable
+         (logs a warning; sessions will not survive a restart in this case).
+    """
+    env_secret = os.getenv("SESSION_SECRET_KEY", "").strip()
+    if env_secret:
+        logger.info("Using session secret from SESSION_SECRET_KEY environment variable")
+        return env_secret
+
+    secret_path = os.path.join(settings.db_path, ".session_secret")
+
+    # Reuse an existing persisted key.
+    try:
+        if os.path.isfile(secret_path):
+            with open(secret_path, "r", encoding="utf-8") as fh:
+                existing = fh.read().strip()
+            if existing:
+                return existing
+    except OSError as exc:
+        logger.warning("Could not read persisted session secret (%s); will regenerate", exc)
+
+    # Generate and persist a new key (owner-only permissions).
+    new_secret = secrets.token_urlsafe(64)
+    try:
+        os.makedirs(settings.db_path, exist_ok=True)
+        try:
+            fd = os.open(secret_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            # Another worker won the race - adopt its key for consistency.
+            with open(secret_path, "r", encoding="utf-8") as fh:
+                existing = fh.read().strip()
+            if existing:
+                return existing
+            fd = os.open(secret_path, os.O_WRONLY | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(new_secret)
+        logger.info("Generated and persisted a new session secret at %s", secret_path)
+    except OSError as exc:
+        logger.warning(
+            "Could not persist session secret to %s (%s); "
+            "sessions will be invalidated on restart",
+            secret_path, exc,
+        )
+    return new_secret
+
+
+# Secret key for session middleware - persisted so sessions survive restarts.
+SESSION_SECRET_KEY = _load_or_create_session_secret()
 
 # Add middleware in reverse order (last added = first executed)
 # See Docs/ARCHITECTURE.md for detailed middleware execution order documentation

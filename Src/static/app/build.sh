@@ -1,4 +1,5 @@
 #!/bin/bash
+set -euo pipefail
 echo "Running vite build..."
 if vite build; then
   echo "Vite build successful."

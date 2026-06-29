@@ -4,7 +4,7 @@ from datetime import datetime
 import json
 import uuid
 
-from ..DataBase import  get_redis_manager, SQLiteDatabaseManager
+from ..DataBase.Accessors import get_db
 from .PeerJob import PeerJob
 from .PeerJobLogger import PeerJobLogger
 
@@ -22,8 +22,7 @@ class PeerJobs:
     async def _ensure_initialized(self):
         """Ensure database manager is initialized"""
         if not self._init_done:
-            self.db_manager = await get_redis_manager()
-            self._is_sqlite = isinstance(self.db_manager, SQLiteDatabaseManager)
+            self.db_manager = await get_db()
             await self._initialize_database()
             await self.__getJobs()
             self._init_done = True
@@ -32,14 +31,9 @@ class PeerJobs:
         """Initialize database tables for jobs"""
         try:
             # Ensure jobs table exists
-            if isinstance(self.db_manager, SQLiteDatabaseManager):
-                if not await self.db_manager.table_exists('PeerJobs'):
-                    logger.info("Creating PeerJobs table...")
-                    await self.db_manager.create_jobs_table()
-            else:
-                if not self.db_manager.table_exists('PeerJobs'):
-                    logger.info("Creating PeerJobs table...")
-                    self.db_manager.create_jobs_table()
+            if not await self.db_manager.table_exists('PeerJobs'):
+                logger.info("Creating PeerJobs table...")
+                await self.db_manager.create_jobs_table()
             logger.debug("PeerJobs table ready")
         except Exception as e:
             logger.error(f"Failed to initialize database: {e}")
@@ -54,14 +48,18 @@ class PeerJobs:
             return str(datetime.now().timestamp())
 
     async def __getJobs(self):
-        logger.debug(f"__getJobs called, clearing {len(self.Jobs)} existing jobs")
-        self.Jobs.clear()
+        logger.debug(f"__getJobs called, reloading from {len(self.Jobs)} existing jobs")
+        # Build the snapshot in a LOCAL list and swap it in atomically at the
+        # end.  The previous implementation cleared self.Jobs then appended in a
+        # loop; under concurrent saveJob/deleteJob calls those clear()/append
+        # operations interleaved, so the shared list accumulated duplicate jobs
+        # (each peer then appeared to own every job, and the scheduler ran the
+        # same job multiple times).  A single rebind is atomic in CPython, so a
+        # concurrent reader always sees a complete, consistent snapshot.
+        new_jobs: list[PeerJob] = []
         try:
             # Get all jobs from database
-            if isinstance(self.db_manager, SQLiteDatabaseManager):
-                records = await self.db_manager.get_all_records('PeerJobs')
-            else:
-                records = self.db_manager.get_all_records('PeerJobs')
+            records = await self.db_manager.get_all_records('PeerJobs')
             
             for record in records:
                 try:
@@ -76,11 +74,12 @@ class PeerJobs:
                         record.get('ExpireDate'),
                         record.get('Action')
                     )
-                    self.Jobs.append(job)
+                    new_jobs.append(job)
                 except Exception as e:
                     logger.warning(f"Failed to parse job record: {e}")
                     continue
             
+            self.Jobs = new_jobs
             logger.debug(f"Loaded {len(self.Jobs)} jobs from database")
         except Exception as e:
             logger.error(f"Error loading jobs: {e}")
@@ -106,6 +105,16 @@ class PeerJobs:
         for i, job in enumerate(matching_jobs):
             logger.debug(f"   Matching job {i+1}: {job.toJson()}")
         return matching_jobs
+
+    def _upsert_job_in_memory(self, job: PeerJob) -> None:
+        for idx, existing in enumerate(self.Jobs):
+            if existing.JobID == job.JobID:
+                self.Jobs[idx] = job
+                return
+        self.Jobs.append(job)
+
+    def _remove_job_from_memory(self, job_id: str) -> None:
+        self.Jobs = [j for j in self.Jobs if j.JobID != job_id]
 
     async def saveJob(self, Job: PeerJob) -> tuple[bool, list] | tuple[bool, str]:
         await self._ensure_initialized()
@@ -133,20 +142,24 @@ class PeerJobs:
                 'Action': Job.Action
             }
 
-            # Save to database
-            if isinstance(self.db_manager, SQLiteDatabaseManager):
+            # Save to database. An existing JobID is an update (the frontend
+            # re-sends the job with its JobID + CreationDate when editing), so
+            # we must UPDATE rather than INSERT — a plain insert violates the
+            # PeerJobs.JobID primary-key/unique constraint and the edit fails.
+            existing = await self.db_manager.get_record('PeerJobs', Job.JobID)
+            if existing:
+                await self.db_manager.update_record('PeerJobs', Job.JobID, job_data)
+            else:
                 await self.db_manager.insert_record('PeerJobs', Job.JobID, job_data)
-            else:
-                self.db_manager.insert_record('PeerJobs', Job.JobID, job_data)
 
-            # Log the action
-            if Job.CreationDate == datetime.now().strftime('%Y-%m-%d %H:%M:%S'):
-                await JobLogger.log(Job.JobID, Message=f"Job created: if {Job.Field} {Job.Operator} {Job.Value} then {Job.Action}")
-            else:
+            # Log the action (use DB presence, not CreationDate timestamp — the
+            # old second-equality check mis-labelled creates as updates).
+            if existing:
                 await JobLogger.log(Job.JobID, Message=f"Job updated: if {Job.Field} {Job.Operator} {Job.Value} then {Job.Action}")
+            else:
+                await JobLogger.log(Job.JobID, Message=f"Job created: if {Job.Field} {Job.Operator} {Job.Value} then {Job.Action}")
 
-            # Reload jobs
-            await self.__getJobs()
+            self._upsert_job_in_memory(Job)
 
             return True, [job for job in self.Jobs if job.JobID == Job.JobID]
 
@@ -160,23 +173,16 @@ class PeerJobs:
                 return False, "Job does not exist"
 
             # Check if job exists
-            if isinstance(self.db_manager, SQLiteDatabaseManager):
-                record = await self.db_manager.get_record('PeerJobs', Job.JobID)
-            else:
-                record = self.db_manager.get_record('PeerJobs', Job.JobID)
+            record = await self.db_manager.get_record('PeerJobs', Job.JobID)
             
             if record:
                 # Log the deletion before removing
                 await JobLogger.log(Job.JobID, Message="Job deleted by user")
                 
                 # Actually remove from database
-                if isinstance(self.db_manager, SQLiteDatabaseManager):
-                    await self.db_manager.delete_record('PeerJobs', Job.JobID)
-                else:
-                    self.db_manager.delete_record('PeerJobs', Job.JobID)
+                await self.db_manager.delete_record('PeerJobs', Job.JobID)
                 
-                # Reload jobs
-                await self.__getJobs()
+                self._remove_job_from_memory(Job.JobID)
                 
                 return True, []
             else:
@@ -189,20 +195,14 @@ class PeerJobs:
         await self._ensure_initialized()
         try:
             # Get all jobs for this configuration
-            if isinstance(self.db_manager, SQLiteDatabaseManager):
-                records = await self.db_manager.get_all_records('PeerJobs')
-            else:
-                records = self.db_manager.get_all_records('PeerJobs')
+            records = await self.db_manager.get_all_records('PeerJobs')
             
             updated_count = 0
             
             for record in records:
                 if record.get('Configuration') == ConfigurationName:
                     record['Configuration'] = NewConfigurationName
-                    if isinstance(self.db_manager, SQLiteDatabaseManager):
-                        await self.db_manager.update_record('PeerJobs', record.get('JobID'), record)
-                    else:
-                        self.db_manager.update_record('PeerJobs', record.get('JobID'), record)
+                    await self.db_manager.update_record('PeerJobs', record.get('JobID'), record)
                     updated_count += 1
 
             # Reload jobs
@@ -218,6 +218,23 @@ class PeerJobs:
         needToDelete = []
         
         logger.debug(f"Running {len(self.Jobs)} jobs")
+
+        # Prefetch peers once per configuration referenced by active jobs
+        peer_lookup: dict[str, dict[str, object]] = {}
+        for job in self.Jobs:
+            config_name = job.Configuration
+            if config_name in peer_lookup:
+                continue
+            c = Configurations.get(config_name)
+            if c is None:
+                peer_lookup[config_name] = {}
+                continue
+            try:
+                peers = await c.getPeersList()
+                peer_lookup[config_name] = {p.id: p for p in peers}
+            except Exception as e:
+                logger.warning(f"Failed to prefetch peers for {config_name}: {e}")
+                peer_lookup[config_name] = {}
         
         for job in self.Jobs:
             try:
@@ -230,7 +247,9 @@ class PeerJobs:
                 if job.Field == "weekly":
                     await self._runWeeklyJob(job, c)
                 else:
-                    should_delete = await self._runNonWeeklyJob(job, c)
+                    should_delete = await self._runNonWeeklyJob(
+                        job, c, peer_lookup.get(job.Configuration, {})
+                    )
                     if should_delete:
                         needToDelete.append(job)
                         
@@ -299,13 +318,17 @@ class PeerJobs:
             logger.error(f"Error in weekly job {job.JobID}: {e}")
             await JobLogger.log(job.JobID, False, f"Weekly job execution failed: {str(e)}")
     
-    async def _runNonWeeklyJob(self, job, configuration):
+    async def _runNonWeeklyJob(self, job, configuration, peer_lookup=None):
         """Handle non-weekly jobs (data usage, date-based)"""
         try:
-            f, fp = configuration.searchPeer(job.Peer)
-            if not f:
-                logger.warning(f"Peer {job.Peer} not found in configuration {configuration.Name}")
-                return True  # Delete job if peer doesn't exist
+            fp = None
+            if peer_lookup is not None:
+                fp = peer_lookup.get(job.Peer)
+            if fp is None:
+                f, fp = configuration.searchPeer(job.Peer)
+                if not f:
+                    logger.warning(f"Peer {job.Peer} not found in configuration {configuration.Name}")
+                    return True  # Delete job if peer doesn't exist
             
             if job.Field in ["total_receive", "total_sent", "total_data"]:
                 s = job.Field.split("_")[1]
@@ -336,6 +359,13 @@ class PeerJobs:
                     result = await configuration.restrictPeersAsync([fp.id])
                     # Handle both dict (FastAPI) and Flask response
                     s = result.get_json() if hasattr(result, 'get_json') else result
+                elif job.Action == "allow":
+                    # `allow` is a selectable action (and the UI default) but had
+                    # no handler here, so it always fell through to "Unknown
+                    # action" and never ran.  Mirror the restrict branch with the
+                    # unrestrict call.
+                    result = await configuration.allowAccessPeersAsync([fp.id])
+                    s = result.get_json() if hasattr(result, 'get_json') else result
                 elif job.Action == "delete":
                     result = await configuration.deletePeersAsync([fp.id])
                     # Handle both dict (FastAPI) and Flask response
@@ -343,11 +373,19 @@ class PeerJobs:
                 elif job.Action == "rate_limit":
                     try:
                         rates = json.loads(job.Value)
-                        success = fp.set_rate_limit(
+                        # Apply the limit through the same traffic-weir helper the
+                        # /set_peer_rate_limit route uses, so a scheduled rate_limit
+                        # job behaves identically to a manual one.  (The previous
+                        # code called a non-existent Peer.set_rate_limit, so this
+                        # action never actually worked.)
+                        from ..CORE.TrafficWeir import apply_peer_rate_limit
+                        success, message = await apply_peer_rate_limit(
+                            configuration, fp,
                             rates.get('upload_rate', 0),
-                            rates.get('download_rate', 0)
+                            rates.get('download_rate', 0),
+                            rates.get('scheduler_type', 'htb'),
                         )
-                        s = {"status": success, "message": "Rate limits applied successfully" if success else "Failed to apply rate limits"}
+                        s = {"status": success, "message": message}
                     except Exception as e:
                         s = {"status": False, "message": f"Failed to apply rate limits: {str(e)}"}
 
@@ -413,10 +451,7 @@ class PeerJobs:
             cutoff_date = datetime.now() - timedelta(days=max_age_days)
             cutoff_str = cutoff_date.strftime('%Y-%m-%d %H:%M:%S')
             
-            if isinstance(self.db_manager, SQLiteDatabaseManager):
-                records = await self.db_manager.get_all_records('PeerJobs')
-            else:
-                records = self.db_manager.get_all_records('PeerJobs')
+            records = await self.db_manager.get_all_records('PeerJobs')
             
             removed_count = 0
             
@@ -426,10 +461,7 @@ class PeerJobs:
                     
                     # Remove jobs older than cutoff date
                     if creation_date and creation_date < cutoff_str:
-                        if isinstance(self.db_manager, SQLiteDatabaseManager):
-                            await self.db_manager.delete_record('PeerJobs', record.get('JobID'))
-                        else:
-                            self.db_manager.delete_record('PeerJobs', record.get('JobID'))
+                        await self.db_manager.delete_record('PeerJobs', record.get('JobID'))
                         removed_count += 1
                         logger.debug(f" Removed expired job {record.get('JobID')} (created: {creation_date})")
                         
@@ -454,10 +486,7 @@ class PeerJobs:
             if not self.db_manager:
                 return {"error": "Database manager not available"}
             
-            if isinstance(self.db_manager, SQLiteDatabaseManager):
-                records = await self.db_manager.get_all_records('PeerJobs')
-            else:
-                records = self.db_manager.get_all_records('PeerJobs')
+            records = await self.db_manager.get_all_records('PeerJobs')
             
             stats = {
                 "total_jobs": len(records),

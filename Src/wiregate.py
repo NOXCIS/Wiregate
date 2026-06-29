@@ -13,8 +13,8 @@
 # limitations under the License.
 
 
-from wiregate.modules.DashboardConfig import DashboardConfig
-from wiregate.modules.SSLCertManager import get_ssl_certificates
+from wiregate.modules.Config.DashboardConfig import DashboardConfig
+from wiregate.modules.Config.SSLCertManager import get_ssl_certificates
 from wiregate.dashboard import stopThreads
 import logging
 import uvicorn
@@ -156,11 +156,31 @@ if __name__ == "__main__":
     logger.debug(f"[SSL] Certificate: {cert_path}")
     logger.debug(f"[SSL] Key: {key_path}")
     
-    # Import FastAPI app (lifespan events handle all initialization)
-    from wiregate.modules.App import fastapi_app as final_app
+    # Import FastAPI app; apply Alembic before uvicorn starts so migrations
+    # do not contend with lifespan SQLite connections under uvicorn's loop.
+    from wiregate.modules.App import _run_alembic_upgrade_head, fastapi_app as final_app
+
+    try:
+        _run_alembic_upgrade_head()
+        logger.info("✓ Database schema migrations applied (alembic upgrade head)")
+    except Exception as e:
+        logger.error(f"Alembic migration failed: {e}; lifespan will retry/fallback")
     
-    # Remove workers option to avoid Uvicorn warning/crash
-    if 'workers' in options:
-        del options['workers']
+    # Wiregate relies on in-memory singletons unless Redis pub/sub coordinates workers.
+    _workers = options.get('workers', 1)
+    if _workers and int(_workers) > 1:
+        from wiregate.modules.CORE.WorkerCoordination import sync_redis_available
+        if sync_redis_available():
+            logger.info(
+                "Multi-worker mode enabled (workers=%s) with Redis pub/sub coordination",
+                _workers,
+            )
+        else:
+            logger.warning(
+                "UVICORN workers=%s requires Redis for shared state; falling back to 1 worker",
+                _workers,
+            )
+            options['workers'] = 1
+
     # Start Uvicorn server
     uvicorn.run(final_app, **options)

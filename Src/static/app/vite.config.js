@@ -7,8 +7,23 @@ import {v1} from "uuid";
 import { vitePluginSri } from './vite-plugin-sri.js';
 
 export default defineConfig(({mode}) => {
-	// Check if DASHBOARD_MODE is set to 'prod'
-	const isProduction = process.env.DASHBOARD_MODE === 'production';
+	// Strip console/debugger from any production build. We honor BOTH the
+	// explicit DASHBOARD_MODE env (set by the Dockerfiles) and Vite's own
+	// build mode (`vite build` defaults to mode === 'production'), so a plain
+	// `vite build` / build.sh can never accidentally ship debug logs while the
+	// dev server (mode === 'development') keeps them.
+	//
+	// Set DEBUG_LOGS=true to keep ALL console output even in production builds.
+	// console.warn and console.error are ALWAYS preserved regardless of mode.
+	const isProduction = process.env.DASHBOARD_MODE === 'production' || mode === 'production';
+	const keepAllLogs = process.env.DEBUG_LOGS === 'true';
+
+	// Only drop debug-level logs in production (warn/error are always preserved).
+	// When keepAllLogs is set, nothing is stripped.
+	const dropConsole = isProduction && !keepAllLogs;
+	const pureFuncsToDrop = dropConsole
+		? ['console.log', 'console.info', 'console.debug']
+		: [];
 	
 	if (mode === 'electron'){
 		return {
@@ -28,9 +43,9 @@ export default defineConfig(({mode}) => {
 				minify: 'terser',
 				terserOptions: {
 					compress: {
-						drop_console: isProduction,
-						drop_debugger: isProduction,
-						pure_funcs: ['console.log', 'console.info', 'console.debug', 'console.warn']
+						drop_console: dropConsole,
+						drop_debugger: dropConsole,
+						pure_funcs: pureFuncsToDrop
 					}
 				},
 				rollupOptions: {
@@ -57,12 +72,12 @@ export default defineConfig(({mode}) => {
 		},
 		server:{
 			proxy: {
-				'/api': {
+				'^(/static/app/dist)?/api(/|$|\\?)': {
 					target: proxy.replace(/\/$/, ''), // Remove trailing slash
 					changeOrigin: true,
 					ws: true, // Enable WebSocket proxying
 					secure: false,
-					rewrite: (path) => path, // Don't rewrite the path
+					rewrite: (path) => path.replace(/^\/static\/app\/dist/, ''),
 					configure: (proxy, _options) => {
 						proxy.on('error', (err, _req, _res) => {
 							console.log('Vite proxy error:', err);
@@ -81,9 +96,9 @@ export default defineConfig(({mode}) => {
 			minify: 'terser',
 			terserOptions: {
 				compress: {
-					drop_console: isProduction,
-					drop_debugger: isProduction,
-					pure_funcs: ['console.log', 'console.info', 'console.debug', 'console.warn']
+					drop_console: dropConsole,
+					drop_debugger: dropConsole,
+					pure_funcs: pureFuncsToDrop
 				}
 			},
 			rollupOptions: {

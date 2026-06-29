@@ -1,0 +1,103 @@
+# compiler: Tor Transport Plugin Binary Builder
+FROM debian:trixie-slim@sha256:4e401d95de7083948053197a9c3913343cd06b706bf15eb6a0c3ccd26f436a0e AS compiler
+ARG TARGETPLATFORM
+
+# Install dependencies with retry logic for network issues
+RUN set -eux; \
+    MAX_RETRIES=3; \
+    RETRY_COUNT=0; \
+    while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do \
+        apt-get update && \
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            git make bash build-essential linux-libc-dev upx-ucl curl jq \
+            ca-certificates && \
+        apt-get clean && \
+        break || \
+        (RETRY_COUNT=$((RETRY_COUNT+1)) && \
+         echo "Retry $RETRY_COUNT/$MAX_RETRIES: Package installation failed, retrying..." && \
+         sleep 2); \
+    done; \
+    if ! command -v curl > /dev/null || ! command -v git > /dev/null || ! command -v jq > /dev/null; then \
+        echo "ERROR: Critical packages not installed after $MAX_RETRIES attempts" && exit 1; \
+    fi; \
+    # Verify critical packages are properly installed and functional
+    curl --version && \
+    git --version
+
+# Install latest Go using the official JSON API (no hardcoded URL construction)
+RUN set -eux; \
+    case "${TARGETPLATFORM}" in \
+        "linux/amd64")  GO_OS="linux"; GO_ARCH="amd64"  ;; \
+        "linux/arm64")  GO_OS="linux"; GO_ARCH="arm64"  ;; \
+        "linux/arm/v6") GO_OS="linux"; GO_ARCH="armv6l" ;; \
+        "linux/arm/v7") GO_OS="linux"; GO_ARCH="armv6l" ;; \
+        *) echo "Unsupported platform: ${TARGETPLATFORM}" && exit 1 ;; \
+    esac; \
+    MAX_RETRIES=3; \
+    RETRY_COUNT=0; \
+    while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do \
+        GO_META=$(curl -sf "https://go.dev/dl/?mode=json") && \
+        GO_FILE=$(echo "$GO_META" | jq -r --arg os "$GO_OS" --arg arch "$GO_ARCH" \
+            'first(.[0].files[] | select(.os==$os and .arch==$arch and .kind=="archive")) | .filename') && \
+        GO_SHA256=$(echo "$GO_META" | jq -r --arg os "$GO_OS" --arg arch "$GO_ARCH" \
+            'first(.[0].files[] | select(.os==$os and .arch==$arch and .kind=="archive")) | .sha256') && \
+        [ -n "$GO_FILE" ] && [ -n "$GO_SHA256" ] && break || \
+        (RETRY_COUNT=$((RETRY_COUNT+1)) && echo "Retry $RETRY_COUNT/$MAX_RETRIES: Failed to resolve Go download" && sleep 2); \
+    done; \
+    if [ -z "$GO_FILE" ] || [ -z "$GO_SHA256" ]; then \
+        echo "ERROR: Failed to resolve Go download after $MAX_RETRIES attempts" && exit 1; \
+    fi; \
+    echo "Installing ${GO_FILE} for ${GO_OS}/${GO_ARCH}"; \
+    RETRY_COUNT=0; \
+    while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do \
+        TMP_TARBALL="$(mktemp /tmp/go.XXXXXX)" && \
+        curl -sfSL "https://go.dev/dl/${GO_FILE}" -o "$TMP_TARBALL" && \
+        echo "${GO_SHA256}  ${TMP_TARBALL}" | sha256sum -c --status && \
+        tar -C /usr/local -xzf "$TMP_TARBALL" && \
+        rm -f "$TMP_TARBALL" && \
+        break || \
+        (rm -f "$TMP_TARBALL"; RETRY_COUNT=$((RETRY_COUNT+1)); echo "Retry $RETRY_COUNT/$MAX_RETRIES: Failed to download/verify Go" && sleep 2); \
+    done; \
+    if [ ! -d "/usr/local/go" ]; then \
+        echo "ERROR: Failed to install Go after $MAX_RETRIES attempts" && exit 1; \
+    fi; \
+    /usr/local/go/bin/go version
+
+ENV PATH="/usr/local/go/bin:${PATH}"
+# Set Go to use all available CPUs
+ENV GOMAXPROCS=0
+WORKDIR /
+
+# Build lyrebird (obfs4)
+RUN git clone --depth=1 https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/lyrebird.git \
+    && cd lyrebird \
+    && go get -u ./... && go mod tidy \
+    && make -j$(nproc) build \
+    && upx --best --lzma lyrebird \
+    && echo "DONE LYREBIRD AKA OBFS4"
+
+# Build snowflake
+RUN git clone --depth=1 https://git.torproject.org/pluggable-transports/snowflake.git \
+    && cd snowflake/client \
+    && go get -u ./... && go mod tidy \
+    && CGO_ENABLED=0 go build -p $(nproc) -a -installsuffix cgo -ldflags="-s -w" \
+    && upx --best --lzma client \
+    && echo "DONE SNOWFLAKE"
+
+# Build webtunnel
+RUN git clone --depth=1 https://gitlab.torproject.org/tpo/anti-censorship/pluggable-transports/webtunnel.git \
+    && cd webtunnel/main/client \
+    && go get -u ./... && go mod tidy \
+    && CGO_ENABLED=0 go build -p $(nproc) -a -installsuffix cgo -ldflags="-s -w" \
+    && upx --best --lzma client \
+    && echo "DONE WEBTUNNEL"
+
+# Set executable permissions
+RUN chmod +x /lyrebird/lyrebird /webtunnel/main/client/client /snowflake/client/client
+
+# Final stage
+FROM scratch
+LABEL maintainer="NOXCIS"
+COPY --from=compiler /lyrebird/lyrebird /lyrebird
+COPY --from=compiler /webtunnel/main/client/client /webtunnel
+COPY --from=compiler /snowflake/client/client /snowflake

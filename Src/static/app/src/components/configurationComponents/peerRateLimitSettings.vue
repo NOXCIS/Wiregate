@@ -376,17 +376,11 @@ export default {
     async checkInterfaceScheduler() {
       try {
         const result = await this.wireguardStore.getInterfaceScheduler(this.configurationInfo.Name);
-        console.log('[DEBUG] Interface scheduler result:', result);
         
         this.interfaceLocked = result.locked;
         if (result.locked) {
           this.schedulerType = result.scheduler_type;
         }
-        
-        console.log('[DEBUG] Updated component state:', {
-          interfaceLocked: this.interfaceLocked,
-          schedulerType: this.schedulerType
-        });
         
       } catch (error) {
         console.error('[DEBUG] Error checking interface scheduler:', error);
@@ -395,14 +389,6 @@ export default {
       }
     },
     async setPeerRateLimit(interfaceName, peerKey, uploadRate, downloadRate, schedulerType) {
-      console.log('[DEBUG] Setting rate limit:', {
-        interface: interfaceName,
-        peer: peerKey,
-        upload: uploadRate,
-        download: downloadRate,
-        scheduler: this.interfaceLocked ? this.interfaceSchedulerType : schedulerType
-      });
-      
       try {
         await this.wireguardStore.setPeerRateLimit(
           interfaceName,

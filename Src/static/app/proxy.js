@@ -1,1 +1,1 @@
-export const proxy = "http://localhost:8090/"
+export const proxy = "https://localhost:6060/"

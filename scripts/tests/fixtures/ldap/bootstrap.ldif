@@ -1,0 +1,24 @@
+# WireGate test OpenLDAP bootstrap.
+#
+# Auto-imported by osixia/openldap from the custom bootstrap LDIF directory.
+# The base DN (dc=wiregate,dc=local) and admin (cn=admin) are created by the
+# image from LDAP_DOMAIN / LDAP_ADMIN_PASSWORD; this file adds the users OU and
+# one test account used by the LDAP API tests.
+#
+# Test user: uid=wiregateuser, password "testpass" (cleartext compare on bind).
+
+dn: ou=users,dc=wiregate,dc=local
+objectClass: organizationalUnit
+ou: users
+
+dn: uid=wiregateuser,ou=users,dc=wiregate,dc=local
+objectClass: inetOrgPerson
+objectClass: organizationalPerson
+objectClass: person
+objectClass: top
+uid: wiregateuser
+cn: WireGate Test User
+sn: User
+givenName: WireGate
+mail: wiregateuser@wiregate.local
+userPassword: testpass

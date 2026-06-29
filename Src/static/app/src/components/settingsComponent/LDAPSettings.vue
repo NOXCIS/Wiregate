@@ -112,6 +112,7 @@
 
 <script>
 import {fetchGet, fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import LocaleText from "@/components/text/localeText.vue";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 
@@ -147,7 +148,7 @@ export default {
 	async mounted() {
 		try {
 			await new Promise((resolve, reject) => {
-				fetchGet('/api/getLDAPSettings', undefined, (response) => {
+				fetchGet(API.getLDAPSettings, undefined, (response) => {
 					if (response && response.status !== undefined) {
 						if (response.status) {
 							this.settings = { ...this.settings, ...response.data }
@@ -171,7 +172,7 @@ export default {
 			this.testing = true
 			try {
 				await new Promise((resolve, reject) => {
-					fetchPost('/api/testLDAPConnection', this.settings, (response) => {
+					fetchPost(API.testLDAPConnection, this.settings, (response) => {
 						if (response && response.status !== undefined) {
 							if (response.status) {
 								this.store.newMessage('LDAP Connection Test', 
@@ -196,7 +197,7 @@ export default {
 			this.saving = true
 			try {
 				await new Promise((resolve, reject) => {
-					fetchPost('/api/saveLDAPSettings', this.settings, (response) => {
+					fetchPost(API.saveLDAPSettings, this.settings, (response) => {
 						if (response && response.status !== undefined) {
 							if (response.status) {
 								this.store.newMessage('LDAP Settings', 

@@ -2,6 +2,7 @@
 import LocaleText from "@/components/text/localeText.vue";
 import CodeEditor from "@/utilities/simple-code-editor/CodeEditor.vue";
 import {fetchGet, fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import {useRoute} from "vue-router";
 import {ref} from "vue";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
@@ -14,7 +15,7 @@ const error = ref(false)
 const errorMessage = ref("")
 
 const getRaw = async () => {
-	await fetchGet('/api/getConfigurationRawFile', {
+	await fetchGet(API.getConfigurationRawFile, {
 		configurationName: route.params.id
 	}, (res) => {
 		content.value = res.data.content
@@ -28,7 +29,7 @@ const saving = ref(false)
 
 const saveRaw = async () => {
 	saving.value = true
-	await fetchPost('/api/updateConfigurationRawFile', {
+	await fetchPost(API.updateConfigurationRawFile, {
 		configurationName: route.params.id,
 		rawConfiguration: content.value
 	}, (res) => {

@@ -4,9 +4,10 @@
 
 | Version | Supported | Security Features |
 | ------- | --------- | ----------------- |
-| blowfish-beta-v3.0.0+ | ✅ | Full Security Suite |
-| sol-beta-v2.3.3+ | ✅ | Full Security Suite |
-| vidar (stable) | ✅ | Core Security Features |
+| orangutan-v2.0.0+ | ✅ | Full Security Suite (production V2) |
+| blowfish-beta-v3.0.0+ | ⚠️ | Legacy beta — upgrade to Orangutan |
+| sol-beta-v2.3.3+ | ⚠️ | Legacy beta — upgrade to Orangutan |
+| vidar (stable) | ❌ | Superseded by Orangutan V2 |
 | < vidar | ❌ | No longer supported |
 
 ## Security Features

@@ -1,0 +1,483 @@
+# WireGate Dockerfile - PyOxidizer Build (Non-Root, Debian/glibc)
+# ================================================================
+# Build with BuildKit for parallel stage execution:
+#   DOCKER_BUILDKIT=1 docker build -f Dockerfile.nonroot.PyOIDizer -t wiregate .
+#
+# This variant uses Debian (glibc) for Python build and final runtime
+# because PyOxidizer's `standalone_dynamic` flavor (needed for C extension
+# compilation via dlopen) is only available on glibc targets, not musl.
+#
+# For maximum parallelism, also set:
+#   DOCKER_BUILDKIT=1 BUILDKIT_STEP_LOG_MAX_SIZE=50000000 docker build ...
+
+# node: FRONTEND - Vite + Vue3 Builder with pnpm (Enhanced Security)
+##########################################################
+FROM --platform=${BUILDPLATFORM} node:iron-alpine3.23@sha256:658d0f63e501824d6c23e06d4bb95c71e7d704537c9d9272f488ac03a370d448 AS node
+ARG DASHBOARD_MODE=production
+WORKDIR /static/app
+
+# Pin pnpm via Corepack reading the `packageManager` field of
+# package.json.  The field includes a +sha512.<hex> integrity tag so
+# Corepack rejects a substituted pnpm tarball even on a hostile
+# registry.  We copy only package.json first so the Corepack activation
+# layer is cacheable independently of the rest of the source.
+COPY ./Src/static/app/package.json ./package.json
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+RUN corepack enable && corepack prepare --activate
+
+COPY ./Src/static /static
+ENV CI=true
+ENV DASHBOARD_MODE=${DASHBOARD_MODE}
+RUN pnpm install --frozen-lockfile && pnpm run build
+
+# base_dependencies: Python build dependencies on Debian (glibc)
+# ==============================================================
+# python:3.12-slim is Debian Bookworm (glibc).  Compiler toolchain and
+# library -dev headers are installed via apt-get so that PyOxidizer can
+# compile C extensions (cryptography, bcrypt, argon2-cffi, asyncpg, etc.)
+# from source at build time.
+#
+# NOTE: this stage installs ONLY the native build toolchain.  Unlike the
+# PyInstaller variant (Dockerfile.nonroot), there is no venv here: the
+# application's Python dependencies are resolved and installed by
+# PyOxidizer itself, into its embedded interpreter, via `exe.pip_install`
+# in pyoxidizer.bzl.  A venv install would be dead weight (the binary
+# never imports from it) and its `--require-hashes` gate would verify
+# cp312 wheels that never ship, since PyOxidizer's embedded Python is
+# 3.10 and pulls cp310 wheels.  The lockfile is copied in only so
+# PyOxidizer can read it at build time.
+##########################################################
+FROM python:3.12-slim@sha256:d764629ce0ddd8c71fd371e9901efb324a95789d2315a47db7e4d27e78f1b0e9 AS base_dependencies
+WORKDIR /build
+
+COPY ./Src/requirements.in ./Src/requirements.lock ./
+
+# Install the native build toolchain with apt-get.  The --mount cache
+# keeps .deb files across rebuilds for faster CI iterations.  These
+# headers/compilers are required because PyOxidizer compiles C extensions
+# (cryptography, bcrypt, argon2-cffi, asyncpg, etc.) from source during
+# its own pip_install.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        python3-pip build-essential zlib1g-dev libffi-dev \
+        libssl-dev libldap2-dev libpq-dev upx-ucl wget ccache \
+        rustc cargo linux-libc-dev pkg-config clang
+
+# pyoxidizer_base: Common PyOxidizer build environment (glibc)
+# ==============================================================
+# PyOxidizer embeds a self-contained Python interpreter into each
+# executable and resolves third-party dependencies from the hash-pinned
+# lockfile at build time.  On glibc/Debian, PyOxidizer distributes
+# manylinux wheels on PyPI so `pip install` works directly (unlike
+# Alpine/musl where the statically-linked tarball must be used).
+# The `standalone_dynamic` flavor in pyoxidizer.bzl enables dlopen for
+# C extension compilation.
+##########################################################
+FROM base_dependencies AS pyoxidizer_base
+WORKDIR /build
+
+# Install PyOxidizer via pip.  The --mount cache avoids re-downloading
+# the wheel on rebuilds.
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install --upgrade pip setuptools && \
+    pip install pyoxidizer==0.24.0 && \
+    pyoxidizer --version
+
+# Copy the PyOxidizer Starlark configuration that defines the wiregate
+# and vanguards build targets.  This file is described in detail in the
+# docstring at the top of pyoxidizer.bzl.
+COPY ./pyoxidizer.bzl /build/pyoxidizer.bzl
+
+# rust-builder: Rust build of healthcheck/torflux/traffic-weir/wg-tcp-tunnel.
+# Drops the old C++/Boost wgtcptunnel-builder stage; artefacts land under
+# /out with production names.
+##########################################################
+# TODO(supply-chain): pinned by version tag only, not by digest.  CI
+# should rewrite this to `rust:1.96.0-slim-trixie@sha256:<digest>` so the
+# build toolchain cannot be swapped under us on a hostile mirror.  See
+# SECURITY.md "Known residual risks".  Do not hand-edit a digest here.
+#
+# Debian/glibc base (matches the rest of this Dockerfile): the helper
+# binaries link against glibc just like the final runtime image, so no
+# musl cross-build is needed.  build-essential supplies cc/linker and
+# pkg-config covers any -sys crate probes (the prior Alpine step only
+# needed build-base + pkgconfig, so no -dev libs such as openssl are
+# required).
+FROM rust:1.96.0-slim-trixie AS rust-builder
+ARG TARGETPLATFORM
+
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        build-essential pkg-config && \
+    apt-get clean
+
+WORKDIR /src
+COPY ./Src/rust /src
+RUN cargo build --release \
+        --bin healthcheck --bin torflux --bin traffic-weir --bin wg-tcp-tunnel && \
+    mkdir -p /out && \
+    cp target/release/healthcheck   /out/healthcheck && \
+    cp target/release/torflux       /out/torflux && \
+    cp target/release/traffic-weir  /out/traffic-weir && \
+    cp target/release/wg-tcp-tunnel /out/wg-tcp-tunnel
+
+# pyoxidizer_wiregate: Build the wiregate dashboard binary (parallel stage 1)
+# ===========================================================================
+# PyOxidizer resolves dependencies from the hash-pinned lockfile, bundles
+# the wiregate/ package tree, and produces a single executable.
+# The source script `wiregate.py` is renamed to `wiregate/main.py` so
+# that absolute imports (`from wiregate.modules.App import ...`) continue
+# to resolve inside the packed executable.  A thin `wiregate/__main__.py`
+# shim forwards `python -m wiregate` to `wiregate.main` so that the
+# `if __name__ == '__main__':` guard fires.
+#
+# No --target-triple is passed: on glibc/Debian, PyOxidizer defaults to
+# the host target (e.g. x86_64-unknown-linux-gnu) which is exactly what
+# we want.
+#
+# policy.resources_location = "filesystem-relative:lib" tells PyOxidizer
+# to place extension modules on disk (via lib/) rather than in memory.
+# This is required for mypyc-compiled modules (pydantic-core) which do
+# not support in-memory loading.  The lib/ directory must be copied
+# alongside the executable so the runtime can find it.
+##########################################################
+FROM pyoxidizer_base AS pyoxidizer_wiregate
+
+# On glibc/Debian the standalone Python distribution defaults to gcc;
+# a minimal compiler override is sufficient.
+ENV CC=gcc CXX=g++ AR=ar
+
+WORKDIR /build
+
+# Copy wiregate source and create the __main__.py entry-point shim.
+# wiregate.py  -> wiregate/main.py       (keeps absolute imports working)
+# __main__.py  -> wiregate/__main__.py   (forwards to wiregate.main)
+COPY ./Src/wiregate /build/wiregate/
+COPY ./Src/wiregate.py /build/wiregate/main.py
+RUN printf 'import runpy\nif __name__ == "__main__":\n    runpy.run_module("wiregate.main", run_name="__main__")\n' \
+        > /build/wiregate/__main__.py
+
+# Build the wiregate executable, copy the PyOxidizer stdlib tree, then
+# pip-install third-party deps into site-packages for filesystem_importer.
+# Uses requirements.in (not the cp312 lockfile) so pip resolves Python 3.10
+# transitive deps such as async-timeout and exceptiongroup.
+RUN --mount=type=cache,target=/root/.cache/pyoxidizer \
+    --mount=type=cache,target=/root/.cache/pip \
+    pyoxidizer build --release wiregate && \
+    mkdir -p /build/dist/wiregate && \
+    cp build/*/release/wiregate/wiregate /build/dist/wiregate/ && \
+    PYTHON_LIB=$(find /root/.cache/pyoxidizer/python_distributions -type d -name "lib" -path "*/python/install/lib" 2>/dev/null | head -1) && \
+    if [ -n "$PYTHON_LIB" ]; then cp -r "$PYTHON_LIB" /build/dist/wiregate/; fi && \
+    PYO_ROOT=$(find /root/.cache/pyoxidizer/python_distributions -type d -path "*/python/install" 2>/dev/null | head -1) && \
+    if [ -n "$PYO_ROOT" ]; then \
+        PYO_PYTHON="$PYO_ROOT/bin/python3"; \
+        [ -x "$PYO_PYTHON" ] || PYO_PYTHON="$PYO_ROOT/bin/python3.10"; \
+        export CFLAGS="-I$PYO_ROOT/include/python3.10" CPPFLAGS="-I$PYO_ROOT/include/python3.10"; \
+        "$PYO_PYTHON" -m pip install --upgrade pip && \
+        "$PYO_PYTHON" -m pip install --prefer-binary -r /build/requirements.in \
+            --target /build/dist/wiregate/lib/python3.10/site-packages; \
+    fi && \
+    find /build/dist/wiregate/lib/python3.10/site-packages -maxdepth 1 \
+        \( -name pip -o -name "pip-*" -o -name setuptools -o -name "setuptools-*" \) \
+        -exec rm -rf {} + 2>/dev/null || true && \
+    mkdir -p /build/dist/wiregate/lib/python3.10 && \
+    cp -r /build/wiregate /build/dist/wiregate/lib/python3.10/
+
+# pyoxidizer_vanguards: Build the vanguards binary (parallel stage 2)
+# ===================================================================
+# Same approach as pyoxidizer_wiregate but for the much smaller vanguards
+# package.  vanguards.py is a one-liner that calls vanguards.main.main().
+##########################################################
+FROM pyoxidizer_base AS pyoxidizer_vanguards
+
+ENV CC=gcc CXX=g++ AR=ar
+
+WORKDIR /build
+
+# Copy vanguards source and create the __main__.py entry-point shim.
+# Unlike wiregate, the vanguards package already ships an upstream
+# `vanguards/main.py` that defines `main()`, so we must NOT overwrite it with
+# the Src/vanguards.py convenience wrapper (doing so makes main.py reference
+# its own missing `main` attribute).  We only add a __main__.py that imports
+# and calls the real entry point, so PyOxidizer's `vanguards.__main__`
+# run_module target boots correctly.
+COPY ./Src/vanguards /build/vanguards/
+RUN printf 'from vanguards.main import main\nif __name__ == "__main__":\n    main()\n' \
+        > /build/vanguards/__main__.py
+
+RUN --mount=type=cache,target=/root/.cache/pyoxidizer \
+    pyoxidizer build --release vanguards && \
+    mkdir -p /build/dist/vanguards && \
+    cp build/*/release/vanguards/vanguards /build/dist/vanguards/ && \
+    PYTHON_LIB=$(find /root/.cache/pyoxidizer/python_distributions -type d -name "lib" -path "*/python/install/lib" 2>/dev/null | head -1) && \
+    if [ -n "$PYTHON_LIB" ]; then cp -r "$PYTHON_LIB" /build/dist/vanguards/; fi && \
+    # Remove vulnerable pip/setuptools shipped with python-build-standalone
+    find /build/dist/vanguards/lib/python3.10/site-packages -maxdepth 1 \
+        \( -name pip -o -name "pip-*" -o -name setuptools -o -name "setuptools-*" \) \
+        -exec rm -rf {} + 2>/dev/null || true && \
+    mkdir -p /build/dist/vanguards/lib/python3.10 && \
+    cp -r /build/vanguards /build/dist/vanguards/lib/python3.10/
+
+# minimal-base: Minimal base image built from scratch (Debian/glibc)
+##########################################################
+FROM debian:trixie-slim AS utils_extractor
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        coreutils findutils gawk grep sed bash && \
+    apt-get clean
+
+SHELL ["/bin/bash", "-c"]
+
+RUN set -eux; \
+    ROOT=/tmp/rootfs; \
+    mkdir -p "$ROOT"/{bin,lib,lib64,etc,tmp,var/tmp,dev,proc,sys,run}; \
+    UTILS="sh bash mkdir chmod chown cp mv rm ln ls cat echo grep sed \
+           awk cut head tail sort uniq wc find id whoami test mknod"; \
+    for util in $UTILS; do \
+        path=$(which "$util" 2>/dev/null || find /usr/bin /bin -name "$util" -type f 2>/dev/null | head -1); \
+        [ -z "$path" ] && continue; \
+        cp "$path" "$ROOT/bin/"; \
+        ldd "$path" 2>/dev/null | while read -r line; do \
+            lib=$(echo "$line" | sed -n 's/.*=> \([^ ]*\) .*/\1/p'); \
+            [ -z "$lib" ] && lib=$(echo "$line" | awk '{print $1}'); \
+            [ -z "$lib" ] && continue; \
+            [ -f "$lib" ] || continue; \
+            mkdir -p "$ROOT$(dirname "$lib")"; \
+            cp -n "$lib" "$ROOT$lib" 2>/dev/null || true; \
+        done; \
+    done; \
+    if [ -f /lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 ]; then \
+        cp /lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 "$ROOT/lib/x86_64-linux-gnu/"; \
+    elif [ -f /lib64/ld-linux-x86-64.so.2 ]; then \
+        cp /lib64/ld-linux-x86-64.so.2 "$ROOT/lib64/"; \
+    fi; \
+    echo 'root:x:0:0:root:/root:/bin/sh' > "$ROOT/etc/passwd"; \
+    echo 'root:x:0:' > "$ROOT/etc/group"; \
+    echo 'root:*:0:0:99999:7:::' > "$ROOT/etc/shadow"; \
+    echo 'tor:x:1000:1000:tor:/var/lib/tor:/bin/false' >> "$ROOT/etc/passwd"; \
+    echo 'tor:x:1000:wiregate' >> "$ROOT/etc/group"; \
+    echo 'wiregate:x:1001:1001:WireGate User:/WireGate:/bin/sh' >> "$ROOT/etc/passwd"; \
+    echo 'wiregate:x:1001:' >> "$ROOT/etc/group"; \
+    echo 'wiregate:*:1001:0:99999:7:::' >> "$ROOT/etc/shadow"; \
+    chmod 755 "$ROOT/etc"; \
+    chmod 640 "$ROOT/etc/shadow"; \
+    chmod 1777 "$ROOT/tmp" "$ROOT/var/tmp"
+
+FROM scratch AS minimal-base
+COPY --from=utils_extractor /tmp/rootfs/ /
+
+# bedrock: Security-hardened minimal base (glibc, BusyBox-free)
+##########################################################
+FROM minimal-base AS bedrock
+RUN [ ! -e /dev/null ] && /bin/mknod /dev/null c 1 3 || true && \
+    [ ! -e /dev/zero ] && /bin/mknod /dev/zero c 1 5 || true && \
+    [ ! -e /dev/random ] && /bin/mknod /dev/random c 1 8 || true && \
+    [ ! -e /dev/urandom ] && /bin/mknod /dev/urandom c 1 9 || true && \
+    /bin/mkdir -p /dev/net && \
+    [ ! -e /dev/net/tun ] && /bin/mknod /dev/net/tun c 10 200 || true && \
+    /bin/chmod 666 /dev/null /dev/zero /dev/random /dev/urandom /dev/net/tun && \
+    /bin/chmod 755 /bin/sh
+
+# runtime-deps: Stage Debian runtime binaries & libraries for scratch
+##########################################################
+# Build a stub libsystemd.so.0 that exports no-op symbols.
+# tor links to libsystemd for readiness notification; the stub
+# avoids pulling the real libsystemd0 package which carries
+# systemd CVE baggage (CVE-2013-4392 et al. — daemon-only).
+FROM debian:trixie-slim AS systemd-stub
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        gcc libc6-dev && \
+    apt-get clean
+COPY scripts/systemd-stub.c scripts/systemd-stub.map /tmp/
+RUN gcc -shared -fPIC -o /tmp/libsystemd.so.0 /tmp/systemd-stub.c \
+    -Wl,-soname,libsystemd.so.0 \
+    -Wl,--version-script=/tmp/systemd-stub.map
+
+# runtime-deps: Stage Debian runtime binaries & libraries for scratch
+##########################################################
+FROM debian:trixie-slim AS runtime-deps
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        wireguard-tools iptables iproute2 kmod tzdata sudo tor tor-geoipdb \
+        ca-certificates net-tools bash openssl tini procps curl libpq5 && \
+    apt-get clean && \
+    ls -la /usr/share/tor/ && \
+    if [ -f /usr/share/tor/geoip ] && [ -f /usr/share/tor/geoip6 ]; then \
+        echo "GEOIP files found"; \
+    else \
+        echo "ERROR: GEOIP files missing!"; exit 1; \
+    fi
+
+SHELL ["/bin/bash", "-c"]
+
+RUN set -eux; \
+    ROOT=/tmp/runtime; \
+    mkdir -p "$ROOT"/{bin,sbin,usr/bin,usr/sbin,usr/share,etc,var/lib,var/log,dev,proc,sys,run,tmp,var/tmp}; \
+    mkdir -p "$ROOT/etc/sudoers.d" "$ROOT/etc/ssl/certs" "$ROOT/etc/tor"; \
+    BINS="/usr/bin/wg /usr/bin/wg-quick /usr/bin/sudo /usr/bin/tor \
+          /usr/sbin/iptables /usr/sbin/ip6tables /usr/sbin/iptables-restore /usr/sbin/ip6tables-restore \
+          /usr/sbin/modprobe /usr/sbin/lsmod /usr/sbin/ip /usr/sbin/tc \
+          /usr/bin/netstat /usr/bin/bash /usr/bin/hostname /usr/bin/sleep /usr/bin/date \
+          /usr/bin/stat /usr/bin/base64 /usr/bin/sync \
+          /usr/bin/readlink /usr/bin/od /usr/bin/tr /usr/bin/basename \
+          /usr/bin/tini /usr/bin/curl"; \
+    for bin in $BINS; do \
+        [ -f "$bin" ] || continue; \
+        mkdir -p "$ROOT$(dirname "$bin")"; \
+        cp "$bin" "$ROOT$bin"; \
+    done; \
+    for d in sbin bin; do \
+        mkdir -p "$ROOT/$d"; \
+        for f in "$ROOT/usr/$d"/*; do \
+            [ -f "$f" ] || continue; \
+            ln -sf "../usr/$d/$(basename "$f")" "$ROOT/$d/$(basename "$f")"; \
+        done; \
+    done; \
+    for libdir in /usr/lib /usr/libexec; do \
+        [ -d "$libdir" ] && cp -a "$libdir" "$ROOT$libdir"; \
+    done; \
+    # Replace libsystemd with our stub (removes systemd CVE baggage)
+    find "$ROOT/usr/lib" -name "libsystemd*" -o -name "libudev*" | xargs rm -f 2>/dev/null || true; \
+    mkdir -p "$ROOT/usr/lib/x86_64-linux-gnu" && \
+    cp -r /usr/share/zoneinfo   "$ROOT/usr/share/zoneinfo"; \
+    cp /etc/ssl/certs/ca-certificates.crt "$ROOT/etc/ssl/certs/"; \
+    cp -r /etc/tor              "$ROOT/etc/tor"; \
+    cp -r /usr/share/tor        "$ROOT/usr/share/tor"; \
+    cp /etc/sudoers             "$ROOT/etc/sudoers"; \
+    cp -r /etc/pam.d/.           "$ROOT/etc/pam.d/"; \
+    ln -s /usr/bin/tini "$ROOT/sbin/tini"; \
+    # PAM expects modules under /lib/.../security (usrmerge path);
+    # symlink so the Debian PAM config works in the scratch image.
+    mkdir -p "$ROOT/lib/x86_64-linux-gnu" && \
+    ln -s ../../../usr/lib/x86_64-linux-gnu/security "$ROOT/lib/x86_64-linux-gnu/security" 2>/dev/null || true; \
+    # Minimal PAM config for sudo - auth via sudoers NOPASSWD,
+    # session uses pam_permit to avoid needing limits.conf etc.
+    printf 'auth       sufficient   pam_permit.so\naccount    sufficient   pam_permit.so\nsession    sufficient   pam_permit.so\n' > "$ROOT/etc/pam.d/sudo"; \
+    mkdir -p "$ROOT/WireGate" "$ROOT/etc/wireguard" "$ROOT/etc/amnezia/amneziawg"
+
+# Final stage: FROM scratch (Debian/glibc, non-root)
+##########################################################
+FROM bedrock AS final
+
+LABEL org.opencontainers.image.title="WireGate" \
+      org.opencontainers.image.description="WireGate non-root server image (PyOxidizer/glibc build)" \
+      org.opencontainers.image.vendor="NOXCIS" \
+      org.opencontainers.image.authors="NOXCIS" \
+      org.opencontainers.image.source="https://github.com/NOXCIS/WireGate" \
+      org.opencontainers.image.url="https://wiregate.org" \
+      org.opencontainers.image.licenses="Apache-2.0"
+
+ENV TZ=UTC
+ENV WGD_CONF_PATH="/etc/wireguard"
+RUN /bin/mkdir -p /WireGate /etc/wireguard /var/lib/tor /var/log/tor /proc /sys /dev/pts /dev/net && \
+    [ ! -e /dev/net/tun ] && /bin/mknod /dev/net/tun c 10 200 || true && \
+    /bin/chmod 666 /dev/net/tun && \
+    /bin/ln -sf /bin/bash /bin/sh
+
+WORKDIR /WireGate
+
+COPY --from=runtime-deps /tmp/runtime/ /
+COPY --from=systemd-stub /tmp/libsystemd.so.0 /usr/lib/x86_64-linux-gnu/libsystemd.so.0
+
+RUN /bin/chmod u+s /usr/bin/sudo && \
+    /bin/echo "#includedir /etc/sudoers.d" >> /etc/sudoers && \
+    /bin/echo "Defaults:wiregate !requiretty" > /etc/sudoers.d/wiregate && \
+    /bin/echo "Defaults:wiregate !use_pty" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "Defaults:wiregate secure_path=\"/WireGate/sbin:/usr/sbin:/sbin:/usr/bin:/bin\"" >> /etc/sudoers.d/wiregate && \
+    # Network plane: bare ip/iptables/tc grants removed.  `ip` operations
+    # go through the scoped ip-netlink.sh helper; iptables calls come from
+    # hook scripts executed as root by run-wg-hook.sh (which validates
+    # paths before execution).  traffic-weir invokes tc internally via
+    # its own sudo grant.
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/ip-netlink.sh *" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/run-wg-hook.sh *" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /sbin/modprobe sch_hfsc, /sbin/modprobe amneziawg, /sbin/modprobe wireguard" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /sbin/lsmod" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /usr/bin/wg, /usr/bin/awg, /usr/bin/wg-quick, /usr/bin/awg-quick" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/traffic-weir" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/torflux" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/fix-permissions.sh" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/fix-config-perms.sh *" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/link-awg-config.sh *" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/kill-dashboard.sh *" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/clean-tor-log.sh" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/init-tor-dirs.sh" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/chmod-conf-path.sh" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/wg-quick-up.sh *" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/wg-quick-down.sh *" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/publish-tor-config.sh main, /WireGate/sbin/publish-tor-config.sh dns" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(root) NOPASSWD: /WireGate/sbin/cat-tor-config.sh main, /WireGate/sbin/cat-tor-config.sh dns" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(tor) NOPASSWD: /usr/bin/tor, /usr/sbin/tor" >> /etc/sudoers.d/wiregate && \
+    /bin/echo "wiregate ALL=(tor) NOPASSWD: /WireGate/vanguards" >> /etc/sudoers.d/wiregate && \
+    /bin/chmod 440 /etc/sudoers.d/wiregate
+
+RUN echo "Verifying GEOIP files:" && ls -la /usr/share/tor/ && \
+    if [ -f /usr/share/tor/geoip ] && [ -f /usr/share/tor/geoip6 ]; then \
+        echo "GEOIP OK"; \
+    else \
+        echo "ERROR: GEOIP files missing!"; exit 1; \
+    fi
+
+COPY --chown=wiregate:wiregate ./Src/iptable-rules /WireGate/iptable-rules
+COPY --chown=wiregate:wiregate --chmod=+x ./Src/wiregate.sh ./Src/entrypoint.sh /WireGate/
+COPY --chown=wiregate:wiregate --chmod=+x ./Src/sbin /WireGate/sbin
+COPY --chown=wiregate:wiregate ./Src/dnscrypt /WireGate/dnscrypt
+COPY --chown=wiregate:wiregate --chmod=+x ./Src/audit_shell.sh /WireGate/audit_shell.sh
+COPY --chown=wiregate:wiregate ./configs/cps_patterns /WireGate/configs/cps_patterns
+
+COPY --from=node /static/app/dist /WireGate/static/app/dist
+COPY --from=node /static/app/public /WireGate/static/app/public
+COPY --from=node /static/locale /WireGate/static/locale
+
+# TODO(supply-chain): pin noxcis/*-bins by digest in CI (see SECURITY.md).
+COPY --chmod=+x --from=tor-bins-deb:latest /lyrebird /webtunnel /snowflake /usr/local/bin/
+RUN mv /usr/local/bin/lyrebird /usr/local/bin/obfs4
+COPY --chmod=+x --from=awg-bins-deb:latest /amneziawg-go /awg /awg-quick /usr/bin/
+
+# Wiregate binary + Python stdlib + site-packages (includes wiregate source in lib/python3.10/)
+COPY --chown=wiregate:wiregate --chmod=+x --from=pyoxidizer_wiregate /build/dist/wiregate/ /WireGate/
+COPY ./Src/wiregate/migrations /WireGate/migrations
+COPY ./Src/alembic.ini /WireGate/alembic.ini
+# Vanguards: the binary reuses wiregate's shared lib/ (stdlib + site-packages,
+# which already includes vanguards' `stem` dependency), so we skip the ~130 MB
+# stdlib duplicate.  We DO need the vanguards package tree itself, because the
+# embedded interpreter resolves its `vanguards.__main__` entry point from
+# lib/python3.10/ — wiregate's lib only ships the `wiregate` package.
+COPY --chown=wiregate:wiregate --chmod=+x --from=pyoxidizer_vanguards /build/dist/vanguards/vanguards /WireGate/
+COPY --chown=wiregate:wiregate --from=pyoxidizer_vanguards /build/dist/vanguards/lib/python3.10/vanguards /WireGate/lib/python3.10/vanguards
+COPY --chown=wiregate:wiregate --chmod=+x --from=rust-builder /out/torflux      /WireGate/torflux
+COPY --chown=wiregate:wiregate --chmod=+x --from=rust-builder /out/traffic-weir /WireGate/traffic-weir
+COPY --chown=wiregate:wiregate --chmod=+x --from=rust-builder /out/healthcheck  /WireGate/healthcheck
+COPY --chown=wiregate:wiregate --chmod=+x --from=rust-builder /out/wg-tcp-tunnel /WireGate/wg-tcp-tunnel
+
+# Create runtime directories with correct ownership (--chown on COPY above
+# handles file ownership, so no need for chown -R on /WireGate)
+RUN /bin/mkdir -p /WireGate/db /WireGate/log /WireGate/SSL_CERT /etc/amnezia/amneziawg && \
+    /bin/chown wiregate:wiregate /WireGate && \
+    /bin/chmod -R 755 /WireGate/db /WireGate/log /WireGate/SSL_CERT && \
+    /bin/chmod -R 755 /WireGate/iptable-rules && \
+    /bin/chown -R wiregate:wiregate /etc/wireguard && \
+    /bin/chmod 775 /etc/wireguard && \
+    /bin/chown -R tor:tor /var/lib/tor /var/log/tor /etc/tor && \
+    /bin/chmod 750 /var/lib/tor && \
+    /bin/chmod 755 /var/log/tor /etc/tor && \
+    /bin/chown -R wiregate:wiregate /etc/amnezia/amneziawg && \
+    /bin/chmod 755 /etc/amnezia/amneziawg
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=180s --retries=3 CMD \
+    /WireGate/healthcheck --dashboard
+
+USER wiregate
+ENTRYPOINT ["/sbin/tini", "-g", "--", "/WireGate/entrypoint.sh"]
+STOPSIGNAL SIGTERM

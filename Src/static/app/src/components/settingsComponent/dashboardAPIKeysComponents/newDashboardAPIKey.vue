@@ -1,6 +1,7 @@
 <script>
 import dayjs from "dayjs";
 import {fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import VueDatePicker from "@vuepic/vue-datepicker";
 import LocaleText from "@/components/text/localeText.vue";
@@ -24,20 +25,15 @@ export default {
 		return {store};
 	},
 	mounted() {
-		console.log(this.newKeyData.ExpiredAt)
 	},
 	
 	methods: {
 		submitNewAPIKey(){
-			console.log('[newDashboardAPIKey] Submitting new API key request:', this.newKeyData);
 			this.submitting = true;
-			fetchPost('/api/newDashboardAPIKey', this.newKeyData, (res) => {
-				console.log('[newDashboardAPIKey] Response received:', res);
+			fetchPost(API.newDashboardAPIKey, this.newKeyData, (res) => {
 				if (res.status){
-					// Store the newly created key from the message field
 					this.createdKey = res.message || (res.data && res.data.find(k => k._isNew)?.Key);
 					this.keyCopied = false;
-					console.log('[newDashboardAPIKey] Success! Created key stored for one-time display');
 					// Don't close yet - show the key first
 				}else{
 					console.error('[newDashboardAPIKey] Error:', res.message);
@@ -73,7 +69,6 @@ export default {
 			this.$emit('close');
 		},
 		fixDate(date){
-			console.log(dayjs(date).format("YYYY-MM-DDTHH:mm:ss"))
 			return dayjs(date).format("YYYY-MM-DDTHH:mm:ss")
 		},
 		parseTime(modelData){

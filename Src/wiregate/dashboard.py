@@ -9,6 +9,8 @@ import asyncio
 from typing import Dict, Any, Optional, List
 from datetime import datetime
 
+import time
+
 logger = logging.getLogger(__name__)
 
 from wiregate.modules.Async import thread_pool, process_pool
@@ -16,18 +18,100 @@ from wiregate.modules.Core import Configurations
 from wiregate.modules.Jobs import AllPeerJobs
 
 
+class PeerDataCache:
+    """Lazy TTL cache for per-config WireGuard stats.  Only refreshes on read,
+    and only if the cached value is older than ttl_seconds.
+
+    Thread safety: uses an asyncio.Lock to guard the timestamp dict plus a
+    per-config _refreshing set to prevent duplicate concurrent refreshes of
+    the same config (closing the TOCTOU window between the staleness check
+    and the actual refresh)."""
+
+    def __init__(self, ttl_seconds: float = 5.0):
+        self._ttl = ttl_seconds
+        self._timestamps: Dict[str, float] = {}
+        self._refreshing: set = set()
+        self._lock = asyncio.Lock()
+
+    async def _needs_refresh(self, config_name: str) -> bool:
+        now = time.monotonic()
+        last = self._timestamps.get(config_name, 0)
+        return (now - last) >= self._ttl
+
+    async def refresh_if_stale(self, config) -> None:
+        """Refresh transfer/handshake/endpoint data for a config if the cache is stale.
+
+        Uses a double-checked locking pattern: checks staleness without the
+        lock first (fast path), then re-checks under the lock to avoid a
+        TOCTOU race where two callers both see a stale cache and both kick
+        off a refresh.  A per-config _refreshing set prevents two lock-
+        holders from refreshing the same config concurrently."""
+        name = config.Name
+
+        # A read-through stats cache must NEVER mutate interface state.
+        # refreshPeersStatsAsync (and legacy getPeers*Async wrappers) contain a
+        # self-healing side effect:
+        #     if not self.getStatus():
+        #         self.toggleConfiguration()
+        # which brings a DOWN interface UP.  The pre-optimization background
+        # poller avoided this by only ever polling already-up configs
+        # (active_configs = [c for c in Configurations.values() if c.getStatus()]).
+        # The on-demand cache replaced that loop but lost the filter, so a plain
+        # getWireguardConfigurationInfo call on a DOWN config silently toggled it
+        # UP — inverting the very next explicit toggleConfiguration() and breaking
+        # the AWG/WG toggle flow.  Restore the UP-only invariant here.
+        try:
+            if not config.getStatus():
+                return
+        except Exception:
+            return
+
+        # Fast path — avoid lock contention when cache is fresh
+        if not await self._needs_refresh(name):
+            return
+
+        async with self._lock:
+            # Double-check under lock (another caller may have already
+            # refreshed while we were waiting)
+            if not await self._needs_refresh(name):
+                return
+            if name in self._refreshing:
+                return  # Another coroutine is already refreshing this config
+            self._refreshing.add(name)
+
+        # Run the actual refresh outside the lock to allow concurrent reads
+        # for *different* configs
+        try:
+            if hasattr(config, 'refreshPeersStatsAsync'):
+                await config.refreshPeersStatsAsync()
+            elif hasattr(config, 'getPeersTransferAsync'):
+                await config.getPeersTransferAsync()
+            else:
+                await asyncio.to_thread(config.getPeersTransfer)
+        except Exception:
+            pass  # Individual method failures shouldn't block others
+
+        async with self._lock:
+            self._refreshing.discard(name)
+            self._timestamps[name] = time.monotonic()
+
+        if hasattr(config, 'invalidatePeers'):
+            config.invalidatePeers()
+
+
+# Create a module-level singleton
+_peer_data_cache = PeerDataCache(ttl_seconds=5.0)
+
+
+def get_peer_data_cache() -> PeerDataCache:
+    return _peer_data_cache
+
+
 # Global list to track async background tasks
 _background_tasks: List[asyncio.Task] = []
 
 # Track metrics for each background task
 _task_metrics: Dict[str, Dict[str, Any]] = {
-    'background_task_1': {
-        'iterations': 0,
-        'last_success': None,
-        'last_error': None,
-        'error_count': 0,
-        'start_time': None
-    },
     'background_task_2': {
         'iterations': 0,
         'last_success': None,
@@ -54,139 +138,46 @@ _task_metrics: Dict[str, Dict[str, Any]] = {
 from wiregate.modules.Metrics.decorators import track_task_execution
 from wiregate.modules.Logger import log_with_context
 
-@track_task_execution("background_task_1_wireguard_stats")
-async def backGroundThread() -> None:
-    """Async background task for WireGuard stats polling with parallel config processing"""
-    global Configurations
-    task_key = 'background_task_1'
-    _task_metrics[task_key]['start_time'] = datetime.utcnow().isoformat()
-    
-    logger.info("Background Task #1 Started (async)")
-    await asyncio.sleep(10)
-    
-    update_check_counter = 0
-    
-    while True:
+def _job_is_actionable(job, now: datetime) -> bool:
+    """Check if a job needs evaluation right now without needing peer data."""
+    # Check expiry
+    if job.ExpireDate:
         try:
-            # Get all active configurations
-            active_configs = [c for c in Configurations.values() if c.getStatus()]
-            
-            if active_configs:
-                # Process all configs in parallel for 3-5x performance improvement
-                await asyncio.gather(
-                    *[process_single_config(c) for c in active_configs],
-                    return_exceptions=True
-                )
-            
-            # Check for updates every hour (360 iterations * 10s = 1 hour)
-            update_check_counter += 1
-            if update_check_counter >= 360:
-                try:
-                    from .routes.utils_api import _background_update_check
-                    # Run in thread pool to avoid blocking async loop
-                    await asyncio.to_thread(_background_update_check)
-                    logger.debug("Update check completed")
-                except Exception as e:
-                    logger.error(f"Update check error: {str(e)}")
-                update_check_counter = 0
-            
-            # Update metrics on successful iteration
-            _task_metrics[task_key]['iterations'] += 1
-            _task_metrics[task_key]['last_success'] = datetime.utcnow().isoformat()
-            _task_metrics[task_key]['last_error'] = None
-                
-        except asyncio.CancelledError:
-            logger.info("Background Task #1 cancelled")
-            log_with_context(
-                logger, logging.INFO,
-                "Background task cancelled",
-                event_type="task_cancelled",
-                task_name="background_task_1_wireguard_stats"
-            )
-            break
-        except Exception as e:
-            _task_metrics[task_key]['error_count'] += 1
-            _task_metrics[task_key]['last_error'] = {
-                'message': str(e),
-                'type': type(e).__name__,
-                'timestamp': datetime.utcnow().isoformat()
-            }
-            logger.error(f"Background Task #1 unexpected error: {str(e)}")
-            log_with_context(
-                logger, logging.ERROR,
-                "Background task error",
-                event_type="task_error",
-                task_name="background_task_1_wireguard_stats",
-                error=str(e),
-                error_type=type(e).__name__
-            )
-        
-        await asyncio.sleep(10)
+            expire_dt = datetime.strptime(job.ExpireDate, "%Y-%m-%d %H:%M:%S")
+            if now > expire_dt:
+                return False
+        except (ValueError, TypeError):
+            pass
 
+    # Weekly jobs: always run so _runWeeklyJob can detect when a
+    # currently-restricted peer falls outside the schedule window
+    # and needs to be unrestricted (the pre-filter must not hide the
+    # job just because today is outside the window).
+    if job.Field == "weekly":
+        return True
 
-async def process_single_config(config: Any) -> None:
-    """Process a single config asynchronously for parallel execution with granular error handling"""
-    config_name = getattr(config, 'name', 'unknown')
-    
-    # Use async versions if available, otherwise fall back to thread pool
-    # Note: getPeersTransfer modifies database state, so we run it first
-    # to avoid race conditions with other methods
+    # Data-usage jobs: always potentially actionable (need peer data)
+    if job.Field in ("total_receive", "total_sent", "total_data"):
+        return True
+
+    # Date-based jobs: check if target date has arrived
     try:
-        if hasattr(config, 'getPeersTransferAsync'):
-            await config.getPeersTransferAsync()
-        else:
-            await asyncio.to_thread(config.getPeersTransfer)
-    except Exception as e:
-        logger.error(f"Error in getPeersTransfer for config {config_name}: {str(e)}")
-        log_with_context(
-            logger, logging.ERROR,
-            "Error in getPeersTransfer",
-            event_type="config_processing_error",
-            config_name=config_name,
-            method="getPeersTransfer",
-            error=str(e),
-            error_type=type(e).__name__
-        )
-        # Continue with other methods even if this one fails
-    
-    # Then run the other methods in parallel with individual error handling
-    methods = [
-        ('getPeersLatestHandshake', 
-         config.getPeersLatestHandshakeAsync if hasattr(config, 'getPeersLatestHandshakeAsync') 
-         else lambda: asyncio.to_thread(config.getPeersLatestHandshake)),
-        ('getPeersEndpoint',
-         config.getPeersEndpointAsync if hasattr(config, 'getPeersEndpointAsync')
-         else lambda: asyncio.to_thread(config.getPeersEndpoint)),
-        ('getPeersList',
-         lambda: config.getPeersList()),  # Already async, no need for to_thread
-        ('getRestrictedPeersList',
-         lambda: config.getRestrictedPeersList())  # Already async, no need for to_thread
-    ]
-    
-    # Execute all methods in parallel, but handle each exception individually
-    results = await asyncio.gather(
-        *[method() for _, method in methods],
-        return_exceptions=True
-    )
-    
-    # Log individual method errors without affecting other methods
-    for (method_name, _), result in zip(methods, results):
-        if isinstance(result, Exception):
-            logger.error(f"Error in {method_name} for config {config_name}: {str(result)}")
-            log_with_context(
-                logger, logging.ERROR,
-                f"Error in {method_name}",
-                event_type="config_processing_error",
-                config_name=config_name,
-                method=method_name,
-                error=str(result),
-                error_type=type(result).__name__
-            )
+        target_dt = datetime.strptime(job.Value, "%Y-%m-%d %H:%M:%S")
+        if job.Operator == "lgt" and now <= target_dt:
+            return False  # Not yet reached
+        if job.Operator == "lst" and now >= target_dt:
+            return False  # Already passed
+        if job.Operator == "eq" and now.date() != target_dt.date():
+            return False  # Not today
+    except (ValueError, TypeError):
+        return False  # Invalid date format, skip
+
+    return True
 
 
 @track_task_execution("background_task_2_peer_jobs")
 async def peerJobScheduleBackgroundThread() -> None:
-    """Async background task for peer job scheduling"""
+    """Async background task for peer job scheduling (narrowed: only active jobs)"""
     task_key = 'background_task_2'
     _task_metrics[task_key]['start_time'] = datetime.utcnow().isoformat()
     
@@ -195,11 +186,38 @@ async def peerJobScheduleBackgroundThread() -> None:
     
     while True:
         try:
-            await AllPeerJobs.runJob()
+            await AllPeerJobs._ensure_initialized()
+
+            # Find jobs that actually need evaluation right now
+            now = datetime.now()
+            actionable_jobs = []
+            for job in AllPeerJobs.Jobs:
+                if _job_is_actionable(job, now):
+                    actionable_jobs.append(job)
+
+            if actionable_jobs:
+                # Only refresh configs that have actionable jobs
+                affected_configs = set(j.Configuration for j in actionable_jobs)
+                for cfg_name in affected_configs:
+                    if cfg_name in Configurations:
+                        config = Configurations[cfg_name]
+                        await config.getPeersList()
+
+                # Run only the actionable jobs via swap-and-restore
+                original_jobs = AllPeerJobs.Jobs
+                AllPeerJobs.Jobs = actionable_jobs
+                try:
+                    await AllPeerJobs.runJob()
+                finally:
+                    # Reload full job list from DB (deletions may have already
+                    # called __getJobs, but we ensure consistency here)
+                    await AllPeerJobs._PeerJobs__getJobs()
+
             # Update metrics on successful iteration
             _task_metrics[task_key]['iterations'] += 1
             _task_metrics[task_key]['last_success'] = datetime.utcnow().isoformat()
             _task_metrics[task_key]['last_error'] = None
+
         except asyncio.CancelledError:
             logger.info("Background Task #2 cancelled")
             log_with_context(
@@ -336,10 +354,33 @@ async def websocketBroadcastThread() -> None:
     
     # Import WebSocket manager
     from wiregate.routes.core_api import get_ws_manager
+    from wiregate.routes.core._helpers import _get_cached_config_status
     
     # Track last broadcast data to only send on changes
     last_config_status = {}
     broadcast_counter = 0
+
+    async def _broadcast_traffic_for_config(name, config):
+        try:
+            await _peer_data_cache.refresh_if_stale(config)
+            peers = await config.getPeersList()
+            traffic_data = []
+            for peer in peers:
+                traffic_data.append({
+                    'id': peer.id,
+                    'cumu_receive': peer.cumu_receive if hasattr(peer, 'cumu_receive') else 0,
+                    'cumu_sent': peer.cumu_sent if hasattr(peer, 'cumu_sent') else 0,
+                    'latest_handshake': peer.latest_handshake if hasattr(peer, 'latest_handshake') else None
+                })
+
+            await ws_manager.broadcast('traffic_data', {
+                'type': 'traffic_data',
+                'configurationName': name,
+                'data': traffic_data,
+                'timestamp': datetime.utcnow().isoformat()
+            })
+        except Exception as e:
+            logger.debug(f"Error broadcasting traffic data for {name}: {e}")
     
     while True:
         try:
@@ -351,11 +392,15 @@ async def websocketBroadcastThread() -> None:
             if total_connections > 0:
                 # Broadcast configuration status every 2 seconds
                 if ws_manager.get_connection_count('configurations') > 0:
+                    configs_up = await _get_cached_config_status()
                     current_status = {}
-                    for name, config in Configurations.items():
+                    for name, is_up in configs_up.items():
+                        config = Configurations.get(name)
+                        if config is None:
+                            continue
                         try:
                             current_status[name] = {
-                                'Status': config.getStatus(),
+                                'Status': is_up,
                                 'Name': name,
                                 'ConnectedPeers': config.ConnectedPeers if hasattr(config, 'ConnectedPeers') else 0,
                                 'TotalReceive': config.TotalReceive if hasattr(config, 'TotalReceive') else 0,
@@ -422,28 +467,14 @@ async def websocketBroadcastThread() -> None:
                 
                 # Broadcast traffic data every 2 seconds
                 if ws_manager.get_connection_count('traffic_data') > 0:
-                    # Traffic data for active configurations
-                    for name, config in Configurations.items():
-                        if config.getStatus():
-                            try:
-                                peers = await config.getPeersList()
-                                traffic_data = []
-                                for peer in peers:
-                                    traffic_data.append({
-                                        'id': peer.id,
-                                        'cumu_receive': peer.cumu_receive if hasattr(peer, 'cumu_receive') else 0,
-                                        'cumu_sent': peer.cumu_sent if hasattr(peer, 'cumu_sent') else 0,
-                                        'latest_handshake': peer.latest_handshake if hasattr(peer, 'latest_handshake') else None
-                                    })
-                                
-                                await ws_manager.broadcast('traffic_data', {
-                                    'type': 'traffic_data',
-                                    'configurationName': name,
-                                    'data': traffic_data,
-                                    'timestamp': datetime.utcnow().isoformat()
-                                })
-                            except Exception as e:
-                                logger.debug(f"Error broadcasting traffic data for {name}: {e}")
+                    configs_up = await _get_cached_config_status()
+                    traffic_tasks = [
+                        _broadcast_traffic_for_config(name, config)
+                        for name, config in Configurations.items()
+                        if configs_up.get(name, False)
+                    ]
+                    if traffic_tasks:
+                        await asyncio.gather(*traffic_tasks, return_exceptions=True)
             
             # Update metrics
             broadcast_counter += 1
@@ -493,15 +524,13 @@ async def startThreads() -> None:
     
     # Create async background tasks
     loop = asyncio.get_running_loop()
-    task1 = loop.create_task(backGroundThread())
-    _background_tasks.append(task1)
     task2 = loop.create_task(peerJobScheduleBackgroundThread())
     _background_tasks.append(task2)
     task3 = loop.create_task(cpsAdaptationBackgroundThread())
     _background_tasks.append(task3)
     task4 = loop.create_task(websocketBroadcastThread())
     _background_tasks.append(task4)
-    logger.info("Async background tasks created (4 tasks including WebSocket broadcast)")
+    logger.info("Async background tasks created (3 tasks including WebSocket broadcast)")
 
 
 async def stopThreads() -> None:
@@ -537,9 +566,8 @@ def get_background_task_status() -> Dict[str, Any]:
     task_status: Dict[str, Any] = {}
     
     task_configs = [
-        (1, 'background_task_1', 'WireGuard Stats Polling'),
-        (2, 'background_task_2', 'Peer Job Scheduling'),
-        (3, 'background_task_3', 'CPS Pattern Adaptation')
+        (1, 'background_task_2', 'Peer Job Scheduling'),
+        (2, 'background_task_3', 'CPS Pattern Adaptation')
     ]
     
     for idx, task_key, task_name in task_configs:
@@ -575,4 +603,4 @@ def get_background_task_status() -> Dict[str, Any]:
 
 
 # Export what FastAPI needs
-__all__ = ['startThreads', 'stopThreads', 'get_background_task_status']
+__all__ = ['startThreads', 'stopThreads', 'get_background_task_status', 'PeerDataCache', 'get_peer_data_cache']

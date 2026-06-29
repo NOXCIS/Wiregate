@@ -21,15 +21,15 @@ GO_LDFLAGS = -X main.version=v1.0.0 -s -w
 PY_BUILDER ?= pyinstaller
 
 # Add Tor pluggable transports targets
-.PHONY: all install clean deps frontend go-deps python-deps go-bins py-bins nuitka-deps lyrebird snowflake webtunnel tor-plugins builder-deps
+.PHONY: all install clean deps frontend go-deps python-deps rust-bins py-bins nuitka-deps lyrebird snowflake webtunnel tor-plugins builder-deps
 
 # Update the 'all' target to include tor-plugins
 # Allow skipping tor-plugins with SKIP_TOR_PLUGINS=1
 ifeq ($(SKIP_TOR_PLUGINS),1)
-all: deps frontend go-bins py-bins
+all: deps frontend rust-bins py-bins
 	@echo "Skipping tor-plugins build (SKIP_TOR_PLUGINS=1)"
 else
-all: deps frontend go-bins py-bins tor-plugins
+all: deps frontend rust-bins py-bins tor-plugins
 endif
 
 # Install dependencies
@@ -167,7 +167,7 @@ python-deps:
 	@echo "Installing Python dependencies..."
 	python3 -m venv $(BUILD_DIR)/venv
 	$(BUILD_DIR)/venv/bin/pip install --upgrade pip
-	$(BUILD_DIR)/venv/bin/pip install -r $(WIREGATE_SRC)/requirements.txt
+	$(BUILD_DIR)/venv/bin/pip install --require-hashes --no-deps -r $(WIREGATE_SRC)/requirements.lock
 ifeq ($(PY_BUILDER),pyinstaller)
 	$(BUILD_DIR)/venv/bin/pip install pyinstaller
 endif
@@ -175,7 +175,7 @@ endif
 # Nuitka dependencies
 nuitka-deps: python-deps
 	@echo "Installing Nuitka and build tools..."
-	$(BUILD_DIR)/venv/bin/pip install nuitka ordered-set zstandard
+	$(BUILD_DIR)/venv/bin/pip install 'nuitka>=2.0' ordered-set zstandard
 	@echo "Installing C compiler and build tools for Nuitka..."
 	if grep -q "Alpine" /etc/os-release 2>/dev/null; then \
 		apk add --no-cache gcc g++ ccache patchelf clang || true; \
@@ -194,46 +194,20 @@ nuitka-deps: python-deps
 	fi
 	mkdir -p $(BUILD_DIR)/nuitka-cache
 
-# Build Go binaries
-go-bins: go-deps
-	@echo "Building Go binaries..."
-	mkdir -p $(BUILD_DIR)/torflux-build $(BUILD_DIR)/traffic_weir $(BUILD_DIR)/healthcheck
-	
-	# Copy Go source files
-	cp ./torflux/torflux.go $(BUILD_DIR)/torflux-build/
-	cp ./torflux/go.mod $(BUILD_DIR)/torflux-build/
-	cp -r ./traffic_weir/* $(BUILD_DIR)/traffic_weir/
-	cp -r ./healthcheck/* $(BUILD_DIR)/healthcheck/
-	
-	# Build torflux
-	cd $(BUILD_DIR)/torflux-build && \
-		export PATH="$(abspath $(BUILD_DIR))/go/bin:$$PATH" && \
-		go get -u ./... && go mod tidy && \
-		GOOS=linux GOARCH=$(GO_ARCH) CGO_ENABLED=0 go build \
-		-ldflags="$(GO_LDFLAGS)" \
-		-buildvcs=false \
-		-o ../torflux
-	
-	# Build traffic-weir
-	cd $(BUILD_DIR)/traffic_weir && \
-		export PATH="$(abspath $(BUILD_DIR))/go/bin:$$PATH" && \
-		go get -u ./... && go mod tidy && \
-		GOOS=linux GOARCH=$(GO_ARCH) CGO_ENABLED=0 go build \
-		-ldflags="$(GO_LDFLAGS)" \
-		-buildvcs=false \
-		-o ../traffic-weir
-	
-	# Build healthcheck
-	cd $(BUILD_DIR)/healthcheck && \
-		export PATH="$(abspath $(BUILD_DIR))/go/bin:$$PATH" && \
-		go get -u ./... && go mod tidy && \
-		GOOS=linux GOARCH=$(GO_ARCH) CGO_ENABLED=0 go build \
-		-ldflags="$(GO_LDFLAGS)" \
-		-buildvcs=false \
-		-o ../healthcheck-bin && \
-		cd .. && \
-		rm -rf healthcheck && \
-		mv healthcheck-bin healthcheck
+# Build the native binaries (healthcheck/torflux/traffic-weir/wg-tcp-tunnel).
+# These were ported from Go to Rust; the production Dockerfiles build them with
+# the same `cargo build` invocation. The old go-bins target (and its Go sources)
+# were removed once the port was complete. cargo is provided by builder-deps.
+rust-bins:
+	@echo "Building Rust binaries..."
+	cd $(WIREGATE_SRC)/rust && \
+		cargo build --release \
+		--bin healthcheck --bin torflux --bin traffic-weir --bin wg-tcp-tunnel
+	mkdir -p $(BUILD_DIR)
+	cp $(WIREGATE_SRC)/rust/target/release/torflux      $(BUILD_DIR)/torflux
+	cp $(WIREGATE_SRC)/rust/target/release/traffic-weir  $(BUILD_DIR)/traffic-weir
+	cp $(WIREGATE_SRC)/rust/target/release/healthcheck   $(BUILD_DIR)/healthcheck
+	cp $(WIREGATE_SRC)/rust/target/release/wg-tcp-tunnel  $(BUILD_DIR)/wg-tcp-tunnel
 
 # Build Python binaries
 ifeq ($(PY_BUILDER),nuitka)
@@ -255,13 +229,12 @@ py-bins: nuitka-deps
 		--onefile \
 		--standalone \
 		--follow-imports \
-		--assume-yes-for-downloads \
 		--output-dir=$(abspath $(BUILD_DIR))/dist \
 		--output-filename=wiregate \
 		--nofollow-import-to=pytest,test,unittest \
 		--python-flag=no_site \
 		--jobs=$$(nproc) \
-		wiregate.py
+		wiregate.py < /dev/null
 	
 	# Build vanguards binary with Nuitka
 	cd $(BUILD_DIR) && \
@@ -269,13 +242,12 @@ py-bins: nuitka-deps
 		--onefile \
 		--standalone \
 		--follow-imports \
-		--assume-yes-for-downloads \
 		--output-dir=$(abspath $(BUILD_DIR))/dist \
 		--output-filename=vanguards \
 		--nofollow-import-to=pytest,test,unittest \
 		--python-flag=no_site \
 		--jobs=$$(nproc) \
-		vanguards.py
+		vanguards.py < /dev/null
 else
 py-bins: python-deps
 	@echo "Building Python binaries with PyInstaller..."
@@ -298,6 +270,8 @@ py-bins: python-deps
 		--hidden-import=gunicorn.workers.sync \
 		--hidden-import=gunicorn.workers.gthread \
 		--hidden-import=wiregate.dashboard \
+		--hidden-import=wiregate.modules.DataBase.PostgresSync \
+		--collect-submodules=wiregate.modules.DataBase \
 		--distpath=$(abspath $(BUILD_DIR))/dist \
 		--name=wiregate \
 		wiregate.py
@@ -486,9 +460,15 @@ install: all
 	cp $(BUILD_DIR)/torflux $(INSTALL_DIR)/
 	cp $(BUILD_DIR)/traffic-weir $(INSTALL_DIR)/
 	cp $(BUILD_DIR)/healthcheck $(INSTALL_DIR)/
-	# Copy wiregate.sh and restricted_shell.sh
+	cp $(BUILD_DIR)/wg-tcp-tunnel $(INSTALL_DIR)/
+	# Copy Alembic migration scripts + config (loaded from disk at runtime,
+	# not bundled into the onefile binary)
+	cp -r $(WIREGATE_SRC)/wiregate/migrations $(INSTALL_DIR)/migrations
+	cp $(WIREGATE_SRC)/alembic.ini $(INSTALL_DIR)/alembic.ini
+	# Copy wiregate.sh, audit_shell.sh, and the scoped sudoers helpers
 	cp $(WIREGATE_SRC)/wiregate.sh $(INSTALL_DIR)/
-	cp $(WIREGATE_SRC)/restricted_shell.sh $(INSTALL_DIR)/
+	cp $(WIREGATE_SRC)/audit_shell.sh $(INSTALL_DIR)/
+	cp -r $(WIREGATE_SRC)/sbin $(INSTALL_DIR)/sbin
 	cp -r $(WIREGATE_SRC)/iptable-rules $(INSTALL_DIR)/
 
 	cp -r $(WIREGATE_SRC)/dnscrypt $(INSTALL_DIR)/dnscrypt
@@ -519,8 +499,10 @@ install: all
 	chmod +x $(INSTALL_DIR)/torflux
 	chmod +x $(INSTALL_DIR)/traffic-weir
 	chmod +x $(INSTALL_DIR)/healthcheck
+	chmod +x $(INSTALL_DIR)/wg-tcp-tunnel
 	chmod +x $(INSTALL_DIR)/wiregate.sh
-	chmod +x $(INSTALL_DIR)/restricted_shell.sh
+	chmod +x $(INSTALL_DIR)/audit_shell.sh
+	chmod +x $(INSTALL_DIR)/sbin/*.sh
 	
 	
 	# Create symlinks to binaries

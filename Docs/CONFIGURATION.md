@@ -12,6 +12,7 @@ This document provides a complete reference for all WireGate configuration optio
 - [Tor Settings](#tor-settings)
 - [DNS Settings](#dns-settings)
 - [SSL/TLS Settings](#ssltls-settings)
+- [Mesh Settings](#mesh-settings)
 - [Example Configurations](#example-configurations)
 
 ---
@@ -55,12 +56,16 @@ Settings for the Uvicorn ASGI server.
 | `UVICORN_WORKERS` | Number of worker processes | `1` | Integer |
 | `UVICORN_LOG_LEVEL` | Server log verbosity | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
 
+When `UVICORN_WORKERS` is greater than `1`, Redis must be reachable. WorkerCoordination uses Redis pub/sub to invalidate configuration caches and broadcast WebSocket events across workers. Without Redis, startup falls back to a single worker.
+
 ### Example
 
 ```yaml
 environment:
   - UVICORN_WORKERS=2
   - UVICORN_LOG_LEVEL=INFO
+  - REDIS_HOST=redis
+  - REDIS_PORT=6379
 ```
 
 ---
@@ -400,6 +405,23 @@ environment:
   - WGD_USER=admin
   - WGD_PASS=${ADMIN_PASSWORD}
   - WGD_REMOTE_ENDPOINT=vpn.example.com
+```
+
+---
+
+## Mesh Settings
+
+| Variable | Description | Default | Values |
+|----------|-------------|---------|--------|
+| `MESH_PEER_ENDPOINT` | Host/IP written into mesh peer `Endpoint` fields | `127.0.0.1` | IP or hostname |
+
+Use the default for single-host mesh (all nodes on one WireGate instance). Set to each node's reachable public IP or hostname when mesh peers span multiple hosts so WireGuard can establish tunnels after `apply_mesh`.
+
+### Example
+
+```yaml
+environment:
+  - MESH_PEER_ENDPOINT=10.2.0.5
 ```
 
 ---

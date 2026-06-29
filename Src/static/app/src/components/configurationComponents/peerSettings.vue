@@ -1,5 +1,6 @@
 <script>
-import {fetchPost, getUrl} from "@/utilities/fetch.js";
+import {fetchPost, fetchGet} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import LocaleText from "@/components/text/localeText.vue";
 import {validateCPSFormat} from "@/utilities/validation.js";
@@ -90,29 +91,13 @@ export default {
 			let libraryPattern = null;
 			if (protocol) {
 				try {
-					const url = getUrl(`/api/cps-patterns/${protocol}`);
-					const res = await fetch(url, {
-						method: 'GET',
-						headers: {
-							'Content-Type': 'application/json',
-						},
-						credentials: 'include'
-					});
-					if (res.ok) {
-						const jsonData = await res.json();
-						if (jsonData.status && jsonData.data && jsonData.data.cps_pattern) {
-							libraryPattern = jsonData.data.cps_pattern;
-							console.debug(`✓ Retrieved ${protocol} pattern from library for peer`);
-						} else {
-							console.debug(`✗ Library returned no pattern for ${protocol}`);
-						}
+					const data = await fetchGet(API.cpsPatterns(protocol));
+					if (data && data.status && data.data && data.data.cps_pattern) {
+						libraryPattern = data.data.cps_pattern;
 					} else {
-						console.debug(`✗ Library fetch failed for ${protocol}: ${res.status}`);
 					}
-				} catch (e) {
-					// Fallback to generation if library fetch fails
-					console.debug(`Pattern library not available for ${protocol}, using generation:`, e);
-				}
+			} catch (e) {
+			}
 			}
 			
 			// Helper to randomize pattern (applies to both library and synthetic patterns)
@@ -175,7 +160,7 @@ export default {
 		},
 		savePeer(){
 			this.saving = true;
-			fetchPost(`/api/updatePeerSettings/${this.$route.params.id}`, this.data, (res) => {
+			fetchPost(API.updatePeerSettings(this.$route.params.id), this.data, (res) => {
 				this.saving = false;
 				if (res.status){
 					this.dashboardConfigurationStore.newMessage("Server", "Peer saved", "success")
@@ -187,7 +172,7 @@ export default {
 		},
 		resetPeerData(type){
 			this.saving = true
-			fetchPost(`/api/resetPeerData/${this.$route.params.id}`, {
+			fetchPost(API.resetPeerData(this.$route.params.id), {
 				id: this.data.id,
 				type: type
 			}, (res) => {

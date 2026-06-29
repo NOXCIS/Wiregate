@@ -1,7 +1,7 @@
 #!/bin/bash
 # Generate SSL certificates for WireGate Kubernetes deployment
 
-set -e
+set -euo pipefail
 
 NAMESPACE="wiregate"
 CERT_DIR="./ssl-certs"

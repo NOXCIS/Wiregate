@@ -1,6 +1,7 @@
 <script>
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import {fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import LocaleText from "@/components/text/localeText.vue";
 
 export default {
@@ -12,7 +13,7 @@ export default {
 	},
 	methods: {
 		async switchTheme(value){
-			await fetchPost("/api/updateDashboardConfigurationItem", {
+			await fetchPost(API.updateDashboardConfigurationItem, {
 				section: "Server",
 				key: "dashboard_theme",
 				value: value

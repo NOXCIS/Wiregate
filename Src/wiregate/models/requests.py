@@ -163,7 +163,6 @@ class JobCreate(BaseModel):
     def validate_value(cls, v, info):
         """Validate value based on field type"""
         # info.data contains the other field values in Pydantic v2
-        field = info.data.get('Field') if hasattr(info, 'data') else None
         action = info.data.get('Action') if hasattr(info, 'data') else None
         
         # For rate_limit action, value should be JSON
@@ -216,6 +215,38 @@ class RateLimitSet(BaseModel):
         if v not in ['htb', 'hfsc', 'cake']:
             raise ValueError('Scheduler must be htb, hfsc, or cake')
         return v
+
+
+class RateLimitBatchPeer(BaseModel):
+    """One peer entry in a batch rate-limit request."""
+    peer_key: str
+    upload_rate: int = Field(..., ge=0)
+    download_rate: int = Field(..., ge=0)
+    scheduler_type: str = 'htb'
+
+    @field_validator('scheduler_type')
+    @classmethod
+    def validate_scheduler(cls, v):
+        if v not in ['htb', 'hfsc', 'cake']:
+            raise ValueError('Scheduler must be htb, hfsc, or cake')
+        return v
+
+
+class RateLimitBatchSet(BaseModel):
+    """Batch rate limit setting request for one interface."""
+    interface: str
+    peers: List[RateLimitBatchPeer] = Field(..., min_length=1)
+
+
+class RateLimitBatchRemovePeer(BaseModel):
+    """One peer entry in a batch rate-limit removal request."""
+    peer_key: str
+
+
+class RateLimitBatchRemove(BaseModel):
+    """Batch rate limit removal request for one interface."""
+    interface: str
+    peers: List[RateLimitBatchRemovePeer] = Field(..., min_length=1)
 
 
 class DashboardConfigUpdate(BaseModel):
@@ -300,6 +331,23 @@ class TorProcessControl(BaseModel):
         if v not in ['main', 'dns']:
             raise ValueError('ConfigType must be main or dns')
         return v
+
+
+class TorBridgeRefresh(BaseModel):
+    """Tor bridge refresh request.
+
+    Fields are optional with defaults (rather than raising validators) so the
+    handler can return the existing ``200 + {status: false}`` messages the
+    frontend expects instead of a 422 on malformed input.
+    """
+    plugin: Optional[str] = None
+    configType: str = 'main'
+
+
+class TorLogClear(BaseModel):
+    """Tor log clear request (see TorBridgeRefresh re: lenient validation)."""
+    configType: str = 'main'
+    file: str = ''
 
 
 class MeshCreateRequest(BaseModel):

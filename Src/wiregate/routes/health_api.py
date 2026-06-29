@@ -49,39 +49,23 @@ async def check_database_health() -> Dict[str, Any]:
     """Check database connectivity"""
     check_start = time.time()
     try:
-        from ..modules.DataBase import get_redis_manager
-        manager = await get_redis_manager()
+        from ..modules.DataBase.Accessors import get_db
+        manager = await get_db()
         
-        if DASHBOARD_TYPE.lower() == 'simple':
-            # SQLite - execute simple query (async)
-            if hasattr(manager, 'execute_query'):
-                result = await manager.execute_query("SELECT 1")
-                if result:
-                    return {
-                        'status': 'healthy',
-                        'response_time_ms': round((time.time() - check_start) * 1000, 2),
-                        'message': 'SQLite database is accessible'
-                    }
-        else:
-            # PostgreSQL - execute simple query (sync, run in thread)
-            if hasattr(manager, 'postgres_conn'):
-                def _check_postgres():
-                    with manager.postgres_conn.cursor() as cursor:
-                        cursor.execute("SELECT 1")
-                        cursor.fetchone()
-                        return True
-                
-                await asyncio.to_thread(_check_postgres)
-                return {
-                    'status': 'healthy',
-                    'response_time_ms': round((time.time() - check_start) * 1000, 2),
-                    'message': 'PostgreSQL database is accessible'
-                }
+        # Both backends (SQLite and Postgres) support execute_query
+        result = await manager.execute_query("SELECT 1")
+        if result:
+            backend = "SQLite" if DASHBOARD_TYPE.lower() == 'simple' else "PostgreSQL"
+            return {
+                'status': 'healthy',
+                'response_time_ms': round((time.time() - check_start) * 1000, 2),
+                'message': f'{backend} database is accessible'
+            }
         
         return {
             'status': 'unhealthy',
             'response_time_ms': round((time.time() - check_start) * 1000, 2),
-            'message': 'Database check failed - unknown database type'
+            'message': 'Database check failed - query returned no results'
         }
     except Exception as e:
         logger.error(f"Database health check failed: {e}")
@@ -104,11 +88,14 @@ async def check_redis_health() -> Dict[str, Any]:
         }
     
     try:
-        from ..modules.DataBase import get_redis_manager
-        manager = await get_redis_manager()
+        from ..modules.DataBase.Accessors import get_db
+        manager = await get_db()
         
-        if hasattr(manager, 'redis_client') and manager.redis_client:
-            manager.redis_client.ping()
+        if hasattr(manager, 'redis') and manager.redis and manager.cache_enabled:
+            import redis.asyncio as aioredis
+            redis_client = aioredis.Redis(connection_pool=manager.redis)
+            await redis_client.ping()
+            await redis_client.close()
             return {
                 'status': 'healthy',
                 'response_time_ms': round((time.time() - check_start) * 1000, 2),

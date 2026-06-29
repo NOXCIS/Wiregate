@@ -1,5 +1,6 @@
 <script>
 import {fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import LocaleText from "@/components/text/localeText.vue";
 
@@ -20,13 +21,10 @@ export default {
 	},
 	methods: {
 		deleteAPIKey(){
-			console.log('[dashboardAPIKey] Attempting to delete key:', this.apiKey.Key);
-			fetchPost("/api/deleteDashboardAPIKey", {
+			fetchPost(API.deleteDashboardAPIKey, {
 				Key: this.apiKey.Key
 			}, (res) => {
-				console.log('[dashboardAPIKey] Delete response:', res);
 				if (res.status){
-					console.log('[dashboardAPIKey] Success! Remaining keys:', res.data);
 					this.$emit('deleted', res.data);
 					this.store.newMessage("Server", "API Key deleted", "success");
 				}else{

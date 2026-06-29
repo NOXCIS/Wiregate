@@ -11,7 +11,7 @@ from typing import Dict, Any
 from ..models.responses import StandardResponse
 from ..modules.Jobs import JobLogger, PeerJob, AllPeerJobs
 from ..modules.Core import Configurations
-from ..modules.Security.fastapi_dependencies import require_authentication, get_async_db
+from ..modules.Security.RouteDependencies import require_authentication, get_async_db
 
 logger = logging.getLogger('wiregate')
 
@@ -225,6 +225,11 @@ async def save_peer_schedule_job(
             message="Configuration does not exist"
         )
     
+    # Refresh in-memory peer lists to avoid stale reads after the background
+    # scheduler has moved a peer between tables (e.g. restrict action).
+    await configuration.getPeersList()
+    await configuration.getRestrictedPeersList()
+    
     f, fp = configuration.searchPeer(job_dict['Peer'])
     if not f:
         return StandardResponse(
@@ -276,6 +281,11 @@ async def delete_peer_schedule_job(
             status=False,
             message="Configuration does not exist"
         )
+    
+    # Refresh in-memory peer lists to avoid stale reads after the background
+    # scheduler has moved a peer between tables (e.g. restrict action).
+    await configuration.getPeersList()
+    await configuration.getRestrictedPeersList()
     
     f, fp = configuration.searchPeer(job_dict['Peer'])
     if not f:

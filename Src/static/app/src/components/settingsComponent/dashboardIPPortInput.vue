@@ -2,6 +2,7 @@
 import LocaleText from "@/components/text/localeText.vue";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import {fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 
 export default {
 	name: "dashboardIPPortInput" ,
@@ -30,7 +31,7 @@ export default {
 		async useValidation(e, targetData, value){
 			if (this.changed){
 				this.updating = true
-				await fetchPost("/api/updateDashboardConfigurationItem", {
+				await fetchPost(API.updateDashboardConfigurationItem, {
 					section: "Server",
 					key: targetData,
 					value: value

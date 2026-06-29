@@ -7,7 +7,7 @@ from typing import Dict, Any
 
 from ..models.responses import StandardResponse
 from ..modules.Locale.Locale import Locale
-from ..modules.Security.fastapi_dependencies import require_authentication
+from ..modules.Security.RouteDependencies import require_authentication
 
 # Create router
 router = APIRouter()

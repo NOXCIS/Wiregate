@@ -1,6 +1,7 @@
 <script>
 import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { fetchGet, fetchPost } from '@/utilities/fetch.js'
+import { API } from '@/utilities/apiRoutes.js'
 import { DashboardConfigurationStore } from "@/stores/DashboardConfigurationStore.js"
 
 export default {
@@ -25,7 +26,7 @@ export default {
     const fetchLogFiles = async () => {
       try {
         loading.value = true
-        await fetchGet('/api/tor/logs/files', {
+        await fetchGet(API.torLogsFiles, {
           configType: props.configType
         }, (response) => {
           if (response?.status) {
@@ -48,7 +49,7 @@ export default {
     const fetchLogs = async () => {
       try {
         loading.value = true
-        await fetchGet('/api/tor/logs', {
+        await fetchGet(API.torLogs, {
           configType: props.configType,
           lines: logLines.value,
           file: selectedLogFile.value
@@ -95,7 +96,7 @@ export default {
         if (!confirm('Are you sure you want to clear this log file?')) return
         
         loading.value = true
-        await fetchPost('/api/tor/logs/clear', {
+        await fetchPost(API.torLogsClear, {
           configType: props.configType,
           file: selectedLogFile.value
         }, (response) => {

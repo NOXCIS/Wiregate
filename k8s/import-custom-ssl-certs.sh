@@ -1,7 +1,7 @@
 #!/bin/bash
 # Import custom SSL certificates for WireGate Kubernetes deployment
 
-set -e
+set -euo pipefail
 
 NAMESPACE="wiregate"
 CONFIGMAP_NAME="wiregate-ssl-certs"

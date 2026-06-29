@@ -1,0 +1,20 @@
+[package]
+name = "torflux"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Tor circuit refresh and BridgeDB fetcher (Rust port of Src/torflux)"
+
+[[bin]]
+name = "torflux"
+path = "src/main.rs"
+
+[dependencies]
+wiregate-common = { path = "../wiregate-common" }
+ureq = { workspace = true }
+regex = { workspace = true }
+chrono = { workspace = true }
+libc = { workspace = true }

@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, onMounted, watch } from 'vue'
 import { fetchGet, fetchPost } from '@/utilities/fetch.js'
+import { API } from '@/utilities/apiRoutes.js'
 import { DashboardConfigurationStore } from '@/stores/DashboardConfigurationStore.js'
 import LocaleText from '@/components/text/localeText.vue'
 
@@ -51,7 +52,7 @@ const standardSSLLocations = [
 // Fetch server status
 const fetchStatus = async () => {
 	loading.value = true
-	await fetchGet('/api/wgtcptunnel/status', {}, (res) => {
+	await fetchGet(API.wgtcptunnelStatus, {}, (res) => {
 		if (res.status && res.data) {
 			serverStatus.value = {
 				count: res.data.count || 0,
@@ -66,7 +67,7 @@ const fetchStatus = async () => {
 
 // Fetch all routes with details
 const fetchRoutes = async () => {
-	await fetchGet('/api/wgtcptunnel/routes', {}, (res) => {
+	await fetchGet(API.wgtcptunnelRoutes, {}, (res) => {
 		if (res.status && res.data) {
 			routes.value = res.data
 			// Check if current config is enabled
@@ -85,7 +86,7 @@ const enableRoute = async () => {
 	// Note: TLS certificates are optional - server will auto-generate self-signed if not provided
 	
 	saving.value = true
-	await fetchPost(`/api/wgtcptunnel/enable/${props.configurationInfo.Name}`, {
+	await fetchPost(API.wgtcptunnelEnable(props.configurationInfo.Name), {
 		tcp_port: configSettings.value.tcp_port,
 		wireguard_port: configSettings.value.wireguard_port || props.configurationInfo.ListenPort,
 		max_connections: configSettings.value.max_connections,
@@ -112,7 +113,7 @@ const enableRoute = async () => {
 // Disable TCP route for current config
 const disableRoute = async () => {
 	saving.value = true
-	await fetchPost(`/api/wgtcptunnel/disable/${props.configurationInfo.Name}`, {}, (res) => {
+	await fetchPost(API.wgtcptunnelDisable(props.configurationInfo.Name), {}, (res) => {
 		if (res.status) {
 			dashboardStore.newMessage('TCP Route', `Route removed for ${props.configurationInfo.Name}`, 'success')
 			configEnabled.value = false

@@ -1,6 +1,7 @@
 <script>
 import {WireguardConfigurationsStore} from "@/stores/WireguardConfigurationsStore.js";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
+import {ConfigurationListStore} from "@/stores/ConfigurationListStore.js";
 import ConfigurationCard from "@/components/configurationListComponents/configurationCard.vue";
 import LocaleText from "@/components/text/localeText.vue";
 import SystemStatus from "@/components/systemStatusComponents/systemStatusWidget.vue";
@@ -12,20 +13,16 @@ export default {
 	components: {SystemStatus, LocaleText, ConfigurationCard},
 	setup(){
 		const wireguardConfigurationsStore = WireguardConfigurationsStore();
-		return {wireguardConfigurationsStore}
+		const configurationListStore = ConfigurationListStore();
+		return {wireguardConfigurationsStore, configurationListStore}
 	},
 	data(){
 		return {
 			configurationLoaded: false,
-			showProtocolBadges: true,
 			sort: {
 				Name: GetLocale("Name"),
 				Status: GetLocale("Status"),
 				'DataUsage.Total': GetLocale("Total Usage")
-			},
-			currentSort: {
-				key: "Name",
-				order: "asc"
 			},
 			searchKey: "",
 			protocolFilter: null,
@@ -34,23 +31,18 @@ export default {
 		}
 	},
 	async mounted() {
-		if (!window.localStorage.getItem('ConfigurationListSort')){
-			window.localStorage.setItem('ConfigurationListSort', JSON.stringify(this.currentSort))
-		}else{
-			this.currentSort = JSON.parse(window.localStorage.getItem('ConfigurationListSort'))
+		// Sort and protocol-badge preferences are loaded from localStorage by
+		// ConfigurationListStore on initialisation.
+
+		try {
+			// Initial fetch via HTTP
+			await this.wireguardConfigurationsStore.getConfigurations();
+		} finally {
+			// Always leave the loading/skeleton state even if the fetch fails or
+			// the session expired mid-request (otherwise the UI spins forever).
+			this.configurationLoaded = true;
+			this.completeLoadingBar();
 		}
-		
-		// Load protocol badge visibility preference
-		if (window.localStorage.getItem('ConfigurationListShowProtocolBadges') !== null){
-			this.showProtocolBadges = JSON.parse(window.localStorage.getItem('ConfigurationListShowProtocolBadges'))
-		}
-		
-		// Initial fetch via HTTP
-		await this.wireguardConfigurationsStore.getConfigurations();
-		this.configurationLoaded = true;
-		
-		// Complete the loading bar when configuration list is loaded
-		this.completeLoadingBar();
 		
 		// Trigger update check after configurations are loaded
 		this.triggerUpdateCheck();
@@ -93,8 +85,15 @@ export default {
 		this.stopPolling();
 	},
 	computed: {
+		currentSort(){
+			return this.configurationListStore.currentSort
+		},
+		showProtocolBadges(){
+			return this.configurationListStore.showProtocolBadges
+		},
 		configurations(){
-			let filteredConfigurations = [...this.wireguardConfigurationsStore.Configurations]
+			const all = this.wireguardConfigurationsStore.Configurations ?? [];
+			let filteredConfigurations = [...all]
 				.filter(x => x.Name.includes(this.searchKey) || x.PublicKey.includes(this.searchKey) || !this.searchKey);
 			
 			// Apply protocol filter
@@ -122,13 +121,7 @@ export default {
 			return dotNotation.split('.').reduce((o, key) => o && o[key], object)
 		},
 		updateSort(key){
-			if (this.currentSort.key === key){
-				if (this.currentSort.order === 'asc') this.currentSort.order = 'desc'
-				else this.currentSort.order = 'asc'
-			}else{
-				this.currentSort.key = key
-			}
-			window.localStorage.setItem('ConfigurationListSort', JSON.stringify(this.currentSort))
+			this.configurationListStore.updateSort(key)
 		},
 		completeLoadingBar() {
 			// Small delay to ensure smooth transition
@@ -149,8 +142,7 @@ export default {
 			}, 2000); // Wait 2 seconds after configurations are loaded
 		},
 		toggleProtocolBadges() {
-			this.showProtocolBadges = !this.showProtocolBadges;
-			window.localStorage.setItem('ConfigurationListShowProtocolBadges', JSON.stringify(this.showProtocolBadges));
+			this.configurationListStore.toggleProtocolBadges();
 		},
 		filterByProtocol(protocol) {
 			if (this.protocolFilter === protocol) {
@@ -162,7 +154,11 @@ export default {
 		},
 		// Handle WebSocket configuration updates
 		handleWebSocketUpdate(data) {
-			// Update configuration status in store
+			// Initial subscribe payload is a full config array; incremental updates are a name->status map.
+			if (Array.isArray(data)) {
+				this.wireguardConfigurationsStore.Configurations = data;
+				return;
+			}
 			if (data && typeof data === 'object') {
 				const configs = this.wireguardConfigurationsStore.Configurations;
 				for (const [name, status] of Object.entries(data)) {
@@ -191,8 +187,6 @@ export default {
 			const dashboardStore = DashboardConfigurationStore();
 			if (this.wireguardConfigurationsStore.ConfigurationListInterval) return; // Already polling
 			
-			console.log('Configuration List: Using polling fallback');
-			this.useWebSocket = false;
 			this.wireguardConfigurationsStore.ConfigurationListInterval = setInterval(() => {
 				this.wireguardConfigurationsStore.getConfigurations();
 			}, 10000);
@@ -288,7 +282,7 @@ export default {
 			
 			<TransitionGroup name="list" tag="div" class="d-flex flex-column gap-3 mb-4">
 				<!-- Loading skeleton -->
-				<div v-if="!this.configurationLoaded" class="d-flex flex-column gap-3">
+				<div v-if="!this.configurationLoaded" key="loading-skeleton" class="d-flex flex-column gap-3">
 					<div v-for="n in 3" :key="'skeleton-' + n" class="card skeleton-card">
 						<div class="card-body">
 							<div class="d-flex justify-content-between align-items-start mb-3">
@@ -308,12 +302,13 @@ export default {
 				
 				<p class="text-muted" 
 				   key="noConfiguration"
-				   v-else-if="this.configurationLoaded && this.wireguardConfigurationsStore.Configurations.length === 0">
+				   v-else-if="this.wireguardConfigurationsStore.Configurations.length === 0">
 					<LocaleText t="You don't have any Configurations yet. Please check the configuration folder or change it in Settings. By default the folder is /etc/wireguard."></LocaleText>
 				</p>
-				<ConfigurationCard v-for="(c, index) in configurations"
-				                   v-else-if="this.configurationLoaded"
-				                   :key="c.Name" :c="c" :showProtocolBadges="showProtocolBadges"></ConfigurationCard>
+				<template v-else>
+					<ConfigurationCard v-for="c in configurations"
+					                   :key="c.Name" :c="c" :showProtocolBadges="showProtocolBadges"></ConfigurationCard>
+				</template>
 			</TransitionGroup>
 			
 		</div>

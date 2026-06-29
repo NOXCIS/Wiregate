@@ -3,6 +3,7 @@ import LocaleText from "@/components/text/localeText.vue";
 import {useRoute, useRouter} from "vue-router";
 import {onMounted, ref, useTemplateRef} from "vue";
 import {fetchGet, fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import {WireguardConfigurationsStore} from "@/stores/WireguardConfigurationsStore.js";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 const route = useRoute()
@@ -15,7 +16,7 @@ const deleting = ref(false)
 const deleteConfiguration = () => {
 	clearInterval(store.Peers.RefreshInterval)
 	deleting.value = true;
-	fetchPost("/api/deleteConfiguration", {
+	fetchPost(API.deleteConfiguration, {
 		Name: configurationName
 	}, (res) => {
 		if (res.status){
@@ -33,7 +34,7 @@ const backups = ref([])
 let timeout = undefined;
 const getBackup = () => {
 	loading.value = true;
-	fetchGet("/api/getConfigurationBackup", {
+	fetchGet(API.getConfigurationBackup, {
 		configurationName: configurationName
 	}, (res) => {
 		backups.value = res.data;

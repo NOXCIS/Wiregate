@@ -1585,6 +1585,61 @@ curl -X POST http://localhost:8080/api/remove_peer_rate_limit \
   }'
 ```
 
+### Set Peer Rate Limits (Batch)
+```
+POST /api/set_peer_rate_limits_batch
+```
+Sets traffic rate limits for many peers on one interface in a single traffic-weir call.
+
+**Request Body:**
+```json
+{
+    "interface": "string",
+    "peers": [
+        {
+            "peer_key": "string",
+            "upload_rate": "number",
+            "download_rate": "number",
+            "scheduler_type": "string"
+        }
+    ]
+}
+```
+
+**Response:**
+```json
+{
+    "status": true,
+    "message": "Batch rate limits applied",
+    "data": { "count": "number" }
+}
+```
+
+### Remove Peer Rate Limits (Batch)
+```
+POST /api/remove_peer_rate_limits_batch
+```
+Removes rate limits for many peers on one interface in a single traffic-weir call.
+
+**Request Body:**
+```json
+{
+    "interface": "string",
+    "peers": [
+        { "peer_key": "string" }
+    ]
+}
+```
+
+**Response:**
+```json
+{
+    "status": true,
+    "message": "Batch rate limits removed",
+    "data": { "count": "number" }
+}
+```
+
 ### Get Interface Scheduler
 ```
 GET /api/get_interface_scheduler?interface=string

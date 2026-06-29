@@ -2,6 +2,7 @@
 import {computed, defineAsyncComponent, onBeforeUnmount, ref, watch} from "vue";
 import {useRoute} from "vue-router";
 import {fetchGet} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import ProtocolBadge from "@/components/protocolBadge.vue";
 import LocaleText from "@/components/text/localeText.vue";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
@@ -99,7 +100,7 @@ const peerSearchBar = ref(false)
 const fetchTcpTunnelStatus = async () => {
 	tcpTunnelStatus.value.loading = true
 	// Fetch TCP tunnel routes to check if current config has a tunnel
-	await fetchGet('/api/wgtcptunnel/routes', {}, (res) => {
+	await fetchGet(API.wgtcptunnelRoutes, {}, (res) => {
 		if (res.status && res.data) {
 			const currentRoute = res.data.find(r => r.config_name === route.params.id)
 			tcpTunnelStatus.value = {
@@ -136,21 +137,16 @@ const tcpTunnelPeersCount = computed(() => {
 
 // Fetch Peer =====================================
 const fetchPeerList = async () => {
-	console.log(`[DEBUG] fetchPeerList called for configuration: ${route.params.id}`);
-	await fetchGet("/api/getWireguardConfigurationInfo", {
+	await fetchGet(API.getWireguardConfigurationInfo, {
 		configurationName: route.params.id
 	}, async (res) => {
-		console.log(`[DEBUG] fetchPeerList response:`, res);
 		if (res.status){
 			configurationInfo.value = res.data.configurationInfo;
 			configurationPeers.value = res.data.configurationPeers;
 			
-			console.log(`[DEBUG] Received ${configurationPeers.value.length} peers`);
 			configurationPeers.value.forEach((p, index) => {
-				console.log(`[DEBUG] Peer ${index + 1}: ${p.id}, jobs: ${p.jobs ? p.jobs.length : 0}`);
 				if (p.jobs && p.jobs.length > 0) {
 					p.jobs.forEach((job, jobIndex) => {
-						console.log(`[DEBUG]   Job ${jobIndex + 1}:`, job);
 					});
 				}
 				p.restricted = false
@@ -215,8 +211,6 @@ const subscribeWebSocket = () => {
 const startPollingFallback = () => {
 	if (fetchPeerListInterval.value) return // Already polling
 	
-	console.log('Peer List: Using polling fallback')
-	useWebSocket.value = false
 	fetchPeerListInterval.value = setInterval(async () => {
 		await fetchPeerList()
 		await fetchTcpTunnelStatus()
@@ -290,7 +284,7 @@ watch(() => {
 // Toggle Configuration Method =====================================
 const toggleConfiguration = async () => {
 	configurationToggling.value = true;
-	await fetchGet("/api/toggleConfiguration/", {
+	await fetchGet(API.toggleConfiguration, {
 		configurationName: configurationInfo.value.Name
 	}, (res) => {
 		if (res.status){

@@ -9,6 +9,7 @@ This document describes the architecture of the Wiregate application, including 
 3. [Async Task Lifecycle](#async-task-lifecycle)
 4. [Database Architecture](#database-architecture)
 5. [Health Check Endpoint](#health-check-endpoint)
+6. [Build and Runtime Components](#build-and-runtime-components)
 
 ## Middleware Execution Order
 
@@ -336,7 +337,7 @@ The health check endpoint provides system status for Docker and monitoring tools
 **Docker Health Check:**
 ```yaml
 healthcheck:
-  test: ["CMD", "curl", "-f", "http://localhost:10086/api/health"]
+  test: ["CMD", "/WireGate/healthcheck", "--dashboard"]
   interval: 30s
   timeout: 10s
   retries: 3
@@ -372,6 +373,49 @@ healthcheck:
 - **503 responses**: Check individual check statuses in response
 - **Slow responses**: Review response times for each check
 - **Missing checks**: Verify all services are running
+
+## Build and Runtime Components
+
+WireGate ships as a multi-layer stack. The Dockerfiles (`Dockerfile.nonroot`, `Dockerfile.nonroot.Nuitka`, etc.) are the source of truth for what enters the production image.
+
+### Rust workspace (`Src/rust/`)
+
+| Binary | Crate | Role |
+|--------|-------|------|
+| `healthcheck` | `healthcheck` | Container and dashboard health probes (`--dashboard`, JSON status) |
+| `torflux` | `torflux` | Tor circuit refresh / bootstrap orchestration |
+| `traffic-weir` | `traffic-weir` | Per-peer HTB/HFSC/CAKE rate limiting via `tc` |
+| `wg-tcp-tunnel` | `wg-tcp-tunnel` | UDP↔TCP/TLS/WebSocket tunnel for stealth transport |
+
+Shared code lives in `wiregate-common` (Tor protocol helpers, CLI flags, log-format normalisation used by golden tests).
+
+Bare-metal builds compile the same binaries via `make rust-bins` in `Src/Makefile`.
+
+### Python application
+
+| Artifact | Build | Role |
+|----------|-------|------|
+| `wiregate` | Nuitka or PyInstaller `--onefile` | FastAPI dashboard and API |
+| `vanguards` | Nuitka or PyInstaller `--onefile` | Tor vanguards integration |
+
+Alembic migrations (`Src/wiregate/migrations/`, `Src/alembic.ini`) are copied alongside the frozen binary because dynamic script loading is not bundled by import-following.
+
+### Frontend
+
+Vue 3 + Vite dashboard built with pnpm (`Src/static/app/`). Output lands in `static/app/dist` and is served by the Python process.
+
+### Shell orchestration
+
+| Path | Role |
+|------|------|
+| `Src/wiregate.sh` | Bare-metal service control |
+| `Src/entrypoint.sh` | Container PID-1 wrapper (via `tini`) |
+| `Src/sbin/*.sh` | Privileged helpers invoked through scoped sudo |
+| `Src/iptable-rules/` | Zone-specific firewall postup/postdown scripts |
+
+### External binaries
+
+Tor pluggable transports (`obfs4`, `webtunnel`, `snowflake`), AmneziaWG tools, and WireGuard utilities are copied from curated builder stages or sidecar images — not compiled from this repo's Rust workspace.
 
 ## References
 

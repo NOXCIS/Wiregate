@@ -1,0 +1,194 @@
+# WireGate CI/CD Pipeline
+
+GitLab CI runs the same test harness documented in [TEST_RIG.md](TEST_RIG.md) against
+the production `Dockerfile.nonroot` image and `docker-compose.test.yml` overlay.
+Configuration lives in [`.gitlab-ci.yml`](../.gitlab-ci.yml); helper scripts are under
+[`.gitlab/ci/`](../.gitlab/ci/).
+
+Project: [gitlab.com/Noxcis/Wiregate](https://gitlab.com/Noxcis/Wiregate)
+
+---
+
+## Pipeline stages
+
+| Stage | Job | Local equivalent | Trigger |
+|-------|-----|------------------|---------|
+| **lint** | `lint:syntax` | `bash -n scripts/**/*.sh`; `python3 -m py_compile Src/wiregate/**/*.py` | Every MR / push to `main` or `oxidized` |
+| **build** | `build:docker` | `docker compose -f docker-compose.yml -f docker-compose.test.yml build wiregate` | Every MR / push |
+| **test-unit** | `test-unit:rust` | `bash scripts/tests/test_rust.sh` | Every MR / push |
+| **test-unit** | `test-unit:frontend` | `bash scripts/tests/test_frontend.sh` | Every MR / push |
+| **test-api** | `test-api:simple` | `WG_DASHBOARD_MODES=simple WG_SKIP_UNIT=1 WG_TEARDOWN=1 bash scripts/tests/run_all_tests.sh` | Every MR / push |
+| **test-api-scale** | `test-api:scale` | Same runner with `WG_DASHBOARD_MODES=scale` | Manual on MR; scheduled on `main` |
+| **benchmark** | `benchmark:simple` | `bash scripts/benchmark/run_all_benchmarks.sh simple` | Scheduled or **manual** (~2 min) |
+| **stress** | `stress:hammer` | `WG_RUN_STRESS=1 WG_SKIP_UNIT=1 bash scripts/tests/run_all_tests.sh` | **Manual only** (multi-hour at default tunables) |
+| **stress** | `stress:mesh` | `COMPOSE_PROFILES=mesh bash .gitlab/ci/run-mesh-stress.sh` | **Manual only** |
+
+Stress and benchmark jobs are **never** run automatically on every push.
+
+---
+
+## Runner requirements
+
+WireGate tests start a real compose stack with WireGuard (`NET_ADMIN`, `/dev/net/tun`,
+`/lib/modules`). A **self-hosted** runner with tag `docker` is required.
+
+### Shell executor (default — group runner 51479162, host `bob`)
+
+The project defaults to `WG_CI_EXECUTOR=shell`. Jobs tagged `docker` run directly on the
+Debian host and call `docker` / `docker compose` via `/var/run/docker.sock`. No job `image:`
+or DinD service is used.
+
+Host prerequisites:
+
+- `git`, `bash`, `curl`, `python3`, `docker`, `docker compose`
+- `node` + `pnpm` (via corepack) for `test-unit:frontend`
+- `gitlab-runner` user in the `docker` group
+
+Example `config.toml` excerpt:
+
+```toml
+[[runners]]
+  name = "bob"
+  url = "https://gitlab.com/"
+  token = "…"
+  executor = "shell"
+  environment = ["FF_NETWORK_PER_BUILD=1"]
+  [runners.cache]
+    MaxUploadedArchiveSize = 0
+```
+
+Register with tag `docker` (GitLab group runner **51479162** on host `docker-ci`).
+
+Compose jobs use `resource_group: wiregate-host-docker` so only one stack runs at a
+time on the shared host (fixed `container_name` values in compose files).
+
+### Docker executor + DinD (optional)
+
+Set CI variable `WG_CI_EXECUTOR=docker` and change compose jobs in `.gitlab-ci.yml` to
+`extends: .docker_dind` instead of `.docker_shell`. Requires a **privileged** Docker
+executor with the **docker:dind** service:
+
+```toml
+[[runners]]
+  executor = "docker"
+  environment = ["FF_NETWORK_PER_BUILD=1"]
+
+  [runners.docker]
+    privileged = true
+    volumes = ["/certs/client", "/cache"]
+```
+
+Shared GitLab.com SaaS runners are **not** suitable for the compose/API jobs unless you
+provide a self-hosted privileged runner.
+
+---
+
+## CI variables
+
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `WG_CI_RUNNER_TAG` | `docker` | Runner tag for compose/build jobs |
+| `WG_CI_EXECUTOR` | `shell` | `shell` = host docker; `docker` = DinD job image |
+| `WG_TEARDOWN` | `1` | Tear compose stack down after API jobs |
+| `TEST_INFRA` | `1` (in API scripts) | Enable Mailpit + OpenLDAP sidecars |
+| `COMPOSE_PROFILES` | unset (`mesh` in mesh stress job) | Optional second node for mesh E2E |
+
+No repository secrets are required for the public test stack. Credentials come from
+`example.env.txt` (copied to `.env` at job start) with passwords aligned to
+`configs/redis/redis.conf`. Do **not** commit real `.env` files.
+
+Optional overrides (set in GitLab **Settings → CI/CD → Variables**):
+
+| Variable | When to set |
+|----------|-------------|
+| `WG_HEALTH_WAIT` | Slow runners; increase health poll timeout (seconds) |
+| `WG_RUST_TC` | Set `0` to skip traffic-weir linux-tc tests on minimal runners |
+| `STRESS_*` / `MESH_*` | Tune hammer/mesh jobs when triggering manually |
+
+---
+
+## Artifacts
+
+On completion (or failure), jobs upload:
+
+- `test-results/**/*.json` — per-suite pass/fail/skip counts
+- `test-results/**/logs/` — full curl request/response logs
+- `test-results/benchmarks/` — benchmark summary JSON (benchmark job)
+
+Artifacts expire after one week (benchmarks: two weeks).
+
+---
+
+## Triggering manual jobs
+
+1. Open the pipeline for your branch or MR on GitLab.
+2. Click the **play** button on `test-api:scale`, `benchmark:simple`, `stress:hammer`, or `stress:mesh`.
+
+Hammer stress (`stress:hammer`) runs the full `test_stress.sh` suite via
+`WG_RUN_STRESS=1`. At default tunables this can take **hours**; use only on protected
+branches or before release merges.
+
+Mesh stress (`stress:mesh`) enables `COMPOSE_PROFILES=mesh`, brings up `wiregate-node-b`,
+and runs `scripts/tests/test_mesh_stress.sh` (default ~2–5 minutes at 20 nodes).
+
+---
+
+## Local dry-run (approximate CI)
+
+```bash
+# Lint (same as lint:syntax job)
+bash .gitlab/ci/lint.sh
+
+# API simple mode (same as test-api:simple)
+bash .gitlab/ci/prepare-env.sh
+bash .gitlab/ci/run-api-tests.sh simple
+
+# Mesh stress (same as stress:mesh)
+bash .gitlab/ci/run-mesh-stress.sh
+```
+
+Validate pipeline YAML before push:
+
+```bash
+glab ci lint
+# or: curl --header "Content-Type: application/yaml" \
+#   --data-binary @.gitlab-ci.yml \
+#   "https://gitlab.com/api/v4/ci/lint?include_merged_yaml=true"
+```
+
+---
+
+## Mapping to merge checklist
+
+See [MERGE_OXIDIZED.md](MERGE_OXIDIZED.md) for pre-merge verification. CI covers:
+
+| Merge checklist item | CI job |
+|---------------------|--------|
+| `run_all_tests.sh` | `test-api:simple` (+ manual `test-api:scale`) |
+| `test_stress.sh` | Manual `stress:hammer` |
+| `test_mesh_stress.sh` | Manual `stress:mesh` |
+| `run_all_benchmarks.sh` | Manual/scheduled `benchmark:simple` |
+| `test_rust.sh` | `test-unit:rust` |
+| Frontend vitest | `test-unit:frontend` |
+
+---
+
+## Troubleshooting
+
+**Docker daemon not reachable (shell)** — confirm `docker ps` works as the `gitlab-runner`
+user, the socket is at `/var/run/docker.sock`, and `WG_CI_EXECUTOR=shell`.
+
+**Docker daemon not reachable (DinD)** — confirm runner `privileged = true`, DinD service
+alias `docker`, `WG_CI_EXECUTOR=docker`, and `DOCKER_HOST=tcp://docker:2376`.
+
+**`apk: command not found` or `apt-get: Permission denied`** — job is using the DinD
+template on a shell runner; ensure `WG_CI_EXECUTOR=shell` and jobs extend `.docker_shell`.
+
+**Health timeout on `test-api:simple`** — inspect job logs for `wiregate` service; try
+`WG_HEALTH_WAIT=300`. Host ARP issues described in [TEST_RIG.md](TEST_RIG.md) can affect
+runners that reuse network namespaces.
+
+**Rate-limit or tunnel tests skip** — expected when `traffic-weir` or kernel `tc` support
+is missing; skips are recorded in JSON, not failures.
+
+**Port conflicts** — ensure no other stack binds `6060`, `6061`, or `4430–4433` on the runner host.

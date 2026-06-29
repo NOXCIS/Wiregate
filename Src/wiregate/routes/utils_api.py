@@ -14,7 +14,7 @@ from typing import Dict, Any
 from ..models.responses import StandardResponse
 from ..modules.Core import Configurations
 from ..modules.Config import DASHBOARD_VERSION
-from ..modules.Security.fastapi_dependencies import require_authentication
+from ..modules.Security.RouteDependencies import require_authentication
 
 logger = logging.getLogger('wiregate')
 
@@ -137,7 +137,6 @@ def _background_update_check():
                 if parsed_tags:
                     sorted_tags = sorted(parsed_tags, key=lambda x: x['last_pushed'], reverse=True)
                     latest_tag = sorted_tags[0]['name']
-                    latest_pushed = sorted_tags[0]['last_pushed']
                     
                     docker_hub_url = f"https://hub.docker.com/r/{docker_hub_repo}/tags?page=1&name={latest_tag}"
                     
@@ -209,7 +208,7 @@ async def get_all_peers_ip_address(
             for x in allowed_ip:
                 try:
                     ip = ipaddress.ip_network(x, strict=False)
-                except ValueError as e:
+                except ValueError:
                     logger.warning(f"{p.id} - {c.Name}")
                     continue
                 if len(list(ip.hosts())) == 1:
@@ -244,7 +243,16 @@ async def execute_ping(
                 message="Please specify an IP Address (v4/v6) and count"
             )
         
-        result = ping(ipAddress, count=count, source=None)
+        # WireGate runs as a non-root user in its containers, so it cannot open
+        # the raw ICMP sockets icmplib uses by default (privileged=True).  Use
+        # unprivileged ICMP datagram sockets (privileged=False), which work when
+        # the process GID is within net.ipv4.ping_group_range.  Fall back to
+        # privileged raw sockets for bare-metal/root deployments where
+        # unprivileged ICMP is disabled but CAP_NET_RAW is available.
+        try:
+            result = ping(ipAddress, count=count, source=None, privileged=False)
+        except Exception:
+            result = ping(ipAddress, count=count, source=None, privileged=True)
         
         data = {
             "address": result.address,
@@ -261,7 +269,7 @@ async def execute_ping(
         try:
             r = requests.get(f"http://ip-api.com/json/{result.address}?field=city")
             data['geo'] = r.json()
-        except Exception as e:
+        except Exception:
             pass
         
         return StandardResponse(status=True, data=data)
@@ -283,7 +291,12 @@ async def execute_traceroute(
         )
     
     try:
-        tracerouteResult = traceroute(ipAddress, timeout=1, max_hops=64)
+        # Non-root containers cannot open raw sockets; prefer unprivileged ICMP
+        # datagram sockets and fall back to privileged for root deployments.
+        try:
+            tracerouteResult = traceroute(ipAddress, timeout=1, max_hops=64, privileged=False)
+        except Exception:
+            tracerouteResult = traceroute(ipAddress, timeout=1, max_hops=64, privileged=True)
         result = []
         for hop in tracerouteResult:
             if len(result) > 1:

@@ -1,5 +1,6 @@
 <script>
 import {fetchGet, fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import LocaleText from "@/components/text/localeText.vue";
 import PeerSettingsDropdownTool
@@ -38,7 +39,7 @@ export default {
 				params.tls_allow_self_signed = true
 			}
 			
-			fetchGet("/api/downloadPeer/"+this.$route.params.id, params, (res) => {
+			fetchGet(API.downloadPeer(this.$route.params.id), params, (res) => {
 				if (res.status){
 					const blob = new Blob([res.data.file], { type: "text/plain" });
 					const jsonObjectUrl = URL.createObjectURL(blob);
@@ -64,7 +65,7 @@ export default {
 				params.tls_allow_self_signed = true
 			}
 			
-			fetchGet("/api/downloadPeer/"+this.$route.params.id, params, (res) => {
+			fetchGet(API.downloadPeer(this.$route.params.id), params, (res) => {
 				if (res.status){
 					this.$emit(emit, res.data.file)					
 				}else{
@@ -74,7 +75,7 @@ export default {
 		},
 		deletePeer(){
 			this.deleteBtnDisabled = true
-			fetchPost(`/api/deletePeers/${this.$route.params.id}`, {
+			fetchPost(API.deletePeers(this.$route.params.id), {
 				peers: [this.Peer.id]
 			}, (res) => {
 				this.dashboardStore.newMessage("Server", res.message, res.status ? "success":"danger")
@@ -84,7 +85,7 @@ export default {
 		},
 		restrictPeer(){
 			this.restrictBtnDisabled = true
-			fetchPost(`/api/restrictPeers/${this.$route.params.id}`, {
+			fetchPost(API.restrictPeers(this.$route.params.id), {
 				peers: [this.Peer.id]
 			}, (res) => {
 				this.dashboardStore.newMessage("Server", res.message, res.status ? "success":"danger")
@@ -94,7 +95,7 @@ export default {
 		},
 		allowAccessPeer(){
 			this.allowAccessBtnDisabled = true
-			fetchPost(`/api/allowAccessPeers/${this.$route.params.id}`, {
+			fetchPost(API.allowAccessPeers(this.$route.params.id), {
 				peers: [this.Peer.id]
 			}, (res) => {
 				this.dashboardStore.newMessage("Server", res.message, res.status ? "success":"danger")

@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { fetchGet, fetchPost } from '@/utilities/fetch.js'
+import { API } from '@/utilities/apiRoutes.js'
 import { DashboardConfigurationStore } from '@/stores/DashboardConfigurationStore.js'
 import { WireguardConfigurationsStore } from '@/stores/WireguardConfigurationsStore.js'
 import LocaleText from '@/components/text/localeText.vue'
@@ -128,7 +129,7 @@ const fetchStatus = async () => {
 	const main = document.querySelector("main")
 	const scrollPosition = main ? main.scrollTop : 0
 	
-	await fetchGet('/api/wgtcptunnel/status', {}, (res) => {
+	await fetchGet(API.wgtcptunnelStatus, {}, (res) => {
 		if (res.status && res.data) {
 			serverStatus.value = {
 				count: res.data.count || 0,
@@ -152,7 +153,7 @@ const fetchRoutes = async () => {
 	const main = document.querySelector("main")
 	const scrollPosition = main ? main.scrollTop : 0
 	
-	await fetchGet('/api/wgtcptunnel/routes', {}, (res) => {
+	await fetchGet(API.wgtcptunnelRoutes, {}, (res) => {
 		if (res.status && res.data) {
 			routes.value = res.data
 			// Restore scroll position after update (next tick to ensure DOM is updated)
@@ -189,7 +190,7 @@ const enableRoute = async () => {
 	}
 	
 	saving.value = true
-	await fetchPost(`/api/wgtcptunnel/enable/${newConfig.value.configName}`, {
+	await fetchPost(API.wgtcptunnelEnable(newConfig.value.configName), {
 		tcp_port: newConfig.value.tcp_port,
 		wireguard_port: newConfig.value.wireguard_port,
 		max_connections: newConfig.value.max_connections,
@@ -229,7 +230,7 @@ const disableRoute = async (configName) => {
 	if (!confirm(`Remove TCP route for ${configName}?`)) return
 	
 	saving.value = true
-	await fetchPost(`/api/wgtcptunnel/disable/${configName}`, {}, (res) => {
+	await fetchPost(API.wgtcptunnelDisable(configName), {}, (res) => {
 		if (res.status) {
 			dashboardStore.newMessage('TCP Route', `Route removed for ${configName}`, 'success')
 			loadData(false)

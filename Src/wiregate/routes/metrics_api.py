@@ -7,7 +7,7 @@ from typing import Optional
 from fastapi import APIRouter, Query, Depends
 
 from ..models.responses import StandardResponse
-from ..modules.Security.fastapi_dependencies import require_authentication
+from ..modules.Security.RouteDependencies import require_authentication
 from ..modules.Metrics import system_metrics
 
 logger = logging.getLogger(__name__)

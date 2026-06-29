@@ -1,6 +1,7 @@
 <script setup>
 import {onBeforeUnmount, onMounted, reactive, ref} from "vue";
 import {fetchGet} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import {useRoute} from "vue-router";
 import dayjs from "dayjs";
 import LocaleText from "@/components/text/localeText.vue";
@@ -17,7 +18,7 @@ onMounted(() => {
 
 const loadBackup = () => {
 	loading.value = true
-	fetchGet("/api/getConfigurationBackup", {
+	fetchGet(API.getConfigurationBackup, {
 		configurationName: route.params.id
 	}, (res) => {
 		backups.value = res.data;
@@ -26,7 +27,7 @@ const loadBackup = () => {
 }
 
 const createBackup = () => {
-	fetchGet("/api/createConfigurationBackup", {
+	fetchGet(API.createConfigurationBackup, {
 		configurationName: route.params.id
 	}, (res) => {
 		backups.value = res.data;

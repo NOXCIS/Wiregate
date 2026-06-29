@@ -1,6 +1,7 @@
 <script setup>
 
 import {fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import {ref, watch} from "vue";
 
 const props = defineProps(['body', 'selectedPeer'])
@@ -13,7 +14,7 @@ const getPreview = async () => {
 	if (props.body){
 		error.value = false;
 		preview.value = ("")
-		await fetchPost('/api/email/previewBody', {
+		await fetchPost(API.emailPreviewBody, {
 			Body: props.body,
 			ConfigurationName: props.selectedPeer.configuration.Name,
 			Peer: props.selectedPeer.id

@@ -8,8 +8,8 @@ import random
 from typing import Dict, Any
 from fastapi import APIRouter, Depends
 from ..models.responses import StandardResponse
-from ..modules.Security.fastapi_dependencies import require_authentication
-from ..modules.AwgCPS.CPSPatternLibrary import CPSPatternLibrary
+from ..modules.Security.RouteDependencies import require_authentication
+from ..modules.Utilities.AwgCPS.CPSPatternLibrary import CPSPatternLibrary
 
 
 logger = logging.getLogger('wiregate')

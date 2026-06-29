@@ -1,0 +1,12 @@
+-interface
+wg0
+-peer
+hfsc_peer
+-upload-rate
+1500
+-download-rate
+3000
+-scheduler
+hfsc
+-allowed-ips
+10.0.0.3/32

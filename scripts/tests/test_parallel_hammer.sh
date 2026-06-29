@@ -1,0 +1,399 @@
+#!/bin/bash
+# =============================================================================
+# Parallel Cross-Suite Hammer — concurrent multi-session stress test
+# =============================================================================
+#
+# Runs multiple isolated-config API suites simultaneously against the SAME
+# live compose stack, each with its own authenticated session.  This detects
+# cross-suite interference, race conditions, config-name leakage, port
+# collisions, and multi-user concurrency bugs that sequential runs can't find.
+#
+# Type:  Parallel-concurrency test suite (new category)
+# Unlike: stress (single-session hammer), async-load (read-only benchmark),
+#         all other suites (sequential, single-session).
+#
+# Usage:
+#   NO_LIFECYCLE=1 bash scripts/tests/test_parallel_hammer.sh
+#   # or let the canonical runner bring the stack up:
+#   bash scripts/tests/test_parallel_hammer.sh
+#
+# Tunables:
+#   PH_PARALLEL_SUITES   Space-separated list of suite basenames to run.
+#                        Default: all 11 isolated-config suites plus the 2
+#                        read-only suites.
+#   PH_TIMEOUT           Max wall-clock seconds per parallel runner (default 600).
+#   PH_MAX_FAILURE_RATE  Tolerated failure fraction per suite (default 0.05).
+#   PH_STRICT_INTERFERENCE  Require ZERO cross-contamination (default 1).
+# =============================================================================
+set -uo pipefail
+
+TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$TESTS_DIR/.."
+ROOT_DIR="$(dirname "$SCRIPT_DIR")"
+cd "$ROOT_DIR"
+
+source "$SCRIPT_DIR/test_helpers.sh"
+
+init_suite "parallel_hammer"
+
+# ── Tunables ─────────────────────────────────────────────────────────────────
+PH_PARALLEL_SUITES="${PH_PARALLEL_SUITES:-test_backups test_peers test_peer_jobs test_peer_jobs_exec test_configs test_iptables_scripts test_misc test_observability test_sse test_mesh test_awg test_cps test_welcome}"
+PH_TIMEOUT="${PH_TIMEOUT:-600}"
+PH_MAX_FAILURE_RATE="${PH_MAX_FAILURE_RATE:-0.05}"
+PH_STRICT_INTERFERENCE="${PH_STRICT_INTERFERENCE:-1}"
+
+# Convert to array
+read -ra PH_SUITE_ARRAY <<< "$PH_PARALLEL_SUITES"
+
+# ── Per-runner session isolation ─────────────────────────────────────────────
+# Each parallel runner gets its own cookie/CSRF files under a temp directory
+# so the 11+ concurrent sessions never race on the shared token file.
+RUNNERS_DIR="$(mktemp -d /tmp/wg_ph_runners.XXXXXX)"
+trap 'rm -rf "$RUNNERS_DIR"' EXIT
+
+declare -A RUNNER_PIDS   # suite_name -> PID
+declare -A RUNNER_EXIT   # suite_name -> exit code
+declare -A RUNNER_LOG    # suite_name -> log file path
+
+echo "=========================================="
+echo "Parallel Cross-Suite Hammer"
+echo "=========================================="
+echo "Target:      ${TEST_APP_URL}"
+echo "Runners:     ${#PH_SUITE_ARRAY[@]} simultaneous suites"
+echo "Suites:      ${PH_PARALLEL_SUITES}"
+echo "Timeout:     ${PH_TIMEOUT}s per runner"
+echo "Max fail:    ${PH_MAX_FAILURE_RATE} (fraction)"
+echo "Strict:      interference=${PH_STRICT_INTERFERENCE}"
+echo ""
+
+# ── Baseline health check ────────────────────────────────────────────────────
+api GET "/api/health"
+if [ "$HTTP_STATUS" = "200" ] && printf '%s' "$HTTP_BODY" | grep -q '"status"[[:space:]]*:[[:space:]]*"healthy"'; then
+    test_pass "Baseline health (pre-hammer)"
+else
+    test_fail "Baseline health (pre-hammer)" "$(_ctx)"
+    finish_suite "Parallel Hammer"
+    exit 1
+fi
+
+# Snapshot existing configs before the hammer so we can detect leakage.
+api GET "/api/getConfigurations"
+PRE_CONFIGS="$(printf '%s' "$HTTP_BODY" | grep -Eo '"Name"[[:space:]]*:[[:space:]]*"[^"]+"' | sed -E 's/.*:[[:space:]]*"//; s/"$//' | sort)"
+PRE_COUNT="$(echo "$PRE_CONFIGS" | grep -c . || echo 0)"
+echo "Pre-hammer config count: $PRE_COUNT"
+echo ""
+
+# ── Launch all runners in parallel ───────────────────────────────────────────
+PH_START="$(date +%s)"
+
+for suite_base in "${PH_SUITE_ARRAY[@]}"; do
+    suite_base="${suite_base#test_}"  # strip test_ prefix if present
+    test_script="$TESTS_DIR/test_${suite_base}.sh"
+
+    if [ ! -f "$test_script" ]; then
+        echo "WARNING: $test_script not found — skipping $suite_base"
+        continue
+    fi
+
+    # Per-runner isolated session directory.
+    runner_dir="$RUNNERS_DIR/${suite_base}"
+    mkdir -p "$runner_dir"
+
+    runner_cookie="$runner_dir/cookies.txt"
+    runner_csrf="$runner_dir/csrf_token.txt"
+    runner_log="$ROOT_DIR/test-results/logs/parallel_hammer_${suite_base}.log"
+    RUNNER_LOG["$suite_base"]="$runner_log"
+
+    # Fire the suite in a background subshell with its own isolated session.
+    (
+        export COOKIE_FILE="$runner_cookie"
+        export CSRF_TOKEN_FILE="$runner_csrf"
+        export TEST_APP_URL="${TEST_APP_URL}"
+        export TEST_USERNAME="${TEST_USERNAME:-${WGD_USER:-admin}}"
+        export TEST_PASSWORD="${TEST_PASSWORD:-${WGD_PASS:-admin}}"
+        export CURL_INSECURE="${CURL_INSECURE:-1}"
+        export WIREGATE_CONTAINER="${WIREGATE_CONTAINER:-wiregate}"
+        export WG_TEST_CLIENT="${WG_TEST_CLIENT:-wiregate-test-client}"
+        export NO_LIFECYCLE=1  # stack already up
+
+        exec bash "$test_script" > "$runner_log" 2>&1
+    ) &
+    RUNNER_PIDS["$suite_base"]=$!
+done
+
+echo "Launched ${#RUNNER_PIDS[@]} parallel runners."
+echo ""
+
+# If no runners were launched (e.g., all test scripts missing), bail early.
+if [ ${#RUNNER_PIDS[@]} -eq 0 ]; then
+    test_skip "Parallel execution" "no test scripts found — check PH_PARALLEL_SUITES"
+    finish_suite "Parallel Hammer"
+    exit 0
+fi
+
+# ── Wait for all runners (with timeout) ──────────────────────────────────────
+PH_TIMED_OUT=()
+PH_ELAPSED=0
+while [ ${#RUNNER_PIDS[@]} -gt 0 ]; do
+    # Check if we've exceeded the global timeout.
+    now="$(date +%s)"
+    PH_ELAPSED=$((now - PH_START))
+    if [ "$PH_ELAPSED" -ge "$PH_TIMEOUT" ]; then
+        echo "Global timeout (${PH_TIMEOUT}s) reached — killing remaining runners..."
+        for suite_base in "${!RUNNER_PIDS[@]}"; do
+            pid="${RUNNER_PIDS[$suite_base]}"
+            kill "$pid" 2>/dev/null || true
+            PH_TIMED_OUT+=("$suite_base")
+        done
+        break
+    fi
+
+    # Reap finished PIDs.
+    for suite_base in "${!RUNNER_PIDS[@]}"; do
+        pid="${RUNNER_PIDS[$suite_base]}"
+        if ! kill -0 "$pid" 2>/dev/null; then
+            # Child already reaped — wait returns its exit code.
+            wait "$pid" 2>/dev/null && RUNNER_EXIT["$suite_base"]=0 || RUNNER_EXIT["$suite_base"]=$?
+            unset "RUNNER_PIDS[$suite_base]"
+        fi
+    done
+
+    # Small sleep to avoid busy-wait spinning.
+    sleep 1
+done
+
+PH_DURATION=$(( $(date +%s) - PH_START ))
+echo "All runners finished in ${PH_DURATION}s."
+echo ""
+
+# ── Collect per-suite results ────────────────────────────────────────────────
+PH_TOTAL_PASSED=0
+PH_TOTAL_FAILED=0
+PH_TOTAL_SKIPPED=0
+PH_FAILED_SUITES=()
+PH_TIMED_OUT_SUITES=()
+
+for suite_base in "${PH_SUITE_ARRAY[@]}"; do
+    suite_base="${suite_base#test_}"  # strip test_ prefix (matches launch loop)
+    test_script="$TESTS_DIR/test_${suite_base}.sh"
+    [ -f "$test_script" ] || continue
+
+    runner_log="${RUNNER_LOG[$suite_base]:-}"
+    if [ ! -f "$runner_log" ]; then
+        PH_FAILED_SUITES+=("$suite_base (no log)")
+        continue
+    fi
+
+    # Check if this runner timed out.
+    timed_out=0
+    for ts in "${PH_TIMED_OUT[@]}"; do
+        [ "$ts" = "$suite_base" ] && timed_out=1 && break
+    done
+    if [ "$timed_out" -eq 1 ]; then
+        PH_TIMED_OUT_SUITES+=("$suite_base")
+        # Parse what we can from the partial log.
+    fi
+
+    # Parse the summary section from the runner's log (strip ANSI codes first).
+    raw_summary=$(grep -A4 "^Test Summary:" "$runner_log" 2>/dev/null | sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' || true)
+    if [ -n "$raw_summary" ]; then
+        total=$(echo "$raw_summary" | grep -Eo 'Total:[[:space:]]*[0-9]+' | grep -Eo '[0-9]+' || echo 0)
+        passed=$(echo "$raw_summary" | grep -Eo 'Passed:[[:space:]]*[0-9]+' | grep -Eo '[0-9]+' || echo 0)
+        failed=$(echo "$raw_summary" | grep -Eo 'Failed:[[:space:]]*[0-9]+' | grep -Eo '[0-9]+' || echo 0)
+        skipped=$(echo "$raw_summary" | grep -Eo 'Skipped:[[:space:]]*[0-9]+' | grep -Eo '[0-9]+' || echo 0)
+    fi
+    # Fallback: count pass/fail markers directly from the log if summary parse fails.
+    if [ "${passed:-0}" -eq 0 ] && [ "${failed:-0}" -eq 0 ]; then
+        raw_body=$(sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' "$runner_log" 2>/dev/null || cat "$runner_log")
+        passed=$(echo "$raw_body" | grep -cE '✓' 2>/dev/null || echo 0)
+        failed=$(echo "$raw_body" | grep -cE '✗' 2>/dev/null || echo 0)
+        skipped=$(echo "$raw_body" | grep -cE '⊘' 2>/dev/null || echo 0)
+    fi
+
+    PH_TOTAL_PASSED=$((PH_TOTAL_PASSED + passed))
+    PH_TOTAL_FAILED=$((PH_TOTAL_FAILED + failed))
+    PH_TOTAL_SKIPPED=$((PH_TOTAL_SKIPPED + skipped))
+
+    total=$((passed + failed + skipped))
+    exit_code="${RUNNER_EXIT[$suite_base]:-1}"
+
+    # Check failure rate.
+    fail_rate="0"
+    [ "$total" -gt 0 ] && fail_rate=$(awk "BEGIN { printf \"%.3f\", $failed / $total }")
+
+    status_icon="✓"
+    [ "$failed" -gt 0 ] && status_icon="✗"
+    [ "$exit_code" -ne 0 ] && status_icon="✗"
+    [ "$timed_out" -eq 1 ] && status_icon="⏱"
+
+    printf "  %s %-22s  exit=%-3s  pass=%-3s  fail=%-3s  skip=%-3s  fail_rate=%.1f%%\n" \
+        "$status_icon" "$suite_base" "$exit_code" "$passed" "$failed" "$skipped" \
+        "$(awk "BEGIN { printf \"%.1f\", $fail_rate * 100 }")"
+
+    # Flag suites with excessive failures.
+    if [ "$timed_out" -eq 1 ]; then
+        PH_FAILED_SUITES+=("${suite_base} (timed out)")
+    elif [ "$exit_code" -ne 0 ]; then
+        PH_FAILED_SUITES+=("${suite_base} (exit=${exit_code})")
+    elif awk "BEGIN { exit ($fail_rate > $PH_MAX_FAILURE_RATE ? 0 : 1) }" 2>/dev/null; then
+        PH_FAILED_SUITES+=("${suite_base} (fail_rate=$(awk "BEGIN { printf \"%.0f\", $fail_rate * 100 }")% > $(awk "BEGIN { printf \"%.0f\", $PH_MAX_FAILURE_RATE * 100 }")%)")
+    fi
+done
+
+echo ""
+
+# ── Interference detection ───────────────────────────────────────────────────
+echo "--- Interference Detection ---"
+
+# 1. Check for config-name leakage: configs created by one runner appearing
+#    in another runner's API responses.
+api GET "/api/getConfigurations"
+POST_CONFIGS="$(printf '%s' "$HTTP_BODY" | grep -Eo '"Name"[[:space:]]*:[[:space:]]*"[^"]+"' | sed -E 's/.*:[[:space:]]*"//; s/"$//' | sort)"
+POST_COUNT="$(echo "$POST_CONFIGS" | grep -c . || echo 0)"
+
+# Expected config-name prefixes (the union of all suites we ran).
+KNOWN_PREFIXES=()
+for suite_base in "${PH_SUITE_ARRAY[@]}"; do
+    case "$suite_base" in
+        backups)           KNOWN_PREFIXES+=("TB_") ;;
+        peers)             KNOWN_PREFIXES+=("TP_") ;;
+        peer_jobs)         KNOWN_PREFIXES+=("TPJ_") ;;
+        peer_jobs_exec)    KNOWN_PREFIXES+=("EXEC_S_") ;;
+        configs)           KNOWN_PREFIXES+=("TC_") ;;
+        iptables_scripts)  KNOWN_PREFIXES+=("TI_") ;;
+        misc)              KNOWN_PREFIXES+=("TM_") ;;
+        observability)     KNOWN_PREFIXES+=("TO_") ;;
+        sse)               KNOWN_PREFIXES+=("TSSE_") ;;
+        mesh)              KNOWN_PREFIXES+=("MA") ;;  # MA78480 etc
+        awg)               KNOWN_PREFIXES+=("TAWG_") ;;
+        cps|welcome)       ;;  # read-only, no configs created
+    esac
+done
+
+# Any config in POST_CONFIGS that wasn't in PRE_CONFIGS and doesn't match
+# a known prefix is suspect.
+LEAKED=""
+while IFS= read -r cfg; do
+    [ -z "$cfg" ] && continue
+    # Skip pre-existing configs.
+    if echo "$PRE_CONFIGS" | grep -qxF "$cfg" 2>/dev/null; then
+        continue
+    fi
+    # Check against known prefixes.
+    matched=0
+    for prefix in "${KNOWN_PREFIXES[@]}"; do
+        if [[ "$cfg" == ${prefix}* ]]; then
+            matched=1
+            break
+        fi
+    done
+    if [ "$matched" -eq 0 ]; then
+        LEAKED="${LEAKED}${cfg}"$'\n'
+    fi
+done <<< "$POST_CONFIGS"
+
+if [ -z "$LEAKED" ]; then
+    test_pass "Config-name isolation (no cross-suite leakage)"
+else
+    leaked_count=$(echo "$LEAKED" | grep -c . || echo 0)
+    if [ "$PH_STRICT_INTERFERENCE" = "1" ]; then
+        test_fail "Config-name isolation (no cross-suite leakage)" \
+            "${leaked_count} unexpected config(s): $(echo "$LEAKED" | tr '\n' ' ')"
+    else
+        test_pass "Config-name isolation (${leaked_count} unexpected — strict=0)"
+    fi
+fi
+
+# 2. Verify no suite's log contains another suite's config prefix.
+INTERFERENCE_FOUND=0
+for suite_base in "${PH_SUITE_ARRAY[@]}"; do
+    runner_log="${RUNNER_LOG[$suite_base]:-}"
+    [ -f "$runner_log" ] || continue
+
+    # Determine which prefix THIS suite is expected to see.
+    case "$suite_base" in
+        backups)           my_prefix="TB_" ;;
+        peers)             my_prefix="TP_" ;;
+        peer_jobs)         my_prefix="TPJ_" ;;
+        peer_jobs_exec)    my_prefix="EXEC_S_" ;;
+        configs)           my_prefix="TC_" ;;
+        iptables_scripts)  my_prefix="TI_" ;;
+        misc)              my_prefix="TM_" ;;
+        observability)     my_prefix="TO_" ;;
+        sse)               my_prefix="TSSE_" ;;
+        mesh)              my_prefix="MA" ;;
+        awg)               my_prefix="TAWG_" ;;
+        *)                 continue ;;  # read-only suites have no prefix
+    esac
+
+    # Check if any OTHER prefix appears in this suite's log body lines.
+    # Strip ANSI codes for reliable matching.
+    clean_log="$(sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' "$runner_log" 2>/dev/null || cat "$runner_log")"
+    for other_prefix in "${KNOWN_PREFIXES[@]}"; do
+        [ "$other_prefix" = "$my_prefix" ] && continue
+        if echo "$clean_log" | grep -qE "\"${other_prefix}[0-9]+\"" 2>/dev/null; then
+            INTERFERENCE_FOUND=1
+            echo "  INTERFERENCE: $suite_base log contains $other_prefix config reference"
+        fi
+    done
+done
+
+if [ "$INTERFERENCE_FOUND" -eq 0 ]; then
+    test_pass "Log isolation (no cross-suite config references)"
+else
+    if [ "$PH_STRICT_INTERFERENCE" = "1" ]; then
+        test_fail "Log isolation (no cross-suite config references)" \
+            "found cross-suite config references (see above)"
+    else
+        test_pass "Log isolation (cross-suite references found — strict=0)"
+    fi
+fi
+
+# ── Post-hammer health check ─────────────────────────────────────────────────
+api GET "/api/health"
+if [ "$HTTP_STATUS" = "200" ] && printf '%s' "$HTTP_BODY" | grep -q '"status"[[:space:]]*:[[:space:]]*"healthy"'; then
+    test_pass "Post-hammer health endpoint"
+else
+    test_fail "Post-hammer health endpoint" "$(_ctx)"
+fi
+
+# ── Post-hammer recovery: can we still create/delete? ────────────────────────
+ensure_session 2>/dev/null || authenticate 2>/dev/null || true
+recovery_cfg="PH_recover_$(date +%s | cut -c6-)"
+api POST "/api/addConfiguration" \
+    "{\"ConfigurationName\":\"${recovery_cfg}\",\"Address\":\"10.200.0.1/24\",\"ListenPort\":62000,\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
+if assert_ok "Post-hammer create configuration"; then
+    api POST "/api/deleteConfiguration" "{\"Name\":\"${recovery_cfg}\"}"
+    if assert_ok "Post-hammer delete configuration"; then
+        :
+    fi
+fi
+
+# ── Final verdict ────────────────────────────────────────────────────────────
+echo ""
+echo "=========================================="
+echo "Parallel Hammer Verdict"
+echo "=========================================="
+echo "Duration:       ${PH_DURATION}s"
+echo "Runners:        ${#PH_SUITE_ARRAY[@]} launched"
+echo "Timed out:      ${#PH_TIMED_OUT_SUITES[@]}"
+echo "Across suites — Passed: $PH_TOTAL_PASSED  Failed: $PH_TOTAL_FAILED  Skipped: $PH_TOTAL_SKIPPED"
+if [ ${#PH_FAILED_SUITES[@]} -gt 0 ]; then
+    echo ""
+    echo "Failed / degraded suites:"
+    for s in "${PH_FAILED_SUITES[@]}"; do
+        echo "  - $s"
+    done
+fi
+echo "Per-runner logs: $ROOT_DIR/test-results/logs/parallel_hammer_*.log"
+echo "=========================================="
+echo ""
+
+# Exit 0 only if everything passed.
+if [ "${#PH_FAILED_SUITES[@]}" -gt 0 ] || [ "${#PH_TIMED_OUT_SUITES[@]}" -gt 0 ]; then
+    finish_suite "Parallel Hammer"
+    exit 1
+fi
+
+finish_suite "Parallel Hammer"
+exit 0

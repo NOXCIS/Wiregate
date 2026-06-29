@@ -2,6 +2,7 @@
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import {v4} from "uuid";
 import {fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import LocaleText from "@/components/text/localeText.vue";
 
 export default {
@@ -24,7 +25,7 @@ export default {
 		async resetMFA(){
 			// Use dedicated Reset_MFA endpoint to clear pending key and reset MFA state
 			// This ensures a fresh TOTP key is generated for security
-			await fetchPost("/api/Reset_MFA", {}, (res) => {
+			await fetchPost(API.resetMFA, {}, (res) => {
 				if (res.status){
 					this.$router.push("/2FASetup")
 				}

@@ -14,10 +14,10 @@ from fastapi import APIRouter, Depends, Request, Response, Query
 from typing import Dict, Any, Optional
 
 from ..models.responses import StandardResponse
-from ..modules.DashboardConfig import DashboardConfig
+from ..modules.Config.DashboardConfig import DashboardConfig
 from ..modules.Config import SESSION_TIMEOUT
 from ..modules.Logger import AllDashboardLogger, log_with_context
-from ..modules.Security.fastapi_dependencies import (
+from ..modules.Security.RouteDependencies import (
     get_security_manager,
     check_brute_force,
     get_current_user,
@@ -168,16 +168,18 @@ async def handshake():
 
 
 @router.get('/security-check', response_model=StandardResponse)
-async def security_check():
+async def security_check(
+    user: Dict[str, Any] = Depends(require_authentication),
+):
     """Perform security startup checks"""
     try:
-        # Import the function from Flask auth_api
-        from . import auth_api
-        success = auth_api.perform_security_startup_checks()
-        if success:
-            return StandardResponse(status=True, message="Security checks completed successfully")
-        else:
-            return StandardResponse(status=False, message="Security checks failed")
+        from ..modules.Security.StartupValidation import validate_startup_config
+        is_valid, report = await validate_startup_config()
+        return StandardResponse(
+            status=is_valid,
+            message="Security checks completed successfully" if is_valid else "Security checks found issues",
+            data=report,
+        )
     except Exception as e:
         return StandardResponse(status=False, message=f"Security check error: {str(e)}")
 
@@ -270,7 +272,6 @@ async def authenticate_login(
             )
         
         # LDAP authentication successful
-        session_data = {}
         session_id = security_mgr.generate_secure_token(32)
         auth_token = security_mgr.generate_secure_token(32)
         csrf_token = security_mgr.generate_secure_token(32)  # Generate CSRF token at login
@@ -521,7 +522,7 @@ async def authenticate_login(
         )
 
 
-@router.get('/signout', response_model=StandardResponse)
+@router.api_route('/signout', methods=['GET', 'POST'], response_model=StandardResponse)
 async def signout(request: Request, response: Response):
     """Sign out and clear session"""
     # Clear session data
@@ -571,6 +572,9 @@ async def is_totp_enabled():
 @router.get('/Welcome_GetTotpLink', response_model=StandardResponse)
 async def welcome_get_totp_link():
     """Get TOTP provisioning link for welcome setup"""
+    if not DashboardConfig.GetConfig("Other", "welcome_session")[1]:
+        return StandardResponse(status=False, message="Setup already completed")
+    
     if not DashboardConfig.GetConfig("Account", "totp_verified")[1]:
         # Generate new key if:
         # 1. No key exists yet (first time setup)
@@ -595,6 +599,9 @@ async def welcome_verify_totp_link(
     verify_data: Dict[str, str]
 ):
     """Verify TOTP code during welcome setup"""
+    if not DashboardConfig.GetConfig("Other", "welcome_session")[1]:
+        return StandardResponse(status=False, message="Setup already completed")
+    
     totp_code = verify_data.get('totp', '')
     
     # Get the pending key that was shown to the user
@@ -620,6 +627,9 @@ async def welcome_verify_totp_link(
 @router.post('/Reset_MFA', response_model=StandardResponse)
 async def reset_mfa():
     """Reset MFA and clear pending key so a new key is generated on next setup"""
+    if not DashboardConfig.GetConfig("Other", "welcome_session")[1]:
+        return StandardResponse(status=False, message="Setup already completed")
+    
     # Clear the pending key so Welcome_GetTotpLink generates a fresh one
     # Use SetTotpConfig to bypass hidden_attributes protection
     DashboardConfig.SetTotpConfig("totp_pending_key", "")
@@ -730,9 +740,10 @@ async def validate_csrf(
 @router.get('/distributed-rate-limit-test', response_model=StandardResponse)
 async def test_distributed_rate_limit(
     request: Request,
+    user: Dict[str, Any] = Depends(require_authentication),
     security_mgr = Depends(get_security_manager)
 ):
-    """Test endpoint for distributed rate limiting"""
+    """Test endpoint for distributed rate limiting (admin only)"""
     identifier = request.client.host if request.client else "unknown"
     is_limited, info = security_mgr.is_distributed_rate_limited(identifier, limit=10, window=60)
     
@@ -763,8 +774,10 @@ async def get_rate_limit_metrics(
 
 
 @router.get('/rate-limit-health', response_model=StandardResponse)
-async def get_rate_limit_health():
-    """Get rate limiting system health status"""
+async def get_rate_limit_health(
+    user: Dict[str, Any] = Depends(require_authentication),
+):
+    """Get rate limiting system health status (admin only)"""
     from ..modules.Security.RateLimitMetrics import rate_limit_metrics
     health = rate_limit_metrics.get_health_status()
     return StandardResponse(status=True, data=health)

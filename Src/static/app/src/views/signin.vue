@@ -1,5 +1,6 @@
 <script>
 import {fetchGet, fetchPost} from "../utilities/fetch.js";
+import {API} from "../utilities/apiRoutes.js";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import Message from "@/components/messageCentreComponent/message.vue";
 import RemoteServerList from "@/components/signInComponents/RemoteServerList.vue";
@@ -21,10 +22,10 @@ export default {
 		
 		if (!this.store.IsElectronApp){
 			await Promise.all([
-				fetchGet("/api/getDashboardTheme", {}, (res) => {
+				fetchGet(API.getDashboardTheme, {}, (res) => {
 					theme = res.data
 				}),
-				fetchGet("/api/getLDAPSettings", {}, (res) => {
+				fetchGet(API.getLDAPSettings, {}, (res) => {
 					ldapEnabled = res.data.enabled;
 				})
 			]);
@@ -77,7 +78,7 @@ export default {
 		async auth(){
 			if (this.formValid){
 				this.loading = true
-				await fetchPost("/api/authenticate", this.data, async (response) => {
+				await fetchPost(API.authenticate, this.data, async (response) => {
 					if (response.status){
 						// Reset session expired flag on successful login
 						this.store.resetSessionExpired();

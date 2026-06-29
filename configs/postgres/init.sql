@@ -36,3 +36,8 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS TO wiregate_use
 INSERT INTO wiregate_migrations (migration_type, completed, source_path, version) 
 VALUES ('database_initialization', TRUE, 'init.sql', '1.0')
 ON CONFLICT (migration_type) DO NOTHING;
+
+-- Optional second database for the mesh test node (docker-compose.test.yml,
+-- profile: mesh).  Only created on a fresh data directory; harmless in
+-- production since nothing connects to it unless the mesh profile is enabled.
+CREATE DATABASE wiregate_b OWNER wiregate_user;

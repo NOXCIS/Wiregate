@@ -1,18 +1,16 @@
 <script setup>
   import { onBeforeUnmount, onMounted, ref, computed } from "vue";
   import { fetchGet } from "@/utilities/fetch.js";
+  import { API } from "@/utilities/apiRoutes.js";
+  import { TOR_PLUGINS } from "@/utilities/torPlugins.js";
   import LocaleText from "@/components/text/localeText.vue";
   import Process from "@/components/systemStatusComponents/process.vue";
   
   const data = ref(undefined);
   let interval = null;
   
-  const highlightKeywords = [
-    'tor',
-    'snowflake',
-    'webtunnel',
-    'obfs4'
-  ];
+  // Highlight the Tor daemon and its pluggable transports in the process list.
+  const highlightKeywords = ['tor', ...TOR_PLUGINS];
   
   const isHighlightedProcess = (processName) => {
     return highlightKeywords.some(keyword => processName.includes(keyword));
@@ -32,7 +30,7 @@
   });
   
   const getData = () => {
-    fetchGet("/api/systemStatus", {}, (res) => {
+    fetchGet(API.systemStatus, {}, (res) => {
       data.value = res.data;
     });
   };

@@ -1,7 +1,7 @@
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 export const GetLocale = (key) => {
 	const store = DashboardConfigurationStore()
-	if (store.Locale === null)
+	if (store.Locale == null)
 		return key
 	const reg = Object.keys(store.Locale)
 	const match = reg.filter(x => {

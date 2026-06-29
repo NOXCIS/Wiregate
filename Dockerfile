@@ -1,11 +1,17 @@
 # node: FRONTEND - Vite + Vue3 Builder with pnpm (Enhanced Security)
 ##########################################################
 FROM --platform=${BUILDPLATFORM} node:iron-alpine3.20 AS node
-ARG DASHBOARD_MODE=development
+ARG DASHBOARD_MODE=production
 WORKDIR /static/app
 
-# Install pnpm, copy source, and build in single layer
-RUN npm install -g pnpm
+# Install pnpm (retry: build-time DNS can transiently fail with EAI_AGAIN)
+RUN i=1; \
+    until npm install -g pnpm; do \
+      if [ "$i" -ge 5 ]; then echo "npm install -g pnpm failed after 5 attempts"; exit 1; fi; \
+      echo "pnpm global install attempt $i failed, retrying in 15s..."; \
+      i=$((i + 1)); \
+      sleep 15; \
+    done
 COPY ./Src/static /static
 ENV CI=true
 ENV DASHBOARD_MODE=${DASHBOARD_MODE}
@@ -16,10 +22,10 @@ RUN pnpm install --frozen-lockfile && pnpm run build
 FROM alpine:latest AS utils_extractor
 
 # Copy and run mirror selection script
-COPY scripts/select-mirror.sh /tmp/select-mirror.sh
-RUN chmod +x /tmp/select-mirror.sh && /tmp/select-mirror.sh
+COPY scripts/select-mirror.sh scripts/apk-with-retry.sh /tmp/
+RUN chmod +x /tmp/select-mirror.sh /tmp/apk-with-retry.sh && /tmp/select-mirror.sh
 
-RUN apk add --no-cache coreutils findutils gawk util-linux grep sed
+RUN /tmp/apk-with-retry.sh add --no-cache coreutils findutils gawk util-linux grep sed
 
 FROM scratch AS minimal-base
 
@@ -52,7 +58,8 @@ RUN /bin/echo "root:x:0:0:root:/root:/bin/sh" > /etc/passwd && \
     /bin/echo "tor:x:1000:" >> /etc/group && \
     /bin/mkdir -p /tmp /var /var/tmp /var/log /var/lib /etc /dev /proc /sys /run && \
     /bin/chmod 1777 /tmp /var/tmp && \
-    /bin/chmod 755 /etc
+    /bin/chmod 755 /etc && \
+    /bin/chmod 640 /etc/shadow
 
 # bedrock: Security-hardened minimal base (BusyBox-free)
 ##########################################################
@@ -71,127 +78,45 @@ RUN [ ! -e /dev/null ] && /sbin/mknod /dev/null c 1 3 || true && \
 FROM python:3.13-alpine AS base_dependencies
 WORKDIR /build
 
-COPY ./Src/requirements.txt .
+COPY ./Src/requirements.in ./Src/requirements.lock ./
 
 # Copy and run mirror selection script, then install packages
-COPY scripts/select-mirror.sh /tmp/select-mirror.sh
-RUN chmod +x /tmp/select-mirror.sh && /tmp/select-mirror.sh && \
-    apk add --no-cache \
+COPY scripts/select-mirror.sh scripts/apk-with-retry.sh /tmp/
+RUN chmod +x /tmp/select-mirror.sh /tmp/apk-with-retry.sh && /tmp/select-mirror.sh && \
+    /tmp/apk-with-retry.sh add --no-cache \
         py3-virtualenv py3-pip musl-dev build-base zlib-dev libffi-dev openssl-dev \
-        linux-headers rust cargo upx wget openldap-dev ccache postgresql-dev && \
+        linux-headers rust cargo upx wget openldap-dev ccache postgresql-dev \
+        wireguard-tools iproute2 iptables && \
     python3 -m venv venv && \
     venv/bin/pip install --upgrade pip && \
-    venv/bin/pip install -r requirements.txt
+    venv/bin/pip install --require-hashes --no-deps -r requirements.lock
 
-# wgtcptunnel-builder: Build wg-tcp-tunnel from C++ source
+# rust-builder: Rust build of healthcheck/torflux/traffic-weir/wg-tcp-tunnel.
+# These were ported from Go (see Src/rust/). Static musl binaries produced
+# here ship directly to the final image in place of the old Go artefacts.
 ##########################################################
-FROM alpine:latest AS wgtcptunnel-builder
+FROM rust:1.90-alpine@sha256:b4b54b176a74db7e5c68fdfe6029be39a02ccbcfe72b6e5a3e18e2c61b57ae26 AS rust-builder
 ARG TARGETPLATFORM
 
-# Copy and run mirror selection script, then install build dependencies
-# Install boost-static for static linking to avoid runtime library dependencies
-COPY scripts/select-mirror.sh /tmp/select-mirror.sh
-RUN chmod +x /tmp/select-mirror.sh && /tmp/select-mirror.sh && \
-    apk add --no-cache cmake g++ make boost-dev boost-static boost-program_options boost-log openssl-dev openssl-libs-static
+COPY scripts/select-mirror.sh scripts/apk-with-retry.sh /tmp/
+RUN chmod +x /tmp/select-mirror.sh /tmp/apk-with-retry.sh && /tmp/select-mirror.sh && \
+    /tmp/apk-with-retry.sh add --no-cache musl-dev build-base pkgconfig
 
-WORKDIR /build
+WORKDIR /src
+COPY ./Src/rust /src
 
-# Copy wg-tcp-tunnel source (should be placed in Src/wg-tcp-tunnel/)
-COPY ./Src/wg-tcp-tunnel/ /build/wg-tcp-tunnel/
-
-# Build wg-tcp-tunnel with static Boost linking, WebSocket and TLS support
-# This ensures the binary works without Boost shared libraries in the final image
-# WebSocket support uses boost-beast (header-only) for transport mode
-# TLS support uses OpenSSL for encrypted connections
-RUN set -eo pipefail && cd /build/wg-tcp-tunnel && \
-    echo "=== Source files ===" && \
-    ls -la src/ && \
-    echo "=== Configuring cmake ===" && \
-    cmake -S . -B build \
-        -DCMAKE_BUILD_TYPE=Release \
-        -DENABLE_WEBSOCKET=ON \
-        -DENABLE_TLS=ON \
-        -DBoost_USE_STATIC_LIBS=ON \
-        -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc" \
-        -DCMAKE_CXX_FLAGS="-static-libstdc++ -static-libgcc" && \
-    echo "=== Building ===" && \
-    cmake --build build --parallel 2>&1 || { echo "=== BUILD FAILED ==="; ls -la build/ || true; exit 1; } && \
-    echo "=== Build complete, listing files ===" && \
-    ls -la build/ && \
-    if [ -f build/wg-tcp-tunnel ]; then \
-    cp build/wg-tcp-tunnel /build/wg-tcp-tunnel-bin && \
-    echo "Checking binary dependencies:" && \
-        ldd /build/wg-tcp-tunnel-bin || echo "Binary appears to be statically linked or minimal deps"; \
-    else \
-        echo "ERROR: wg-tcp-tunnel binary not found!"; \
-        find build -name "wg-tcp-tunnel*" -o -name "*.o" | head -20; \
-        exit 1; \
-    fi
-
-# builder: WGDashboard & Vanguards Python Binary Build stage
-##########################################################
-FROM alpine:latest AS builder
-ARG TARGETPLATFORM
-ARG GO_VERSION
-
-# Copy and run mirror selection script, then install packages and download Go
-COPY scripts/select-mirror.sh /tmp/select-mirror.sh
-RUN chmod +x /tmp/select-mirror.sh && /tmp/select-mirror.sh && \
-    apk add --no-cache wget curl gcc musl-dev && \
-    set -eux; \
-    case "${TARGETPLATFORM}" in \
-        "linux/amd64") GO_ARCH="amd64" ;; \
-        "linux/arm64") GO_ARCH="arm64" ;; \
-        "linux/arm/v6" | "linux/arm/v7") GO_ARCH="armv6l" ;; \
-        *) echo "unsupported platform: ${TARGETPLATFORM}" && exit 1 ;; \
-    esac; \
-    echo "Fetching latest Go version to determine minimum..."; \
-    GO_VERSION_LATEST=$(curl -s "https://go.dev/VERSION?m=text" | head -n1 | sed 's/go//' | tr -d '\n\r'); \
-    if [ -z "${GO_VERSION_LATEST}" ]; then \
-        echo "ERROR: Failed to fetch latest Go version"; \
-        exit 1; \
-    fi; \
-    GO_VERSION_MIN="${GO_VERSION_LATEST}"; \
-    echo "Latest Go version (used as minimum): ${GO_VERSION_MIN}"; \
-    if [ -z "${GO_VERSION:-}" ]; then \
-        GO_VERSION="${GO_VERSION_MIN}"; \
-        echo "Using latest Go version: ${GO_VERSION}"; \
-    else \
-        echo "Using specified Go version: ${GO_VERSION}"; \
-        if [ "$(printf '%s\n' "${GO_VERSION_MIN}" "${GO_VERSION}" | sort -V | head -n1)" != "${GO_VERSION_MIN}" ]; then \
-            echo "ERROR: Specified Go version ${GO_VERSION} is older than minimum required ${GO_VERSION_MIN}"; \
-            exit 1; \
-        fi; \
-    fi; \
-    echo "Downloading Go ${GO_VERSION} for ${GO_ARCH}"; \
-    wget -q https://golang.org/dl/go${GO_VERSION}.linux-${GO_ARCH}.tar.gz; \
-    tar -C /usr/local -xzf go${GO_VERSION}.linux-${GO_ARCH}.tar.gz; \
-    rm go${GO_VERSION}.linux-${GO_ARCH}.tar.gz
-
-ENV PATH="/usr/local/go/bin:${PATH}"
-WORKDIR /build
-
-# Copy source files and build binaries in single layer
-COPY ./Src/torflux/torflux.go ./Src/torflux/go.mod /build/torflux-build/
-COPY ./Src/traffic_weir/ /build/traffic_weir/
-COPY ./Src/healthcheck/ /build/healthcheck/
-
-RUN mkdir -p /build/torflux-build /build/traffic_weir /build/healthcheck && \
-    cd /build/torflux-build && \
-    go get -u ./... && go mod tidy && \
-    GOOS=linux GOARCH=$GO_ARCH CGO_ENABLED=0 go build \
-    -ldflags="-X main.version=v1.0.0 -s -w" \
-    -o /build/torflux && \
-    cd /build/traffic_weir && \
-    go get -u ./... && go mod tidy && \
-    GOOS=linux GOARCH=$GO_ARCH CGO_ENABLED=0 go build \
-    -ldflags="-X main.version=v1.0.0 -s -w" \
-    -o /build/traffic-weir && \
-    cd /build/healthcheck && \
-    go get -u ./... && go mod tidy && \
-    GOOS=linux GOARCH=$GO_ARCH CGO_ENABLED=0 go build \
-    -ldflags="-X main.version=v1.0.0 -s -w" \
-    -o /build/healthcheck-bin
+# Native musl build; the target triple is already the host's musl target
+# because rust:*-alpine is musl-native. Release profile in the workspace
+# manifest pins lto=fat, codegen-units=1, strip=symbols to match the old
+# Go `-s -w` binary sizes. wg-tcp-tunnel is the Rust replacement for the
+# former C++/Boost.Asio implementation (static, no OpenSSL/Boost deps).
+RUN cargo build --release \
+        --bin healthcheck --bin torflux --bin traffic-weir --bin wg-tcp-tunnel && \
+    mkdir -p /out && \
+    cp target/release/healthcheck   /out/healthcheck && \
+    cp target/release/torflux       /out/torflux && \
+    cp target/release/traffic-weir  /out/traffic-weir && \
+    cp target/release/wg-tcp-tunnel /out/wg-tcp-tunnel
 
 # pybuilder: Python binary builder
 ##########################################################
@@ -207,6 +132,8 @@ COPY ./Src/vanguards.py ./
 # Build both Python binaries in single layer
 RUN venv/bin/pyinstaller \
         --onefile --clean --distpath=/build/dist --name=wiregate \
+        --hidden-import=wiregate.modules.DataBase.PostgresSync \
+        --collect-submodules=wiregate.modules.DataBase \
         wiregate.py && \
     venv/bin/pyinstaller \
         --onefile --clean --distpath=/build/dist --name=vanguards \
@@ -217,9 +144,9 @@ RUN venv/bin/pyinstaller \
 FROM alpine:latest AS runtime-deps
 
 # Copy and run mirror selection script, then install packages and create directories
-COPY scripts/select-mirror.sh /tmp/select-mirror.sh
-RUN chmod +x /tmp/select-mirror.sh && /tmp/select-mirror.sh && \
-    apk add --no-cache \
+COPY scripts/select-mirror.sh scripts/apk-with-retry.sh /tmp/
+RUN chmod +x /tmp/select-mirror.sh /tmp/apk-with-retry.sh && /tmp/select-mirror.sh && \
+    /tmp/apk-with-retry.sh add --no-cache \
         wireguard-tools iptables ip6tables iproute2 tzdata sudo tor ca-certificates \
         net-tools bash openssl && \
     mkdir -p /runtime-files/bin /runtime-files/sbin /runtime-files/usr/bin /runtime-files/usr/sbin \
@@ -302,19 +229,20 @@ RUN echo "Verifying GEOIP files in final image:" && \
 
 # Remove build-only utilities that aren't needed at runtime
 # These utilities are only used in minimal-base/bedrock build stages, not at runtime
-# cp, gawk, id, whoami are not in restricted_shell.sh allowed commands and not used in wiregate.sh
+# cp, gawk, id, whoami are not in audit_shell.sh's allow-list and not used in wiregate.sh
 RUN rm -f /bin/cp /bin/gawk /usr/bin/gawk /usr/bin/id /usr/bin/whoami 2>/dev/null || true
 
 # Copy application files and set permissions in single layer
 COPY ./Src/iptable-rules /WireGate/iptable-rules
 COPY ./Src/wiregate.sh ./Src/entrypoint.sh /WireGate/
 COPY ./Src/dnscrypt /WireGate/dnscrypt
-COPY ./Src/restricted_shell.sh /WireGate/restricted_shell.sh
+COPY ./Src/audit_shell.sh /WireGate/audit_shell.sh
+COPY ./Src/sbin /WireGate/sbin
 
 # Copy CPS pattern library into container
 COPY ./configs/cps_patterns /WireGate/configs/cps_patterns
 
-RUN chmod +x /WireGate/wiregate.sh /WireGate/entrypoint.sh /WireGate/restricted_shell.sh
+RUN chmod +x /WireGate/wiregate.sh /WireGate/entrypoint.sh /WireGate/audit_shell.sh /WireGate/sbin/*.sh
 
 # Copy frontend assets
 COPY --from=node /static/app/dist /WireGate/static/app/dist
@@ -329,18 +257,19 @@ COPY --from=noxcis/awg-bins:latest /amneziawg-go /awg /awg-quick /usr/bin/
 
 # Copy built binaries and set permissions
 COPY --from=pybuilder /build/dist/wiregate /build/dist/vanguards /WireGate/
-COPY --from=builder /build/torflux /WireGate/torflux
-COPY --from=builder /build/traffic-weir /WireGate/traffic-weir
-COPY --from=builder /build/healthcheck-bin /WireGate/healthcheck
-COPY --from=wgtcptunnel-builder /build/wg-tcp-tunnel-bin /WireGate/wg-tcp-tunnel
+# Alembic migration scripts are loaded from disk at runtime (not bundled into
+# the onefile binary), so ship them as plain files alongside the binary.
+COPY ./Src/wiregate/migrations /WireGate/migrations
+COPY ./Src/alembic.ini /WireGate/alembic.ini
+COPY --from=rust-builder /out/torflux      /WireGate/torflux
+COPY --from=rust-builder /out/traffic-weir /WireGate/traffic-weir
+COPY --from=rust-builder /out/healthcheck  /WireGate/healthcheck
+COPY --from=rust-builder /out/wg-tcp-tunnel /WireGate/wg-tcp-tunnel
 
 RUN chmod +x /WireGate/wiregate /WireGate/vanguards /WireGate/torflux /WireGate/traffic-weir /WireGate/healthcheck /WireGate/wg-tcp-tunnel
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 CMD \
     /WireGate/healthcheck --dashboard || exit 1
-
-# Set shorter stop timeout for faster container shutdown
-ENV DOCKER_STOP_TIMEOUT=10
 
 ENTRYPOINT ["/WireGate/entrypoint.sh"]
 STOPSIGNAL SIGTERM

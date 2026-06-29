@@ -2,6 +2,7 @@
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import {v4} from "uuid";
 import {fetchGet, fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import NewDashboardAPIKey from "@/components/settingsComponent/dashboardAPIKeysComponents/newDashboardAPIKey.vue";
 import DashboardAPIKey from "@/components/settingsComponent/dashboardAPIKeysComponents/dashboardAPIKey.vue";
 import LocaleText from "@/components/text/localeText.vue";
@@ -22,7 +23,7 @@ export default {
 	},
 	methods: {
 		async toggleDashboardAPIKeys(){
-			await fetchPost("/api/updateDashboardConfigurationItem", {
+			await fetchPost(API.updateDashboardConfigurationItem, {
 				section: "Server",
 				key: "dashboard_api_key",
 				value: this.value
@@ -39,21 +40,17 @@ export default {
 			})
 		},
 		handleKeyCreated(data){
-			console.log('[dashboardAPIKeys] Keys updated after create:', data);
 			if (data) {
 				this.apiKeys = data;
 			} else {
-				// Refresh the keys list to get masked keys
-				fetchGet("/api/getDashboardAPIKeys", {}, (res) => {
+				fetchGet(API.getDashboardAPIKeys, {}, (res) => {
 					if(res.status){
-						console.log('[dashboardAPIKeys] Refreshed keys:', res.data);
 						this.apiKeys = res.data;
 					}
 				});
 			}
 		},
 		handleKeyDeleted(nkeys){
-			console.log('[dashboardAPIKeys] Keys updated after delete:', nkeys);
 			this.apiKeys = nkeys;
 		}
 	},
@@ -62,11 +59,8 @@ export default {
 			immediate: true,
 			handler(newValue){
 				if (newValue){
-					console.log('[dashboardAPIKeys] Fetching API keys...');
-					fetchGet("/api/getDashboardAPIKeys", {}, (res) => {
-						console.log('[dashboardAPIKeys] getDashboardAPIKeys response:', res);
+					fetchGet(API.getDashboardAPIKeys, {}, (res) => {
 						if(res.status){
-							console.log('[dashboardAPIKeys] Received keys:', res.data);
 							this.apiKeys = res.data
 						}else{
 							console.error('[dashboardAPIKeys] Failed to fetch keys:', res.message);

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Script to create iptables ConfigMaps from source files
 
-set -e
+set -euo pipefail
 
 NAMESPACE="wiregate"
 SOURCE_DIR="../Src/iptable-rules"

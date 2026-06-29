@@ -8,7 +8,7 @@ from typing import Dict, Any
 
 from ..models.responses import StandardResponse
 from ..modules.DataBase.DataBaseManager import DatabaseAPI
-from ..modules.Security.fastapi_dependencies import require_authentication, get_async_db
+from ..modules.Security.RouteDependencies import require_authentication, get_async_db
 
 logger = logging.getLogger('wiregate')
 

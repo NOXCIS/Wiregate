@@ -12,8 +12,6 @@ export const getUrl = (url) => {
 		return `${apiKey.host}${url}`
 	}
 	
-	// console.log("URL fetching: ", import.meta.env.MODE === 'development' ? url
-	// 	: `${window.location.protocol}//${(window.location.host + window.location.pathname + url).replace(/\/\//g, '/')}`)
 	return import.meta.env.MODE === 'development' ? url 
 		: `${window.location.protocol}//${(window.location.host + window.location.pathname + url).replace(/\/\//g, '/')}`
 }
@@ -88,9 +86,12 @@ export const refreshCsrfToken = async () => {
 	return await fetchCsrfToken();
 };
 
-const getHeaders = (method = 'GET') => {
-	let headers = {
-		"content-type": "application/json"
+const getHeaders = (method = 'GET', {multipart = false} = {}) => {
+	let headers = {}
+	// For multipart/form-data uploads the browser must set the Content-Type
+	// (including the multipart boundary) itself, so we only declare JSON here.
+	if (!multipart) {
+		headers["content-type"] = "application/json"
 	}
 	const store = DashboardConfigurationStore();
 	const apiKey = store.getActiveCrossServer();
@@ -109,17 +110,19 @@ const getHeaders = (method = 'GET') => {
 export const fetchGet = async (url, params=undefined, callback=undefined) => {
 	const store = DashboardConfigurationStore();
 	
-	// Allow authenticate and validateAuthentication even if session expired
+	// Allow authenticate and validateAuthentication even if session expired.
+	// Use startsWith to avoid substring matching (e.g. /api/authenticateBackdoor).
 	const exemptUrls = ['/api/authenticate', '/api/validateAuthentication'];
-	const isExempt = exemptUrls.some(exemptUrl => url.includes(exemptUrl));
+	const isExempt = exemptUrls.some(exemptUrl => url === exemptUrl || url.startsWith(exemptUrl + '?'));
 	
 	// Prevent API calls if session expired (except exempt URLs)
 	if (store.sessionExpired && !isExempt) {
 		console.warn('Session expired - blocking API call to:', url);
+		const expired = { status: false, message: 'Session expired' };
 		if (callback) {
-			callback({ status: false, message: 'Session expired' });
+			callback(expired);
 		}
-		return;
+		return expired;
 	}
 	
 	const urlSearchParams = new URLSearchParams(params);
@@ -138,10 +141,11 @@ export const fetchGet = async (url, params=undefined, callback=undefined) => {
 					store.newMessage("WGDashboard", "Sign in session ended, please sign in again", "warning")
 					// Redirect immediately - don't wait for callback
 					router.push({path: '/signin'})
+					const expired = { status: false, message: 'Session expired' };
 					if (callback) {
-						callback({ status: false, message: 'Session expired' });
+						callback(expired);
 					}
-					return; // Exit early to prevent further processing
+					return expired; // Exit early to prevent further processing
 				} else if (response.status === 429) {
 					// Redirect to 429 page for rate limiting
 					// Only get retry_after time, don't disclose other limit details
@@ -157,10 +161,11 @@ export const fetchGet = async (url, params=undefined, callback=undefined) => {
 					}).catch(() => {
 						router.push({path: '/429'})
 					})
+					const limited = { status: false, message: 'Rate limit exceeded' };
 					if (callback) {
-						callback({ status: false, message: 'Rate limit exceeded' });
+						callback(limited);
 					}
-					return;
+					return limited;
 				} else {
 					throw new Error(response.statusText)
 				}
@@ -175,72 +180,113 @@ export const fetchGet = async (url, params=undefined, callback=undefined) => {
 			if (callback) {
 				callback(data);
 			}
+			return data;
 		}
 	} catch (x) {
-		console.log(x)
 		// Only redirect to signin if it's not a 429 error (already handled above)
 		if (x.message && !x.message.includes('429')) {
 			router.push({path: '/signin'})
 		}
+		const failed = { status: false, message: x.message || 'Request failed' };
 		if (callback) {
-			callback({ status: false, message: x.message || 'Request failed' });
+			callback(failed);
 		}
+		return failed;
 	}
 }
 
-export const fetchPost = async (url, body, callback) => {
+// Download a binary/blob response (e.g. configuration backup archives) through
+// the same session/credential handling as the JSON helpers. Returns the Fetch
+// Response on success so the caller can read .blob(); returns null when the
+// session is expired or a 401 redirect was triggered. GET requests do not
+// require a CSRF token.
+export const fetchDownload = async (url, params = undefined) => {
 	const store = DashboardConfigurationStore();
-	
-	// Allow authenticate and other exempt endpoints even if session expired
-	const exemptPaths = ['/api/authenticate', '/api/validate-csrf', '/api/handshake'];
-	const isExempt = exemptPaths.some(path => url.includes(path));
-	
+	if (store.sessionExpired) {
+		console.warn('Session expired - blocking download to:', url);
+		return null;
+	}
+
+	const urlSearchParams = new URLSearchParams(params);
+	const query = urlSearchParams.toString();
+	const response = await fetch(`${getUrl(url)}${query ? `?${query}` : ''}`, {
+		headers: getHeaders('GET'),
+		credentials: 'include'
+	});
+
+	if (response.status === 401) {
+		store.handleSessionExpiration();
+		store.newMessage("WGDashboard", "Sign in session ended, please sign in again", "warning");
+		router.push({ path: '/signin' });
+		return null;
+	}
+	if (response.status === 429) {
+		router.push({ path: '/429' });
+		return null;
+	}
+	if (!response.ok) {
+		throw new Error(response.statusText || `Request failed: ${response.status}`);
+	}
+	return response;
+}
+
+// Shared core for state-changing requests (POST/PUT/DELETE and multipart
+// uploads). Handles session-expiry gating, CSRF token acquisition + one-shot
+// retry on a CSRF 403, and 401/429 redirects. `payload` is either {body} for a
+// JSON request or {formData} for a multipart upload.
+const sendWithBody = async (method, url, payload, callback) => {
+	const store = DashboardConfigurationStore();
+
+	// Allow authenticate and validate-csrf even if session expired (no CSRF needed for these).
+	// handshake removed — the backend only exposes it as GET, which never needs CSRF.
+	const exemptPaths = ['/api/authenticate', '/api/validate-csrf'];
+	const isExempt = exemptPaths.some(path => url === path || url.startsWith(path + '?'));
+
 	// Prevent API calls if session expired (except exempt URLs)
 	if (store.sessionExpired && !isExempt) {
 		console.warn('Session expired - blocking API call to:', url);
+		const expired = { status: false, message: 'Session expired' };
 		if (callback) {
-			callback({ status: false, message: 'Session expired' });
+			callback(expired);
 		}
-		return;
+		return expired;
 	}
-	
-	// Fetch CSRF token for authenticated POST requests (except exempt endpoints)
-	const needsCsrf = !exemptPaths.some(path => url.includes(path));
-	
-	// Ensure we have a CSRF token before making POST request
+
+	const multipart = payload && payload.formData !== undefined;
+	const buildRequest = () => ({
+		headers: getHeaders(method, { multipart }),
+		method,
+		body: multipart ? payload.formData : JSON.stringify(payload.body),
+		credentials: 'include'
+	});
+
+	// Fetch CSRF token for authenticated requests (except exempt endpoints)
+	const needsCsrf = !isExempt;
+
+	// Ensure we have a CSRF token before making the request.
 	// Only fetch if we're not in a session-expired state
 	if (needsCsrf && !csrfToken && !store.sessionExpired) {
 		await fetchCsrfToken();
 	}
-	
-	// Make the POST request
-	let response = await fetch(`${getUrl(url)}`, {
-		headers: getHeaders('POST'),
-		method: "POST",
-		body: JSON.stringify(body),
-		credentials: 'include'
-	});
-	
+
+	// Make the request
+	let response = await fetch(`${getUrl(url)}`, buildRequest());
+
 	// Handle CSRF token errors - retry once with fresh token
 	if (response.status === 403) {
 		try {
 			const errorData = await response.clone().json();
-			if (errorData.message && (errorData.message.includes('CSRF') || errorData.message.includes('csrf') || 
+			if (errorData.message && (errorData.message.includes('CSRF') || errorData.message.includes('csrf') ||
 			    errorData.error && (errorData.error.includes('CSRF') || errorData.error.includes('csrf')))) {
 				// CSRF token invalid or missing - try refreshing token once
 				console.warn('CSRF token error, refreshing token and retrying...');
 				csrfToken = null;
 				const newToken = await fetchCsrfToken();
-				
+
 				if (newToken) {
 					// Retry the request with new token
-					response = await fetch(`${getUrl(url)}`, {
-						headers: getHeaders('POST'),
-						method: "POST",
-						body: JSON.stringify(body),
-						credentials: 'include'
-					});
-					
+					response = await fetch(`${getUrl(url)}`, buildRequest());
+
 					// If retry still fails, show message
 					if (response.status === 403) {
 						store.newMessage("Security", "Session token expired, please refresh the page", "warning");
@@ -254,7 +300,7 @@ export const fetchPost = async (url, body, callback) => {
 			console.warn('Could not parse CSRF error response:', e);
 		}
 	}
-	
+
 	// Handle the response
 	try {
 		if (!response.ok) {
@@ -287,16 +333,82 @@ export const fetchPost = async (url, body, callback) => {
 				}
 			}
 		}
-		
+
 		const data = await response.json();
 		if (callback) {
 			callback(data);
 		}
+		return data;
 	} catch (x) {
-		console.log(x);
 		// Only redirect to signin if it's not a 429 error (already handled above)
 		if (x.message && !x.message.includes('429')) {
 			router.push({path: '/signin'});
 		}
+	}
+}
+
+export const fetchPost = async (url, body, callback) => {
+	return sendWithBody('POST', url, { body }, callback);
+}
+
+export const fetchPut = async (url, body, callback) => {
+	return sendWithBody('PUT', url, { body }, callback);
+}
+
+export const fetchDelete = async (url, body, callback) => {
+	return sendWithBody('DELETE', url, { body }, callback);
+}
+
+// Upload one or more files via multipart/form-data. The caller builds and
+// passes a FormData instance; CSRF + session handling match fetchPost.
+export const fetchUpload = async (url, formData, callback) => {
+	return sendWithBody('POST', url, { formData }, callback);
+}
+
+// Lightweight fetch for external / cross-origin URLs that don't go through
+// the WireGate API proxy. No CSRF, no session handling, no store dependency.
+// Options: { method, headers, body, timeout (ms), responseType ('json'|'text') }
+// Returns { status: boolean, data?: any, message?: string }
+export const fetchExternal = async (url, options = {}) => {
+	const {
+		method = 'GET',
+		headers = {},
+		body = null,
+		timeout = 10000,
+		responseType = 'json'
+	} = options;
+
+	const controller = new AbortController();
+	const timeoutId = setTimeout(() => controller.abort(), timeout);
+
+	try {
+		const fetchOptions = {
+			method,
+			headers: {
+				'content-type': 'application/json',
+				...headers
+			},
+			signal: controller.signal
+		};
+
+		if (body && method !== 'GET') {
+			fetchOptions.body = typeof body === 'string' ? body : JSON.stringify(body);
+		}
+
+		const response = await fetch(url, fetchOptions);
+
+		if (!response.ok) {
+			throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+		}
+
+		const data = responseType === 'text' ? await response.text() : await response.json();
+		return { status: true, data };
+	} catch (error) {
+		if (error.name === 'AbortError') {
+			return { status: false, message: 'Request timed out' };
+		}
+		return { status: false, message: error.message };
+	} finally {
+		clearTimeout(timeoutId);
 	}
 }

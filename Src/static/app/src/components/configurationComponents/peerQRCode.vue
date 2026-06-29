@@ -2,6 +2,7 @@
 import QRCode from "qrcode";
 import LocaleText from "@/components/text/localeText.vue";
 import {fetchGet} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import {nextTick} from "vue";
 
@@ -31,7 +32,7 @@ export default {
 		}
 	},
 	mounted() {
-		fetchGet("/api/downloadPeer/"+this.$route.params.id, {
+		fetchGet(API.downloadPeer(this.$route.params.id), {
 			id: this.selectedPeer.id
 		}, (res) => {
 			this.loading = false;

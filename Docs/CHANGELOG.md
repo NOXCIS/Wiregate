@@ -1,5 +1,25 @@
 # WireGate Changelog
 
+## orangutan-v2.0.1
+- **Performance** — Async `toJson`, `getConfigurations` fast path, Redis/PostgreSQL cache layers, batch `wg show dump`, bulk peer insert, async `SecureCommand`, and `WorkerCoordination` for multi-worker Redis pub/sub
+- **Traffic Weir** — Batch `-batch` set/remove APIs via traffic-weir for many peers per interface call
+- **Mesh** — Real `apply_mesh` wiring, 20-node stress suite with ICMP traffic verification after churn
+- **Tests** — Benchmark harness (`scripts/benchmark/`), mesh stress suite, peer-jobs log-read flake fix at hammer scale
+- **API (additive)** — `POST /api/set_peer_rate_limits_batch`, `POST /api/remove_peer_rate_limits_batch`
+
+## orangutan-v2.0.0
+- **Production V2 release** — first stable Orangutan line; supersedes all prior beta builds
+- **Rust native services** — Replaced Go/C++ helpers with Rust binaries: `healthcheck`, `torflux`, `traffic-weir`, `wg-tcp-tunnel` (`Src/rust/`)
+- **Shared Rust library** — `wiregate-common` crate consolidates Tor protocol, flags, and log-format parity tests
+- **Non-root container hardening** — Scoped sudo helpers (`Src/sbin/`), digest-pinned base images, hash-pinned `requirements.lock`
+- **Python packaging** — Nuitka and PyInstaller Dockerfiles; optional PyOxidizer experimental image
+- **Database migrations** — Alembic baseline + shipped `migrations/` for frozen one-file binaries
+- **Code structure** — Split monolithic `Core.py` / `core_api.py` into `modules/core/` and `routes/core/` packages
+- **Centralised settings** — `Settings.py` dataclass replaces scattered `os.getenv` calls
+- **Integration test harness** — Live-stack tests via `docker-compose.test.yml` and `scripts/tests/` (see [TEST_RIG.md](TEST_RIG.md))
+- **Frontend** — Vue component splits, Vitest unit tests, pnpm lockfile with Corepack integrity pin
+- **Supply-chain** — Documented residual risks and reporting in [SECURITY.md](../SECURITY.md)
+
 ## sol-beta-v2.5.2
 - DO NOT USE IN PROD IS BETA
 - Complete FastAPI Migration - All Flask routes migrated to FastAPI

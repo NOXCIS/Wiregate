@@ -2,6 +2,7 @@
 import LocaleText from "@/components/text/localeText.vue";
 import {computed, reactive, ref, useTemplateRef, watch} from "vue";
 import {fetchGet, fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import {useRoute} from "vue-router";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 
@@ -48,7 +49,7 @@ const emit = defineEmits(["refresh", "close"])
 const submitting = ref(false)
 const submitDelete = () => {
 	submitting.value = true;
-	fetchPost(`/api/deletePeers/${route.params.id}`, {
+	fetchPost(API.deletePeers(route.params.id), {
 		peers: selectedPeers.value
 	}, (res) => {
 		dashboardStore.newMessage("Server", res.message, res.status ? "success":"danger")
@@ -74,7 +75,7 @@ const submitDownload = async () => {
 			top: el.value.find(y => y.dataset.id === x).offsetTop - 20,
 			behavior: 'smooth'
 		})
-		await fetchGet("/api/downloadPeer/"+route.params.id, {
+		await fetchGet(API.downloadPeer(route.params.id), {
 			id: x
 		}, (res) => {
 			if (res.status){

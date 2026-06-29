@@ -1,27 +1,31 @@
 """
 FastAPI Tor Router
-Migrated from tor_api.py Flask blueprint
+
+Thin route handlers that delegate to the modules.Tor package (constants /
+service / bridges). The handlers own only HTTP concerns: request parsing,
+mapping service results to StandardResponse, and preserving the existing
+client-facing messages.
 """
-import os
-import shutil
-import subprocess
-import requests
-import re
+import asyncio
 import logging
-import time
-import socket
-import glob
 from fastapi import APIRouter, Query, Depends
 from typing import Dict, Any
 
 from ..models.responses import StandardResponse
-from ..models.requests import TorConfigUpdate, TorPluginUpdate, TorProcessControl
-from ..modules.Config import TORRC_PATH, DNS_TORRC_PATH
-from ..modules.Security.fastapi_dependencies import require_authentication
+from ..models.requests import (
+    TorConfigUpdate,
+    TorPluginUpdate,
+    TorProcessControl,
+    TorBridgeRefresh,
+    TorLogClear,
+)
+from ..modules.Security.RouteDependencies import require_authentication
+from ..modules.Tor import service, bridges
+from ..modules.Tor.constants import TOR_PLUGINS
+from ..modules.Tor.service import TorError
 
 logger = logging.getLogger('wiregate')
 
-# Create router
 router = APIRouter()
 
 
@@ -29,78 +33,50 @@ router = APIRouter()
 async def get_tor_config(
     user: Dict[str, Any] = Depends(require_authentication)
 ):
-    """Get Tor configuration files"""
-    logger.debug("Entering get_tor_config()")
+    """Get Tor configuration files.
+
+    Returns the *live* `/etc/tor/{torrc,dnstorrc}` content so the operator sees
+    what Tor is actually running, including vanguards' SAVECONF-applied
+    HSLayer2Nodes / HSLayer3Nodes / NumEntryGuards / NumDirectoryGuards
+    directives. The staged input templates are also returned under `templates`;
+    existing UI code continues to read `configs`.
+    """
     try:
         configs = {}
-        logger.debug(f"Checking for torrc at {TORRC_PATH}")
-        if os.path.exists(TORRC_PATH):
-            logger.debug("Found main torrc file")
-            with open(TORRC_PATH, 'r') as f:
-                configs['main'] = f.read()
-                logger.debug(f"Read {len(configs['main'])} bytes from main config")
-        
-        logger.debug(f"Checking for DNS torrc at {DNS_TORRC_PATH}")
-        if os.path.exists(DNS_TORRC_PATH):
-            logger.debug("Found DNS torrc file")
-            with open(DNS_TORRC_PATH, 'r') as f:
-                configs['dns'] = f.read()
-                logger.debug(f"Read {len(configs['dns'])} bytes from DNS config")
-        
-        # Get current plugin type from each config
-        plugins = {}
-        logger.debug("Determining current plugin type for each config")
-        
-        def detect_plugin(config_content):
-            """Detect plugin type from config content by checking ClientTransportPlugin directive"""
-            if not config_content:
-                return 'obfs4'
-            
-            # Search for ClientTransportPlugin directive
-            lines = config_content.split('\n')
-            for line in lines:
-                line = line.strip()
-                if line.startswith('ClientTransportPlugin'):
-                    # Extract plugin name from: ClientTransportPlugin <plugin> exec ...
-                    parts = line.split()
-                    if len(parts) >= 2:
-                        plugin = parts[1]
-                        if plugin in ['obfs4', 'webtunnel', 'snowflake']:
-                            return plugin
-            # If no ClientTransportPlugin found, check for plugin keywords as fallback
-            if 'webtunnel' in config_content:
-                return 'webtunnel'
-            elif 'snowflake' in config_content:
-                return 'snowflake'
-            return 'obfs4'
-        
-        # Detect plugin for main config
-        if configs.get('main'):
-            logger.debug("Checking main config content")
-            plugins['main'] = detect_plugin(configs['main'])
-            logger.debug(f"Detected plugin for main: {plugins['main']}")
-        else:
-            plugins['main'] = 'obfs4'
-        
-        # Detect plugin for DNS config
-        if configs.get('dns'):
-            logger.debug("Checking DNS config content")
-            plugins['dns'] = detect_plugin(configs['dns'])
-            logger.debug(f"Detected plugin for DNS: {plugins['dns']}")
-        else:
-            plugins['dns'] = 'obfs4'
-        
+        templates = {}
+
+        for cfg_type in ('main', 'dns'):
+            try:
+                configs[cfg_type] = await asyncio.to_thread(service.read_live_config, cfg_type)
+                logger.debug(f"Read {len(configs[cfg_type])} bytes of live {cfg_type} config")
+            except Exception as e:
+                # read_live_config already falls back to the stage file on most
+                # errors; this catch-all just guarantees a missing entry rather
+                # than a 500 if something genuinely unexpected happens.
+                logger.error(f"Failed to read live {cfg_type} torrc: {e}")
+                configs[cfg_type] = ''
+
+        # Also expose the staged input templates. Read errors here must not break
+        # the live-config view above, so they are swallowed.
+        for cfg_type in ('main', 'dns'):
+            try:
+                template = await asyncio.to_thread(service.read_stage_template, cfg_type)
+                if template:
+                    templates[cfg_type] = template
+            except OSError as e:
+                logger.debug(f"Could not read {cfg_type} template: {e}")
+
+        plugins = {
+            cfg_type: service.detect_plugin(configs.get(cfg_type, ''))
+            for cfg_type in ('main', 'dns')
+        }
         logger.debug(f"Detected plugins: {plugins}")
-        logger.debug("Returning successful response")
+
         return StandardResponse(
             status=True,
-            data={
-                'configs': configs,
-                'plugins': plugins
-            }
+            data={'configs': configs, 'templates': templates, 'plugins': plugins}
         )
     except Exception as e:
-        logger.debug(f"Error occurred: {str(e)}")
         logger.error(f"Error reading Tor config: {str(e)}")
         return StandardResponse(
             status=False,
@@ -113,20 +89,14 @@ async def get_tor_plugins(
     user: Dict[str, Any] = Depends(require_authentication)
 ):
     """Get available Tor plugins"""
-    logger.debug("Getting available Tor plugins")
     try:
-        plugins = ['obfs4', 'webtunnel', 'snowflake']
-        
-        return StandardResponse(
-            status=True,
-            data={'plugins': plugins}
-        )
+        return StandardResponse(status=True, data={'plugins': list(TOR_PLUGINS)})
     except Exception as e:
         logger.debug(f"Error getting plugins: {str(e)}")
         return StandardResponse(
             status=False,
             message=f"Failed to get available plugins: {str(e)}",
-            data={'plugins': ['obfs4', 'webtunnel', 'snowflake']}
+            data={'plugins': list(TOR_PLUGINS)}
         )
 
 
@@ -142,32 +112,25 @@ async def update_tor_config(
                 status=False,
                 message="No configuration content provided"
             )
-            
-        config_path = TORRC_PATH if config_update.type == 'main' else DNS_TORRC_PATH
-        
-        # Backup existing config
-        if os.path.exists(config_path):
-            shutil.copy2(config_path, f"{config_path}.bak")
-            
-        # Write new config
-        with open(config_path, 'w') as f:
-            f.write(config_update.content)
-            
-        # Send HUP signal via torflux
-        config_type = 'main' if config_path == TORRC_PATH else 'dns'
+
+        config_type = config_update.type
+
         try:
-            subprocess.run(
-                ['./torflux', '-config', config_type],
-                check=True,
-                capture_output=True
+            await asyncio.to_thread(
+                service.save_config, config_type, config_update.content, backup=True,
             )
-            logger.debug(f"Sent HUP signal to Tor config: {config_path}")
-        except subprocess.CalledProcessError as e:
+        except RuntimeError as e:
             return StandardResponse(
                 status=False,
-                message=f"Failed to restart Tor: {e.stderr.decode()}"
+                message=f"Failed to publish Tor configuration: {str(e)}"
             )
-            
+
+        if not await asyncio.to_thread(service.reload_config, config_type):
+            return StandardResponse(
+                status=False,
+                message="Failed to restart Tor process"
+            )
+
         return StandardResponse(
             status=True,
             message="Configuration updated successfully"
@@ -184,42 +147,30 @@ async def update_tor_plugin(
     plugin_update: TorPluginUpdate,
     user: Dict[str, Any] = Depends(require_authentication)
 ):
-    """Update Tor plugin"""
+    """Update Tor plugin.
+
+    Reads from the *live* torrc (not the staged template) so vanguards'
+    SETCONF/SAVECONF additions survive the plugin change instead of being
+    silently dropped until the next full container restart.
+    """
     try:
-        config_path = TORRC_PATH if plugin_update.configType == 'main' else DNS_TORRC_PATH
-        
-        # Read current config
-        with open(config_path, 'r') as f:
-            config_lines = f.readlines()
-            
-        # Keep all lines except UseBridges, Bridge, and ClientTransportPlugin
-        new_config = [
-            line for line in config_lines 
-            if not line.startswith('Bridge') and 
-            not line.startswith('UseBridges') and
-            not line.startswith('ClientTransportPlugin')
-        ]
-            
-        # Add plugin line
-        plugin_line = f"ClientTransportPlugin {plugin_update.plugin} exec /usr/local/bin/{plugin_update.plugin}\n"
-        new_config.append(plugin_line)
-        
-        # Add bridges configuration if enabled
-        if plugin_update.useBridges:
-            new_config.insert(0, "UseBridges 1\n")
-            if plugin_update.plugin == 'snowflake':
-                new_config.extend([
-                    "Bridge snowflake 192.0.2.3:80 2B280B23E1107BB62ABFC40DDCC8824814F80A72 fingerprint=2B280B23E1107BB62ABFC40DDCC8824814F80A72 url=https://1098762253.rsc.cdn77.org/ fronts=www.cdn77.com,www.phpmyadmin.net ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478 utls-imitate=hellorandomizedalpn\n",
-                    "Bridge snowflake 192.0.2.4:80 8838024498816A039FCBBAB14E6F40A0843051FA fingerprint=8838024498816A039FCBBAB14E6F40A0843051FA url=https://1098762253.rsc.cdn77.org/ fronts=www.cdn77.com,www.phpmyadmin.net ice=stun:stun.l.google.com:19302,stun:stun.antisip.com:3478 utls-imitate=hellorandomizedalpn\n"
-                ])
-        
-        # Write updated config
-        with open(config_path, 'w') as f:
-            f.writelines(new_config)
-            
+        config_type = plugin_update.configType
+        config_text = await asyncio.to_thread(service.read_live_config, config_type)
+        new_config = bridges.rebuild_plugin_config(
+            config_text, plugin_update.plugin, plugin_update.useBridges
+        )
+
+        try:
+            await asyncio.to_thread(service.save_config, config_type, ''.join(new_config))
+        except RuntimeError as e:
+            return StandardResponse(
+                status=False,
+                message=f"Failed to publish Tor configuration: {str(e)}"
+            )
+
         return StandardResponse(
             status=True,
-            message=f"Configuration updated successfully",
+            message="Configuration updated successfully",
             data={'config': ''.join(new_config)}
         )
     except Exception as e:
@@ -231,68 +182,56 @@ async def update_tor_plugin(
 
 @router.post('/tor/bridges/refresh', response_model=StandardResponse)
 async def refresh_tor_bridges(
-    refresh_data: Dict[str, str],
+    refresh_data: TorBridgeRefresh,
     user: Dict[str, Any] = Depends(require_authentication)
 ):
-    """Refresh Tor bridges from BridgeDB"""
+    """Refresh Tor bridges from BridgeDB.
+
+    Reads from the live torrc so vanguards' HSLayer2Nodes / HSLayer3Nodes /
+    NumEntryGuards / NumDirectoryGuards lines survive a bridge refresh.
+    """
     try:
-        plugin = refresh_data.get('plugin')
-        config_type = refresh_data.get('configType', 'main')
-        
+        plugin = refresh_data.plugin
+        config_type = refresh_data.configType
+
+        if config_type not in ('main', 'dns'):
+            return StandardResponse(
+                status=False,
+                message="Invalid configType: must be 'main' or 'dns'"
+            )
+
         if not plugin:
             return StandardResponse(
                 status=False,
                 message="No plugin specified"
             )
-            
-        config_path = TORRC_PATH if config_type == 'main' else DNS_TORRC_PATH
-        
-        # Get new bridges based on plugin type
-        if plugin == 'webtunnel':
-            BRIDGEDB_URL = "https://bridges.torproject.org/bridges?transport=webtunnel"
-            response = requests.get(BRIDGEDB_URL)
-            bridges = re.findall(r'(webtunnel [^<]*)<br/>', response.text)
-        elif plugin == 'obfs4':
-            BRIDGEDB_URL = "https://bridges.torproject.org/bridges?transport=obfs4"
-            response = requests.get(BRIDGEDB_URL)
-            bridges = re.findall(r'(obfs4 [^<]*)<br/>', response.text)
-            bridges = [bridge.replace('&#43;', '+') for bridge in bridges]
-        else:
-            return StandardResponse(
-                status=False,
-                message="Invalid plugin type for bridge refresh"
-            )
-        
-        if not bridges:
+
+        live_text = await asyncio.to_thread(service.read_live_config, config_type)
+        bridge_lines = await bridges.fetch_bridges(plugin)
+
+        if not bridge_lines:
             return StandardResponse(
                 status=False,
                 message="No bridges found"
             )
-        
-        # Read current config
-        with open(config_path, 'r') as f:
-            config_lines = f.readlines()
-            
-        # Remove old bridge lines and add new ones
-        new_config = [line for line in config_lines if not line.startswith('Bridge')]
-                
-        # Add UseBridges directive if not present
-        if not any('UseBridges 1' in line for line in new_config):
-            new_config.append('UseBridges 1\n')
-            
-        # Add new bridges
-        for bridge in bridges:
-            new_config.append(f'Bridge {bridge}\n')
-            
-        # Write updated config
-        with open(config_path, 'w') as f:
-            f.writelines(new_config)
-            
+
+        new_config = bridges.apply_bridges(live_text.splitlines(keepends=True), bridge_lines)
+
+        try:
+            await asyncio.to_thread(service.save_config, config_type, ''.join(new_config))
+        except RuntimeError as e:
+            return StandardResponse(
+                status=False,
+                message=f"Failed to publish Tor configuration: {str(e)}"
+            )
+
         return StandardResponse(
             status=True,
-            message=f"Bridges refreshed successfully",
+            message="Bridges refreshed successfully",
             data={'config': ''.join(new_config)}
         )
+    except TorError as e:
+        return StandardResponse(status=False, message=str(e))
     except Exception as e:
         return StandardResponse(
             status=False,
@@ -306,66 +245,59 @@ async def control_tor_process(
     user: Dict[str, Any] = Depends(require_authentication)
 ):
     """Control Tor process (start/stop)"""
-    log_file = "tor_process_control.log"
-    with open(log_file, "a") as log:
-        log.write(f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}] === Starting Tor process control ===\n")
+    logger.info(
+        "Tor process control requested: action=%s configType=%s",
+        control_data.action, control_data.configType,
+    )
+    try:
+        result = await asyncio.to_thread(
+            service.control_process, control_data.action, control_data.configType,
+        )
+
+        if result['success']:
+            logger.debug(
+                "%sed Tor process for %s configuration",
+                control_data.action.capitalize(), control_data.configType,
+            )
+            return StandardResponse(
+                status=True,
+                message=f"Tor process {control_data.action}ed successfully",
+                data={'action': control_data.action, 'configType': control_data.configType}
+            )
+
+        # start/stop are idempotent: if Tor is already in the requested state
+        # (e.g. "stop" when no daemon is running), torflux returns a non-zero rc
+        # but the goal is already met — treat that as success rather than an
+        # error, so a no-op stop on an idle instance doesn't log spurious errors.
         try:
-            log.write(f"Action: {control_data.action}\n")
-            log.write(f"Config type: {control_data.configType}\n")
-            
-            # Log VANGUARD environment variable (masked)
-            vanguard = os.environ.get('VANGUARD', '')
-            masked_vanguard = "****" if vanguard else "NOT SET"
-            log.write(f"VANGUARD environment variable: {masked_vanguard}\n")
-            if not vanguard:
-                log.write("WARNING: VANGUARD environment variable is not set\n")
-            
-            # Execute torflux
-            log.write(f"Executing: ./torflux -config {control_data.configType} -action {control_data.action}\n")
-            cmd = ['./torflux', '-config', control_data.configType, '-action', control_data.action]
-            
-            try:
-                from ..modules.Security import execute_secure_command
-                result = execute_secure_command(cmd[0], cmd[1:])
-            except ImportError:
-                import subprocess
-                result = subprocess.run(
-                    ['/WireGate/restricted_shell.sh'] + cmd,
-                    capture_output=True,
-                    text=True
-                )
-                result = {
-                    'success': result.returncode == 0,
-                    'stdout': result.stdout,
-                    'stderr': result.stderr,
-                    'returncode': result.returncode
-                }
-            
-            log.write(f"Command stdout: {result['stdout']}\n")
-            log.write(f"Command stderr: {result['stderr']}\n")
-            logger.debug(f"{control_data.action.capitalize()}ed Tor process for {control_data.configType} configuration")
-            log.write(f"Successfully {control_data.action}ed Tor process for {control_data.configType} configuration\n")
-            
-            if result['success']:
-                return StandardResponse(
-                    status=True,
-                    message=f"Tor process {control_data.action}ed successfully",
-                    data={'action': control_data.action, 'configType': control_data.configType}
-                )
-            else:
-                error_msg = f"Failed to {control_data.action} Tor: {result['stderr']}"
-                log.write(f"ERROR: {error_msg}\n")
-                log.write(f"Command exit code: {result['returncode']}\n")
-                return StandardResponse(status=False, message=error_msg)
-                
-        except Exception as e:
-            error_msg = f"Failed to control Tor process: {str(e)}"
-            log.write(f"EXCEPTION: {error_msg}\n")
-            import traceback
-            log.write(f"Traceback: {traceback.format_exc()}\n")
-            return StandardResponse(status=False, message=error_msg)
-        finally:
-            log.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] === Tor process control completed ===\n\n")
+            running = (await asyncio.to_thread(service.get_process_status)).get(
+                control_data.configType, False,
+            )
+        except Exception:
+            running = None
+        if control_data.action == 'stop' and running is False:
+            logger.info("Tor (%s) already stopped; stop is a no-op", control_data.configType)
+            return StandardResponse(
+                status=True,
+                message="Tor process stopped successfully",
+                data={'action': control_data.action, 'configType': control_data.configType}
+            )
+        if control_data.action == 'start' and running is True:
+            logger.info("Tor (%s) already running; start is a no-op", control_data.configType)
+            return StandardResponse(
+                status=True,
+                message="Tor process started successfully",
+                data={'action': control_data.action, 'configType': control_data.configType}
+            )
+
+        error_msg = f"Failed to {control_data.action} Tor: {result.get('stderr', '')}"
+        logger.error("%s (rc=%s)", error_msg, result.get('returncode'))
+        return StandardResponse(status=False, message=error_msg)
+
+    except Exception as e:
+        error_msg = f"Failed to control Tor process: {str(e)}"
+        logger.exception(error_msg)
+        return StandardResponse(status=False, message=error_msg)
 
 
 @router.get('/tor/process/status', response_model=StandardResponse)
@@ -374,37 +306,7 @@ async def get_tor_status(
 ):
     """Get Tor process status"""
     try:
-        status_dict = {
-            'main': False,
-            'dns': False
-        }
-        
-        # Check if main Tor process is running
-        try:
-            conn = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            conn.settimeout(1)
-            conn.connect(('127.0.0.1', 9051))
-            conn.close()
-            status_dict['main'] = True
-        except (socket.error, OSError, ConnectionRefusedError) as e:
-            logger.debug(f"Tor main process not accessible: {e}")
-            pass
-            
-        # Check if DNS Tor process is running
-        try:
-            conn = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            conn.settimeout(1)
-            conn.connect(('127.0.0.1', 9054))
-            conn.close()
-            status_dict['dns'] = True
-        except (socket.error, OSError, ConnectionRefusedError) as e:
-            logger.debug(f"Tor DNS process not accessible: {e}")
-            pass
-            
-        return StandardResponse(
-            status=True,
-            data=status_dict
-        )
+        return StandardResponse(status=True, data=await asyncio.to_thread(service.get_process_status))
     except Exception as e:
         logger.debug(f"Error getting Tor status: {str(e)}")
         return StandardResponse(
@@ -420,28 +322,9 @@ async def get_tor_log_files(
 ):
     """Get list of Tor log files"""
     try:
-        log_dir = "/var/log/tor"
-        
-        # Get list of log files
-        log_files = []
-        if os.path.exists(log_dir):
-            main_log_file = "dnslog" if configType == 'dns' else "log"
-            if os.path.exists(f"{log_dir}/{main_log_file}"):
-                log_files.append(main_log_file)
-            
-            # Add any other log files
-            log_files.extend([
-                os.path.basename(f) for f in glob.glob(f"{log_dir}/*.log")
-                if os.path.basename(f) != main_log_file
-            ])
-            
-            # Add notices.log if it exists
-            if os.path.exists(f"{log_dir}/notices.log") and "notices.log" not in log_files:
-                log_files.append("notices.log")
-        
         return StandardResponse(
             status=True,
-            data={'files': log_files}
+            data={'files': await asyncio.to_thread(service.list_log_files, configType)},
         )
     except Exception as e:
         logger.debug(f"Error getting log files: {str(e)}")
@@ -460,96 +343,10 @@ async def get_tor_logs(
 ):
     """Get Tor logs"""
     try:
-        # Validate configType
-        if configType not in ['main', 'dns']:
-            return StandardResponse(
-                status=False,
-                message="Invalid config type. Must be 'main' or 'dns'"
-            )
-        
-        # If no file specified, use default based on config type
-        file_name = file if file else ("dnslog" if configType == 'dns' else "log")
-        
-        # Validate filename to prevent path traversal
-        from ..modules.Security import security_manager
-        is_valid, error_msg = security_manager.validate_filename(file_name)
-        if not is_valid:
-            return StandardResponse(
-                status=False,
-                message=f"Invalid log file name: {error_msg}"
-            )
-        
-        # Additional path traversal check
-        if '..' in file_name or os.path.isabs(file_name) or '/' in file_name or '\\' in file_name:
-            return StandardResponse(
-                status=False,
-                message="Invalid log file name: path traversal detected"
-            )
-        
-        # Use the same log directory for both config types
-        log_dir = "/var/log/tor"
-        log_path = os.path.join(log_dir, file_name)
-        
-        # Ensure resolved path is within log directory
-        resolved_log = os.path.abspath(log_path)
-        resolved_dir = os.path.abspath(log_dir)
-        if not resolved_log.startswith(resolved_dir):
-            return StandardResponse(
-                status=False,
-                message="Invalid log file path: path outside allowed directory"
-            )
-        
-        # Check if file exists
-        if not os.path.exists(log_path):
-            return StandardResponse(
-                status=False,
-                message=f"Log file not found: {file_name}"
-            )
-        
-        # Read the last N lines from the log file
-        content = ""
-        try:
-            # First try without sudo (in case permissions are correct)
-            try:
-                result = subprocess.run(
-                    ['tail', '-n', str(lines), log_path],
-                    capture_output=True,
-                    text=True,
-                    check=True
-                )
-                content = result.stdout
-            except (subprocess.CalledProcessError, PermissionError, OSError):
-                # If that fails, try with sudo as tor user (who owns the log files)
-                result = subprocess.run(
-                    ['sudo', '-u', 'tor', 'tail', '-n', str(lines), log_path],
-                    capture_output=True,
-                    text=True,
-                    check=True
-                )
-                content = result.stdout
-        except subprocess.CalledProcessError:
-            # Fallback to Python implementation if tail fails
-            try:
-                with open(log_path, 'r') as f:
-                    content = ''.join(f.readlines()[-lines:])
-            except PermissionError:
-                # If direct read fails, try with sudo as tor user
-                try:
-                    result = subprocess.run(
-                        ['sudo', '-u', 'tor', 'cat', log_path],
-                        capture_output=True,
-                        text=True,
-                        check=True
-                    )
-                    all_lines = result.stdout.split('\n')
-                    content = '\n'.join(all_lines[-lines:])
-                except subprocess.CalledProcessError as e:
-                    raise PermissionError(f"Permission denied: Cannot read {log_path} even with sudo")
-        
-        return StandardResponse(
-            status=True,
-            data={'content': content}
-        )
+        content = await asyncio.to_thread(service.read_logs, configType, lines, file)
+        return StandardResponse(status=True, data={'content': content})
+    except TorError as e:
+        return StandardResponse(status=False, message=str(e))
     except Exception as e:
         logger.debug(f"Error getting logs: {str(e)}")
         return StandardResponse(
@@ -560,57 +357,21 @@ async def get_tor_logs(
 
 @router.post('/tor/logs/clear', response_model=StandardResponse)
 async def clear_tor_logs(
-    clear_data: Dict[str, str],
+    clear_data: TorLogClear,
     user: Dict[str, Any] = Depends(require_authentication)
 ):
     """Clear Tor logs"""
     try:
-        config_type = clear_data.get('configType', 'main')
-        file_name = clear_data.get('file', '')
-        
-        # If no file specified, use default based on config type
-        if not file_name:
-            file_name = "dnslog" if config_type == 'dns' else "log"
-        
-        # Use the same log directory for both config types
-        log_dir = "/var/log/tor"
-        log_path = os.path.join(log_dir, file_name)
-        
-        # Check if file exists
-        if not os.path.exists(log_path):
-            return StandardResponse(
-                status=False,
-                message=f"Log file not found: {file_name}"
-            )
-        
-        # Clear the log file (truncate to zero size)
-        try:
-            with open(log_path, 'w') as f:
-                pass
-        except PermissionError:
-            # If direct write fails, try with sudo as tor user (who owns the log files)
-            try:
-                subprocess.run(
-                    ['sudo', '-u', 'tor', 'sh', '-c', f'> {log_path}'],
-                    check=True,
-                    capture_output=True
-                )
-            except subprocess.CalledProcessError:
-                # Fallback: use sudo -u tor python to clear the file
-                subprocess.run(
-                    ['sudo', '-u', 'tor', 'python3', '-c', f"open('{log_path}', 'w').close()"],
-                    check=True,
-                    capture_output=True
-                )
-        
+        await asyncio.to_thread(service.clear_logs, clear_data.configType, clear_data.file)
         return StandardResponse(
             status=True,
-            message=f"Log file cleared successfully"
+            message="Log file cleared successfully"
         )
+    except TorError as e:
+        return StandardResponse(status=False, message=str(e))
     except Exception as e:
         logger.debug(f"Error clearing logs: {str(e)}")
         return StandardResponse(
             status=False,
             message=f"Failed to clear logs: {str(e)}"
         )
-

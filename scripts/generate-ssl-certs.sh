@@ -1,4 +1,5 @@
 #!/bin/bash
+set -euo pipefail
 # Generate SSL certificates for WireGate Docker deployment
 
 echo "Generating SSL certificates for WireGate..."

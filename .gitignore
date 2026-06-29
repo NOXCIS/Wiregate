@@ -41,8 +41,6 @@ __pycache__/
 
 
 .env.anim.run.txt
-.env
-.DS_Store
 preqsinstalled.txt
 /DB_MIGRATE
 test_users.ldif
@@ -72,6 +70,17 @@ scripts/capture_cps_patterns.sh
 scripts/add_raw_captures.py
 Src/static/app/public/img/logoo.png
 /test-results
+.test-data/
 amneziawg-apple/
-/Src/wg-tcp-tunnel/docker/results
 /configs/ssl/wgtcptunnel
+
+# Local tor staging configs; copy *.example to torrc / dnstorrc (not tracked)
+/configs/tor-staging/*
+!/configs/tor-staging/torrc.example
+!/configs/tor-staging/dnstorrc.example
+/deepseek-cursor-proxy
+
+# Agent session logs — not user documentation
+REFRACT_HIST.md
+cursor_pyoxidizer_vs_nukita_comparison.md
+/log/

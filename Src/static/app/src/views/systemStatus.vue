@@ -1,6 +1,7 @@
 <script setup>
 import {computed, onBeforeUnmount, onMounted, ref, watch} from "vue";
 import {fetchGet} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import LocaleText from "@/components/text/localeText.vue";
 import CpuCore from "@/components/systemStatusComponents/cpuCore.vue";
 import StorageMount from "@/components/systemStatusComponents/storageMount.vue";
@@ -151,8 +152,6 @@ const subscribeWebSocket = () => {
 const startPollingFallback = () => {
 	if (interval) return // Already polling
 	
-	console.log('System Status: Using polling fallback')
-	useWebSocket.value = false
 	interval = setInterval(() => {
 		getData()
 	}, 5000)
@@ -197,7 +196,7 @@ onMounted(() => {
 	
 	// Also poll for disk and process data every 10 seconds (not available via WebSocket)
 	const diskProcessInterval = setInterval(() => {
-		fetchGet("/api/systemStatus", {}, (res) => {
+		fetchGet(API.systemStatus, {}, (res) => {
 			if (res.status && res.data) {
 				const transformedData = transformApiData(res.data)
 				if (dashboardStore.SystemStatus) {
@@ -234,7 +233,7 @@ const historicalNetworkSpeed = ref({
 })
 
 const getData = () => {
-	fetchGet("/api/systemStatus", {}, (res) => {
+	fetchGet(API.systemStatus, {}, (res) => {
 		if (res.status === false) {
 			if (interval) {
 				clearInterval(interval)

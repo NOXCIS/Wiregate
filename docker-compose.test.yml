@@ -1,0 +1,179 @@
+# =============================================================================
+# WireGate test overlay
+# =============================================================================
+# Layered on top of the production docker-compose.yml to add the sidecars the
+# test suites need, WITHOUT touching the production stack:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.test.yml up -d
+#
+# Adds, all on the existing private_network:
+#   wiregate-test-mailpit  (.6)  real SMTP + HTTP API for the email suite
+#   wiregate-test-ldap     (.7)  seeded OpenLDAP for the LDAP suite
+#   wiregate-test-client   (.10) WireGuard-capable client for tunnel/rate tests
+#   wiregate-node-b        (.8)  optional 2nd node (profile: mesh) for mesh E2E
+#
+# The live `wiregate` container resolves the sidecars by hostname over the
+# compose network, so the suites' default WG_TEST_MAILPIT / WG_TEST_LDAP names
+# (wiregate-test-mailpit / wiregate-test-ldap) just work.
+#
+# The `mesh` profile node is opt-in:
+#   COMPOSE_PROFILES=mesh docker compose -f docker-compose.yml -f docker-compose.test.yml up -d
+# =============================================================================
+
+services:
+
+  # The SERVER always runs the production image built from Dockerfile.nonroot
+  # (the same artifact docker-compose.yml builds) — never a test-specific image.
+  # We only tag that production build so the optional mesh node can reuse it
+  # instead of building twice.  This overlay is merged in for tests only and
+  # does not alter the production stack.  (The one test-built image in this
+  # overlay is the CLIENT sidecar below — Dockerfile.test-client.)
+  wiregate:
+    build:
+      context: .
+      dockerfile: Dockerfile.nonroot
+    image: wiregate:prod
+    environment:
+      # Disable API rate limiting during compose test runs (see RateLimitMiddleware).
+      TESTING_MODE: "true"
+      # Skip Tor/Vanguards bootstrap during test runs (see wiregate.sh); Tor
+      # suites opt in via RUN_TOR_TESTS in test_infra.sh.
+      WGD_TOR_PROXY: "false"
+      # simple = SQLite; scale = PostgreSQL + Redis.  Overridden per mode by
+      # scripts/tests/run_all_tests.sh (default: both modes, sequentially).
+      DASHBOARD_TYPE: ${DASHBOARD_TYPE:-simple}
+
+  # TCP passthrough for API suites when docker publish of wiregate:6060 is broken
+  # on the host (TLS reset) while the dashboard is healthy on the compose network.
+  dashboard-proxy:
+    image: alpine/socat:1.0.5
+    container_name: wiregate-test-dashboard-proxy
+    command: ["TCP-LISTEN:6080,fork,reuseaddr", "TCP:wiregate:6060"]
+    ports:
+      - "6080:6080"
+    depends_on:
+      wiregate:
+        condition: service_healthy
+    networks:
+      private_network:
+        ipv4_address: 10.2.0.9
+        ipv6_address: 2001:db8:abc::9
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: wiregate-test-mailpit
+    hostname: wiregate-test-mailpit
+    restart: unless-stopped
+    environment:
+      MP_SMTP_AUTH_ACCEPT_ANY: "1"
+      MP_SMTP_AUTH_ALLOW_INSECURE: "1"
+    networks:
+      private_network:
+        ipv4_address: 10.2.0.6
+        ipv6_address: 2001:db8:abc::6
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8025/api/v1/info"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  ldap:
+    image: osixia/openldap:1.5.0
+    container_name: wiregate-test-ldap
+    hostname: wiregate-test-ldap
+    restart: unless-stopped
+    command: ["--copy-service"]
+    environment:
+      LDAP_ORGANISATION: WireGate
+      LDAP_DOMAIN: wiregate.local
+      LDAP_ADMIN_PASSWORD: adminpass
+    volumes:
+      - ./scripts/tests/fixtures/ldap/bootstrap.ldif:/container/service/slapd/assets/config/bootstrap/ldif/custom/bootstrap.ldif:ro
+    networks:
+      private_network:
+        ipv4_address: 10.2.0.7
+        ipv6_address: 2001:db8:abc::7
+    healthcheck:
+      test: ["CMD-SHELL", "ldapsearch -x -H ldap://localhost:389 -D 'cn=admin,dc=wiregate,dc=local' -w adminpass -b 'ou=users,dc=wiregate,dc=local' '(uid=wiregateuser)' >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+  test-client:
+    # Reuses wiregate:prod built above — same Dockerfile.nonroot, no duplicate build.
+    image: wiregate:prod
+    container_name: wiregate-test-client
+    hostname: wiregate-test-client
+    restart: unless-stopped
+    entrypoint: ["tail", "-f", "/dev/null"]
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    volumes:
+      - /lib/modules:/lib/modules:ro
+    sysctls:
+      - net.ipv4.conf.all.src_valid_mark=1
+    networks:
+      private_network:
+        ipv4_address: 10.2.0.10
+        ipv6_address: 2001:db8:abc::a
+
+  # Optional second WireGate node for true server-to-server mesh tests.
+  # Enable with COMPOSE_PROFILES=mesh.  Like the primary server, it builds and
+  # runs the production image (Dockerfile.nonroot) and shares the wiregate:prod
+  # tag, so both nodes run the identical freshly-built production image — never
+  # a test image.  Uses a dedicated postgres DB (wiregate_b, created by
+  # configs/postgres/init.sql) and a separate redis logical DB so it never
+  # collides with the primary.
+  wiregate-node-b:
+    build:
+      context: .
+      dockerfile: Dockerfile.nonroot
+    image: wiregate:prod
+    container_name: wiregate-node-b
+    hostname: wiregate-node-b
+    profiles:
+      - mesh
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      wiregate:
+        condition: service_healthy
+    volumes:
+      - /lib/modules:/lib/modules:ro
+      - ./configs/ssl:/WireGate/SSL_CERT
+    env_file:
+      - ./.env
+    environment:
+      POSTGRES_DB: wiregate_b
+      REDIS_DB: "1"
+      TESTING_MODE: "true"
+    ports:
+      - "6061:6060/tcp"
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv4.conf.all.src_valid_mark=1
+      - net.ipv6.conf.all.forwarding=1
+      - net.ipv6.conf.default.forwarding=1
+    healthcheck:
+      test: ["CMD", "/WireGate/healthcheck", "--dashboard"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    networks:
+      private_network:
+        ipv4_address: 10.2.0.8
+        ipv6_address: 2001:db8:abc::8

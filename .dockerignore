@@ -156,3 +156,5 @@ stackscript.sh
 Src/scripts/capture_cps_patterns.sh
 Src/scripts/process_captured_packets.sh
 Src/scripts/import_wireshark_capture.py
+
+Src/venv/

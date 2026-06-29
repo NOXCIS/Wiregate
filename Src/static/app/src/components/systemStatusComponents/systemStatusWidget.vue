@@ -1,6 +1,7 @@
 <script setup>
 import {onBeforeUnmount, onMounted, ref, computed} from "vue";
 import {fetchGet} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import LocaleText from "@/components/text/localeText.vue";
 import CpuCore from "@/components/systemStatusComponents/cpuCore.vue";
 import StorageMount from "@/components/systemStatusComponents/storageMount.vue";
@@ -20,7 +21,7 @@ onBeforeUnmount(() => {
 })
 
 const getData = () => {
-	fetchGet("/api/systemStatus", {}, (res) => {
+	fetchGet(API.systemStatus, {}, (res) => {
 		data.value = res.data
 	})
 }

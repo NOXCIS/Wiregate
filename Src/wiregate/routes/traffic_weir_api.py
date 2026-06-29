@@ -2,26 +2,32 @@
 FastAPI Traffic Weir Router
 Migrated from traffic_weir_api.py Flask blueprint
 """
+import asyncio
 import logging
 from fastapi import APIRouter, Query, Depends
 from urllib.parse import unquote
 from typing import Dict, Any
 
 from ..models.responses import StandardResponse
-from ..models.requests import RateLimitSet
+from ..models.requests import RateLimitSet, RateLimitBatchSet, RateLimitBatchRemove
 from ..modules.Core import Configurations
-from ..modules.DataBase import get_redis_manager
-from ..modules.Security.fastapi_dependencies import require_authentication, get_async_db
+from ..modules.DataBase.Accessors import get_db
+from ..modules.Security.RouteDependencies import require_authentication
 
-# Import SecureCommand with fallback
+# Import SecureCommand with fallback.  When the SecureCommand module
+# is unavailable we fall back to direct sudo: every command this API
+# can invoke (traffic-weir, tc) is privileged, so audit_shell.sh would
+# refuse them anyway.  The sudoers entries pin the specific binaries.
 try:
-    from ..modules.Security import execute_secure_command
+    from ..modules.Security import execute_secure_command, async_execute_secure_command
 except ImportError:
     def execute_secure_command(command, args=None):
         import subprocess
         if args is None:
             args = []
-        cmd = ['/WireGate/restricted_shell.sh', command] + args
+        if not command.startswith('/'):
+            command = '/WireGate/' + command
+        cmd = ['sudo', '-n', command] + args
         result = subprocess.run(cmd, capture_output=True, text=True)
         return {
             'success': result.returncode == 0,
@@ -29,6 +35,9 @@ except ImportError:
             'stderr': result.stderr,
             'returncode': result.returncode
         }
+
+    async def async_execute_secure_command(command, args=None, **kwargs):
+        return await asyncio.to_thread(execute_secure_command, command, args, **kwargs)
 
 logger = logging.getLogger('wiregate')
 
@@ -59,65 +68,78 @@ async def set_peer_rate_limit(
                 message=f"Peer {rate_limit_data.peer_key} not found in interface {config.Name}"
             )
         
-        # Get allowed IPs from the peer
-        allowed_ips = peer.allowed_ip
-        logger.debug(f"Getting allowed IPs for peer {peer.id}: {allowed_ips}")
-        if not allowed_ips:
-            logger.debug(f"No allowed IPs found for peer {peer.id}")
-            return StandardResponse(
-                status=False,
-                message="No allowed IPs found for peer"
-            )
-        
-        # Validate protocol
-        protocol = config.get_iface_proto()
-        if protocol not in ["wg", "awg"]:
-            return StandardResponse(
-                status=False,
-                message=f"Invalid or unsupported protocol: {protocol}"
-            )
-            
-        # Store rates and scheduler type in database
-        manager = await get_redis_manager()
-        updates = {
-            'upload_rate_limit': rate_limit_data.upload_rate,
-            'download_rate_limit': rate_limit_data.download_rate,
-            'scheduler_type': rate_limit_data.scheduler_type
-        }
-        success = manager.update_record(config.Name, peer.id, updates)
-        if not success:
-            return StandardResponse(
-                status=False,
-                message=f"Failed to update rate limits in database for peer {peer.id}"
-            )
-        
-        # Execute traffic-weir command
-        cmd = [
-            '/WireGate/traffic-weir',
-            '-interface', config.Name,
-            '-peer', peer.id,
-            '-upload-rate', str(rate_limit_data.upload_rate),
-            '-download-rate', str(rate_limit_data.download_rate),
-            '-protocol', protocol,
-            '-scheduler', rate_limit_data.scheduler_type,
-            '-allowed-ips', allowed_ips
-        ]
-        result = execute_secure_command(cmd[0], cmd[1:])
-        
-        success_msg = f"Successfully configured rate limiting for peer {peer.id} on interface {config.Name}"
-        if success_msg in result['stdout']:
-            return StandardResponse(status=True, message=success_msg)
-        elif result['returncode'] != 0:
-            error_msg = f"Failed to set rate limits. Exit code: {result['returncode']}\n"
-            error_msg += f"stdout: {result['stdout']}\n"
-            error_msg += f"stderr: {result['stderr']}\n"
-            error_msg += f"Command: {' '.join(cmd)}"
-            return StandardResponse(status=False, message=error_msg)
-        else:
-            return StandardResponse(status=False, message="Unexpected response from traffic-weir")
-            
+        # Apply the rate limit through the shared traffic-weir helper (the same
+        # path the PeerJobs rate_limit scheduler action uses) so behaviour can
+        # never drift between the HTTP route and the scheduler.
+        from ..modules.CORE.TrafficWeir import apply_peer_rate_limit
+        success, message = await apply_peer_rate_limit(
+            config, peer,
+            rate_limit_data.upload_rate,
+            rate_limit_data.download_rate,
+            rate_limit_data.scheduler_type,
+        )
+        return StandardResponse(status=success, message=message)
+
     except Exception as e:
         return StandardResponse(status=False, message=f"Error setting rate limits: {str(e)}")
+
+
+@router.post('/set_peer_rate_limits_batch', response_model=StandardResponse)
+async def set_peer_rate_limits_batch(
+    batch_data: RateLimitBatchSet,
+    user: Dict[str, Any] = Depends(require_authentication)
+):
+    """Set traffic rate limits for many peers on one interface in one traffic-weir call."""
+    try:
+        config = Configurations.get(batch_data.interface)
+        if not config:
+            return StandardResponse(
+                status=False,
+                message=f"Interface {batch_data.interface} not found"
+            )
+
+        from ..modules.CORE.TrafficWeir import apply_peer_rate_limits_batch
+        success, message = await apply_peer_rate_limits_batch(
+            config,
+            batch_data.peers,
+        )
+        data = {"count": len(batch_data.peers)} if success else None
+        return StandardResponse(status=success, message=message, data=data)
+
+    except Exception as e:
+        return StandardResponse(
+            status=False,
+            message=f"Error setting batch rate limits: {str(e)}"
+        )
+
+
+@router.post('/remove_peer_rate_limits_batch', response_model=StandardResponse)
+async def remove_peer_rate_limits_batch(
+    batch_data: RateLimitBatchRemove,
+    user: Dict[str, Any] = Depends(require_authentication)
+):
+    """Remove traffic rate limits for many peers on one interface in one traffic-weir call."""
+    try:
+        config = Configurations.get(batch_data.interface)
+        if not config:
+            return StandardResponse(
+                status=False,
+                message=f"Interface {batch_data.interface} not found"
+            )
+
+        from ..modules.CORE.TrafficWeir import remove_peer_rate_limits_batch as remove_batch
+        success, message = await remove_batch(
+            config,
+            batch_data.peers,
+        )
+        data = {"count": len(batch_data.peers)} if success else None
+        return StandardResponse(status=success, message=message, data=data)
+
+    except Exception as e:
+        return StandardResponse(
+            status=False,
+            message=f"Error removing batch rate limits: {str(e)}"
+        )
 
 
 @router.get('/get_peer_rate_limit', response_model=StandardResponse)
@@ -148,13 +170,13 @@ async def get_peer_rate_limit(
             )
             
         # Get rate limits from database
-        manager = await get_redis_manager()
+        manager = await get_db()
         
         # Try main table first
-        peer_data = manager.get_record(interface, peer.id)
+        peer_data = await manager.get_record(interface, peer.id)
         if not peer_data:
             # Try restricted table
-            peer_data = manager.get_record(f"{interface}_restrict_access", peer.id)
+            peer_data = await manager.get_record(f"{interface}_restrict_access", peer.id)
         
         if peer_data:
             db_upload_rate = peer_data.get('upload_rate_limit', 0) or 0
@@ -218,8 +240,8 @@ async def remove_peer_rate_limit(
             )
         
         # Get allowed IPs and scheduler type from database
-        manager = await get_redis_manager()
-        peer_data = manager.get_record(config.Name, peer.id)
+        manager = await get_db()
+        peer_data = await manager.get_record(config.Name, peer.id)
         
         if not peer_data:
             return StandardResponse(
@@ -243,38 +265,21 @@ async def remove_peer_rate_limit(
             'download_rate_limit': None,
             'scheduler_type': None
         }
-        success = manager.update_record(config.Name, peer.id, updates)
+        success = await manager.update_record(config.Name, peer.id, updates)
         if not success:
             return StandardResponse(
                 status=False,
                 message=f"Failed to clear rate limits in database for peer {peer.id}"
             )
         
-        # Execute traffic-weir command with remove flag
-        cmd = [
-            '/WireGate/traffic-weir',
-            '-interface', config.Name,
-            '-peer', peer.id,
-            '-protocol', protocol,
-            '-scheduler', scheduler_type,
-            '-allowed-ips', allowed_ips,
-            '-remove'
-        ]
-        
-        logger.debug(f"Constructed command: {cmd}")
-        result = execute_secure_command(cmd[0], cmd[1:])
-        
-        if result['returncode'] != 0:
-            error_msg = f"Failed to remove rate limits. Exit code: {result['returncode']}\n"
-            error_msg += f"stdout: {result['stdout']}\n"
-            error_msg += f"stderr: {result['stderr']}\n"
-            error_msg += f"Command: {' '.join(cmd)}"
-            return StandardResponse(status=False, message=error_msg)
-        
-        return StandardResponse(
-            status=True,
-            message=f"Rate limits removed successfully for peer {peer.id} on interface {config.Name}"
+        from ..modules.CORE.TrafficWeir import remove_peer_rate_limit_weir
+        success, message = await remove_peer_rate_limit_weir(
+            config,
+            peer.id,
+            allowed_ips,
+            scheduler_type=scheduler_type,
         )
+        return StandardResponse(status=success, message=message)
         
     except Exception as e:
         return StandardResponse(status=False, message=f"Error removing rate limits: {str(e)}")
@@ -301,10 +306,10 @@ async def get_interface_scheduler(
             )
         
         # Query for any peer with a non-zero rate limit and their scheduler type
-        manager = await get_redis_manager()
+        manager = await get_db()
         
         # Get all peers from the interface
-        all_peers = manager.get_all_records(interface)
+        all_peers = await manager.get_all_records(interface)
         logger.debug(f"Found {len(all_peers)} peers in interface {interface}")
         
         # Find peers with rate limits set
@@ -388,7 +393,7 @@ async def nuke_interface(
             '-nuke'
         ]
         
-        result = execute_secure_command(cmd[0], cmd[1:])
+        result = await async_execute_secure_command(cmd[0], cmd[1:])
         
         if result['returncode'] != 0:
             error_msg = f"Failed to nuke interface. Exit code: {result['returncode']}\n"

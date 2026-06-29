@@ -1,7 +1,7 @@
 #!/bin/bash
 # Update SSL certificates for existing WireGate Kubernetes deployment
 
-set -e
+set -euo pipefail
 
 NAMESPACE="wiregate"
 CONFIGMAP_NAME="wiregate-ssl-certs"

@@ -1,0 +1,81 @@
+# Hash-pinned via pip-compile --generate-hashes against this file. The
+# resolved lockfile is Src/requirements.lock; the Dockerfile installs
+# from the lock with --require-hashes --no-deps.
+#
+# To regenerate the lock after editing this file:
+#   docker run --rm -v "$PWD:/src" -w /src python:3.12-alpine3.23 sh -c \
+#     'apk add --no-cache build-base musl-dev libffi-dev openssl-dev postgresql-dev rust cargo \
+#      && pip install pip-tools \
+#      && pip-compile --generate-hashes --resolver=backtracking \
+#         --strip-extras --output-file Src/requirements.lock Src/requirements.in'
+#
+# (See SECURITY.md for the rationale.)
+
+# Core web framework
+fastapi>=0.104.0
+uvicorn[standard]                # Includes websockets and wsproto for WebSocket support
+python-multipart                 # Required for FastAPI file uploads (UploadFile)
+starlette                        # Dependency of FastAPI (auto-installed but explicit for clarity)
+
+# Database drivers
+asyncpg>=0.28.0
+aiosqlite>=0.19.0
+psycopg2                         # Built from source against postgresql-dev in the base_dependencies stage; psycopg2-binary is upstream-discouraged for production.
+
+# Database schema migrations
+alembic>=1.13.0                  # Schema versioning for fixed/global tables (SQLite + PostgreSQL); see Src/wiregate/migrations
+SQLAlchemy>=2.0                  # Required by Alembic; used only as the migration engine, not as an ORM
+
+# Async file operations
+aiofiles>=23.0.0
+
+# Security & authentication
+bcrypt
+pyotp
+itsdangerous
+redis[hiredis]>=4.2.0
+ldap3
+cryptography>=41.0.0             # For ChaCha20-Poly1305 encryption (TLS pipe passwords)
+argon2-cffi>=23.1.0              # For Argon2id key derivation (memory-hard, GPU-resistant)
+
+# System utilities
+psutil
+icmplib
+
+# Configuration parsing
+pyyaml>=6.0                      # For TLS pipe multi-destination config files
+
+# Archive & compression
+py7zr
+
+# HTTP client
+requests
+
+# Templates
+jinja2
+
+# Structured logging
+python-json-logger>=2.0.7
+
+# Testing framework
+pytest>=7.4.0
+pytest-asyncio>=0.21.0
+pytest-cov>=4.1.0
+httpx>=0.24.0
+
+# Tor integration
+stem
+
+# Packet parsing for CPS pattern extraction
+dpkt>=1.9.8
+
+# Local packages
+vanguards                        # PyPI Tor vanguards (also compiled standalone from ./vanguards/ source)
+
+# Build-time only (PyInstaller path).  Bumped past CVE-2023-49797.
+pyinstaller>=6.4.0,<7
+
+# Optional host-only benchmark dependency (scripts/benchmark_async_concurrency.py).
+# Not installed in the container image; pip install aiohttp on the bench host for
+# lower-overhead async concurrency measurements.
+# aiohttp>=3.9.0

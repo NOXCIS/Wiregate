@@ -1,0 +1,92 @@
+# Compiler: Build AmneziaWG (Obfuscated Wireguard)
+FROM debian:trixie-slim@sha256:4e401d95de7083948053197a9c3913343cd06b706bf15eb6a0c3ccd26f436a0e AS compiler
+ARG TARGETPLATFORM
+
+# Install dependencies with retry logic for network issues
+RUN set -eux; \
+    MAX_RETRIES=3; \
+    RETRY_COUNT=0; \
+    while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do \
+        apt-get update && \
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            git make bash build-essential linux-libc-dev upx-ucl curl jq \
+            ca-certificates && \
+        apt-get clean && \
+        break || \
+        (RETRY_COUNT=$((RETRY_COUNT+1)) && \
+         echo "Retry $RETRY_COUNT/$MAX_RETRIES: Package installation failed, retrying..." && \
+         sleep 2); \
+    done; \
+    if ! command -v curl > /dev/null || ! command -v git > /dev/null || ! command -v jq > /dev/null; then \
+        echo "ERROR: Critical packages not installed after $MAX_RETRIES attempts" && exit 1; \
+    fi
+
+# Install latest Go using the official JSON API (no hardcoded URL construction)
+RUN set -eux; \
+    case "${TARGETPLATFORM}" in \
+        "linux/amd64")  GO_OS="linux"; GO_ARCH="amd64"  ;; \
+        "linux/arm64")  GO_OS="linux"; GO_ARCH="arm64"  ;; \
+        "linux/arm/v6") GO_OS="linux"; GO_ARCH="armv6l" ;; \
+        "linux/arm/v7") GO_OS="linux"; GO_ARCH="armv6l" ;; \
+        *) echo "Unsupported platform: ${TARGETPLATFORM}" && exit 1 ;; \
+    esac; \
+    MAX_RETRIES=3; \
+    RETRY_COUNT=0; \
+    while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do \
+        GO_META=$(curl -sf "https://go.dev/dl/?mode=json") && \
+        GO_FILE=$(echo "$GO_META" | jq -r --arg os "$GO_OS" --arg arch "$GO_ARCH" \
+            'first(.[0].files[] | select(.os==$os and .arch==$arch and .kind=="archive")) | .filename') && \
+        GO_SHA256=$(echo "$GO_META" | jq -r --arg os "$GO_OS" --arg arch "$GO_ARCH" \
+            'first(.[0].files[] | select(.os==$os and .arch==$arch and .kind=="archive")) | .sha256') && \
+        [ -n "$GO_FILE" ] && [ -n "$GO_SHA256" ] && break || \
+        (RETRY_COUNT=$((RETRY_COUNT+1)) && echo "Retry $RETRY_COUNT/$MAX_RETRIES: Failed to resolve Go download" && sleep 2); \
+    done; \
+    if [ -z "$GO_FILE" ] || [ -z "$GO_SHA256" ]; then \
+        echo "ERROR: Failed to resolve Go download after $MAX_RETRIES attempts" && exit 1; \
+    fi; \
+    echo "Installing ${GO_FILE} for ${GO_OS}/${GO_ARCH}"; \
+    RETRY_COUNT=0; \
+    while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do \
+        TMP_TARBALL="$(mktemp /tmp/go.XXXXXX)" && \
+        curl -sfSL "https://go.dev/dl/${GO_FILE}" -o "$TMP_TARBALL" && \
+        echo "${GO_SHA256}  ${TMP_TARBALL}" | sha256sum -c --status && \
+        tar -C /usr/local -xzf "$TMP_TARBALL" && \
+        rm -f "$TMP_TARBALL" && \
+        break || \
+        (rm -f "$TMP_TARBALL"; RETRY_COUNT=$((RETRY_COUNT+1)); echo "Retry $RETRY_COUNT/$MAX_RETRIES: Failed to download/verify Go" && sleep 2); \
+    done; \
+    if [ ! -d "/usr/local/go" ]; then \
+        echo "ERROR: Failed to install Go after $MAX_RETRIES attempts" && exit 1; \
+    fi; \
+    /usr/local/go/bin/go version
+
+ENV PATH="/usr/local/go/bin:${PATH}"
+# Set Go to use all available CPUs
+ENV GOMAXPROCS=0
+WORKDIR /go
+
+RUN git clone --depth=1 https://github.com/amnezia-vpn/amneziawg-tools.git && \
+    git clone --depth=1 https://github.com/amnezia-vpn/amneziawg-go.git
+# Use all available CPUs for make
+RUN cd /go/amneziawg-tools/src && make -j$(nproc)
+# Update Go modules first, always before building
+RUN cd /go/amneziawg-go && \
+    go get -u ./... && \
+    go mod tidy && \
+    go mod download
+# Build amneziawg-go (use all available CPUs)
+RUN cd /go/amneziawg-go && \
+    make -j$(nproc) || (export CGO_ENABLED=0 && go build -p $(nproc) -o amneziawg-go .) && \
+    chmod +x /go/amneziawg-go/amneziawg-go /go/amneziawg-tools/src/wg /go/amneziawg-tools/src/wg-quick/linux.bash
+# UPX compression (automatically uses all available cores)
+RUN upx --best --lzma /go/amneziawg-go/amneziawg-go && \
+    upx --best --lzma /go/amneziawg-tools/src/wg 
+RUN echo "DONE AmneziaWG"
+
+
+FROM scratch
+LABEL maintainer="NOXCIS"
+COPY --from=compiler /go/amneziawg-go/amneziawg-go /amneziawg-go
+COPY --from=compiler /go/amneziawg-tools/src/wg /awg
+COPY --from=compiler /go/amneziawg-tools/src/wg-quick/linux.bash /awg-quick
+

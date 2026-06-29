@@ -3,6 +3,7 @@ import ScheduleDropdown from "@/components/configurationComponents/peerScheduleJ
 import {ref, computed, defineAsyncComponent} from "vue";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import {fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import VueDatePicker from "@vuepic/vue-datepicker";
 import dayjs from "dayjs";
 import LocaleText from "@/components/text/localeText.vue";
@@ -67,7 +68,6 @@ export default {
 			}
 		},
 		thresholdValue(newValue) {
-			console.log('thresholdValue changed to:', newValue, 'isDataField:', this.isDataField);
 			if (this.isDataField) {
 				if (this.job.Action === 'rate_limit') {
 					// Preserve rate limits when updating threshold
@@ -85,7 +85,6 @@ export default {
 				} else {
 					this.job.Value = String(newValue)
 				}
-				console.log('Updated job.Value to:', this.job.Value);
 			}
 		}
 	},
@@ -147,7 +146,7 @@ export default {
 				this.job.Peer = this.pjob.Peer;
 			}
 
-			fetchPost(`/api/savePeerScheduleJob/`, {
+			fetchPost(API.savePeerScheduleJob, {
 				Job: this.job
 			}, (res) => {
 				if (res.status){
@@ -181,7 +180,7 @@ export default {
 		},
 		delete(){
 			if(this.job.CreationDate){
-				fetchPost(`/api/deletePeerScheduleJob/`, {
+				fetchPost(API.deletePeerScheduleJob, {
 					Job: this.job
 				}, (res) => {
 					if (!res.status){
@@ -232,61 +231,32 @@ export default {
 			this.job.Value = formattedValue;
 		},
 		parseExistingJobValue() {
-			console.log('=== parseExistingJobValue called ===');
-			console.log('Job object:', this.job);
-			console.log('Job Value:', this.job.Value);
-			console.log('Job Field:', this.job.Field);
-			console.log('isDataField result:', this.isDataField());
-			console.log('thresholdValue before:', this.thresholdValue);
-
 			if (this.job.Value && this.job.Field === 'weekly') {
-				// Clear existing arrays before parsing
 				this.selectedDays = [];
 				this.timeIntervals = {};
 				
 				const schedules = this.job.Value.split(',');
-				console.log('Parsed schedules:', schedules);
 
 				schedules.forEach(schedule => {
-					// First split to get the day
 					const [day, ...timeparts] = schedule.split(':');
-					// Rejoin the time parts and split on the hyphen
-					const timeStr = timeparts.join(':');  // Handles cases like "05:29-18:11"
+					const timeStr = timeparts.join(':');
 					const [start, end] = timeStr.split('-');
-					
-					console.log('Processing schedule entry:', {
-						day,
-						start,
-						end
-					});
 
 					this.selectedDays.push(day);
 					this.timeIntervals[day] = { start, end };
 				});
 			} else if (this.job.Value && this.isDataField()) {
-				// Handle data fields (total_receive, total_sent, total_data)
-				console.log('Parsing data field value:', this.job.Value, 'Field:', this.job.Field, 'isDataField:', this.isDataField);
 				try {
 					const value = JSON.parse(this.job.Value);
-					console.log('Parsed JSON value:', value);
 					if (value.threshold !== undefined) {
 						this.thresholdValue = value.threshold;
-						console.log('Set thresholdValue from JSON:', this.thresholdValue);
 					} else {
-						console.log('No threshold property in JSON, using direct value');
 						this.thresholdValue = parseFloat(this.job.Value) || 0;
 					}
 				} catch (e) {
-					// If not JSON, treat as simple number
-					console.log('Not JSON, parsing as number:', this.job.Value);
 					this.thresholdValue = parseFloat(this.job.Value) || 0;
-					console.log('Set thresholdValue from string:', this.thresholdValue);
 				}
-			} else {
-				console.log('Not parsing - job.Value:', this.job.Value, 'isDataField:', this.isDataField);
 			}
-			console.log('thresholdValue after parsing:', this.thresholdValue);
-			console.log('=== parseExistingJobValue completed ===');
 		},
 		formatTime(time) {
 			const [hours, minutes] = time.split(':').map(Number);

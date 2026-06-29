@@ -35,7 +35,8 @@ for k in range(len(active_languages)):
             print("\t[Missing Translations]")
             if len(missing_translation) > 0:
                 for a in range(len(missing_translation)):
-                    print(f'\t\t"{missing_translation[a]}": ""{(',' if a < len(missing_translation) - 1 else '')}')
+                    comma = "," if a < len(missing_translation) - 1 else ""
+                    print(f'\t\t"{missing_translation[a]}": ""{comma}')
             else:
                 print("\t\tNo missing translations")
     

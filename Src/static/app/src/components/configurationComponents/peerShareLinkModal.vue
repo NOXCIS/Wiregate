@@ -1,6 +1,7 @@
 <script>
 import {WireguardConfigurationsStore} from "@/stores/WireguardConfigurationsStore.js";
 import {fetchPost} from "@/utilities/fetch.js";
+import {API} from "@/utilities/apiRoutes.js";
 import dayjs from "dayjs";
 import {DashboardConfigurationStore} from "@/stores/DashboardConfigurationStore.js";
 import VueDatePicker from '@vuepic/vue-datepicker';
@@ -46,7 +47,7 @@ export default {
 	methods: {
 		startSharing(){
 			this.loading = true;
-			fetchPost("/api/sharePeer/create", {
+			fetchPost(API.sharePeerCreate, {
 				Configuration: this.selectedPeer.configuration.Name,
 				Peer: this.selectedPeer.id,
 				ExpireDate: dayjs().add(7, 'd').format("YYYY-MM-DD HH:mm:ss")
@@ -62,7 +63,7 @@ export default {
 			})
 		},
 		updateLinkExpireDate(){
-			fetchPost("/api/sharePeer/update", this.dataCopy, (res) => {
+			fetchPost(API.sharePeerUpdate, this.dataCopy, (res) => {
 				if (res.status){
 					this.dataCopy = res.data.at(0)
 					this.selectedPeer.ShareLink = res.data;
