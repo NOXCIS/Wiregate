@@ -1,16 +1,23 @@
 #!/bin/sh
-# Wait for Docker; on shell executors use the host socket (job image/services are ignored).
+# Wait for Docker. Shell executors use the host socket; docker executor uses DinD.
 set -eu
 
-if ! docker info >/dev/null 2>&1; then
-    if [ -S /var/run/docker.sock ]; then
-        echo "Switching to host Docker socket (shell executor)."
-        export DOCKER_HOST=unix:///var/run/docker.sock
-        unset DOCKER_TLS_CERTDIR
+if [ "${WG_CI_EXECUTOR:-shell}" = "shell" ] || [ -S /var/run/docker.sock ]; then
+    echo "Shell executor: using host Docker socket."
+    export DOCKER_HOST=unix:///var/run/docker.sock
+    unset DOCKER_TLS_CERTDIR
+
+    if docker info >/dev/null 2>&1; then
+        echo "Host Docker daemon ready."
+        docker info | sed -n '1,12p'
+        exit 0
     fi
+
+    echo "ERROR: host Docker not reachable (is docker running? is gitlab-runner in docker group?)" >&2
+    exit 1
 fi
 
-echo "Waiting for Docker daemon at ${DOCKER_HOST:-unix:///var/run/docker.sock}..."
+echo "Waiting for Docker daemon at ${DOCKER_HOST:-tcp://docker:2376}..."
 for i in $(seq 1 30); do
     if docker info >/dev/null 2>&1; then
         echo "Docker daemon ready."

@@ -30,9 +30,40 @@ Stress and benchmark jobs are **never** run automatically on every push.
 ## Runner requirements
 
 WireGate tests start a real compose stack with WireGuard (`NET_ADMIN`, `/dev/net/tun`,
-`/lib/modules`). Use a **privileged** Docker executor with the **docker:dind** service.
+`/lib/modules`). A **self-hosted** runner with tag `docker` is required.
 
-Minimum runner `config.toml` excerpt:
+### Shell executor (default — group runner 51479162, host `bob`)
+
+The project defaults to `WG_CI_EXECUTOR=shell`. Jobs tagged `docker` run directly on the
+Debian host and call `docker` / `docker compose` via `/var/run/docker.sock`. No job `image:`
+or DinD service is used.
+
+Host prerequisites:
+
+- `git`, `bash`, `curl`, `python3`, `docker`, `docker compose`
+- `node` + `pnpm` (via corepack) for `test-unit:frontend`
+- `gitlab-runner` user in the `docker` group
+
+Example `config.toml` excerpt:
+
+```toml
+[[runners]]
+  name = "bob"
+  url = "https://gitlab.com/"
+  token = "…"
+  executor = "shell"
+  environment = ["FF_NETWORK_PER_BUILD=1"]
+  [runners.cache]
+    MaxUploadedArchiveSize = 0
+```
+
+Register with tag `docker` (GitLab group runner **51479162** on host `docker-ci`).
+
+### Docker executor + DinD (optional)
+
+Set CI variable `WG_CI_EXECUTOR=docker` and change compose jobs in `.gitlab-ci.yml` to
+`extends: .docker_dind` instead of `.docker_shell`. Requires a **privileged** Docker
+executor with the **docker:dind** service:
 
 ```toml
 [[runners]]
@@ -44,8 +75,6 @@ Minimum runner `config.toml` excerpt:
     volumes = ["/certs/client", "/cache"]
 ```
 
-Register the runner with tag `docker` (or set CI variable `WG_CI_RUNNER_TAG` to your tag).
-
 Shared GitLab.com SaaS runners are **not** suitable for the compose/API jobs unless you
 provide a self-hosted privileged runner.
 
@@ -55,7 +84,8 @@ provide a self-hosted privileged runner.
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `WG_CI_RUNNER_TAG` | `docker` | Runner tag for jobs that need DinD |
+| `WG_CI_RUNNER_TAG` | `docker` | Runner tag for compose/build jobs |
+| `WG_CI_EXECUTOR` | `shell` | `shell` = host docker; `docker` = DinD job image |
 | `WG_TEARDOWN` | `1` | Tear compose stack down after API jobs |
 | `TEST_INFRA` | `1` (in API scripts) | Enable Mailpit + OpenLDAP sidecars |
 | `COMPOSE_PROFILES` | unset (`mesh` in mesh stress job) | Optional second node for mesh E2E |
@@ -142,8 +172,14 @@ See [MERGE_OXIDIZED.md](MERGE_OXIDIZED.md) for pre-merge verification. CI covers
 
 ## Troubleshooting
 
-**Docker daemon not reachable** — confirm runner `privileged = true`, DinD service alias
-`docker`, and `DOCKER_HOST=tcp://docker:2376`.
+**Docker daemon not reachable (shell)** — confirm `docker ps` works as the `gitlab-runner`
+user, the socket is at `/var/run/docker.sock`, and `WG_CI_EXECUTOR=shell`.
+
+**Docker daemon not reachable (DinD)** — confirm runner `privileged = true`, DinD service
+alias `docker`, `WG_CI_EXECUTOR=docker`, and `DOCKER_HOST=tcp://docker:2376`.
+
+**`apk: command not found` or `apt-get: Permission denied`** — job is using the DinD
+template on a shell runner; ensure `WG_CI_EXECUTOR=shell` and jobs extend `.docker_shell`.
 
 **Health timeout on `test-api:simple`** — inspect job logs for `wiregate` service; try
 `WG_HEALTH_WAIT=300`. Host ARP issues described in [TEST_RIG.md](TEST_RIG.md) can affect

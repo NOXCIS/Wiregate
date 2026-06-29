@@ -2,8 +2,8 @@
 #
 # Runner requirements (self-hosted recommended):
 #   - tag: docker (override via WG_CI_RUNNER_TAG CI variable)
-#   - Docker executor + dind: privileged, FF_NETWORK_PER_BUILD=1
-#   - Shell executor (e.g. docker-ci): host docker + compose; install-ci-deps uses apt-get
+#   - Shell executor (default, WG_CI_EXECUTOR=shell): host docker + compose; git/bash/curl/python3 on host
+#   - Docker executor + dind (WG_CI_EXECUTOR=docker): privileged, FF_NETWORK_PER_BUILD=1
 #
 # Heavy jobs (hammer, mesh-stress at scale, benchmarks) are manual or scheduled —
 # never on every push. See Docs/CI.md for the local-script mapping.
@@ -18,11 +18,9 @@ stages:
   - stress
 
 variables:
-  DOCKER_TLS_CERTDIR: "/certs"
-  DOCKER_HOST: "tcp://docker:2376"
-  DOCKER_DRIVER: overlay2
   FF_NETWORK_PER_BUILD: "true"
   WG_CI_RUNNER_TAG: "docker"
+  WG_CI_EXECUTOR: "shell"
   WG_TEARDOWN: "1"
   CARGO_HOME: "${CI_PROJECT_DIR}/.cargo"
   RUSTUP_HOME: "${CI_PROJECT_DIR}/.rustup"
@@ -52,14 +50,30 @@ variables:
     allow_failure: true
   - when: never
 
-# ── Docker-in-Docker anchor (compose + image build jobs) ─────────────────────
+# ── Shared compose-job settings ──────────────────────────────────────────────
+.docker_compose:
+  tags:
+    - $WG_CI_RUNNER_TAG
+
+# Shell executor: no job image/services; use host docker compose directly.
+.docker_shell:
+  extends: .docker_compose
+  before_script:
+    - chmod +x .gitlab/ci/*.sh scripts/tests/*.sh scripts/*.sh scripts/benchmark/*.sh
+    - sh .gitlab/ci/docker-setup.sh
+    - bash .gitlab/ci/prepare-env.sh
+
+# Docker executor + DinD (set WG_CI_EXECUTOR=docker and change extends to .docker_dind).
 .docker_dind:
+  extends: .docker_compose
   image: docker:24-cli
   services:
     - name: docker:24-dind
       alias: docker
-  tags:
-    - $WG_CI_RUNNER_TAG
+  variables:
+    DOCKER_TLS_CERTDIR: "/certs"
+    DOCKER_HOST: "tcp://docker:2376"
+    DOCKER_DRIVER: overlay2
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
     - chmod +x .gitlab/ci/*.sh scripts/tests/*.sh scripts/*.sh scripts/benchmark/*.sh
@@ -78,9 +92,16 @@ variables:
 lint:syntax:
   stage: lint
   image: python:3.12-slim
+  tags:
+    - $WG_CI_RUNNER_TAG
   rules: *mr_or_main_push
   before_script:
-    - apt-get update -qq && apt-get install -y -qq bash findutils >/dev/null
+    - |
+      if [ "${WG_CI_EXECUTOR:-shell}" = "shell" ]; then
+        command -v python3 >/dev/null && command -v bash >/dev/null && command -v find >/dev/null
+      else
+        apt-get update -qq && apt-get install -y -qq bash findutils >/dev/null
+      fi
     - chmod +x .gitlab/ci/lint.sh
   script:
     - bash .gitlab/ci/lint.sh
@@ -88,7 +109,7 @@ lint:syntax:
 # ── build ────────────────────────────────────────────────────────────────────
 build:docker:
   stage: build
-  extends: .docker_dind
+  extends: .docker_shell
   rules: *mr_or_main_push
   timeout: 2h
   script:
@@ -98,7 +119,7 @@ build:docker:
 # ── test-unit ────────────────────────────────────────────────────────────────
 test-unit:rust:
   stage: test-unit
-  extends: .docker_dind
+  extends: .docker_shell
   rules: *mr_or_main_push
   timeout: 45m
   cache:
@@ -129,6 +150,8 @@ test-unit:rust:
 test-unit:frontend:
   stage: test-unit
   image: node:iron-alpine3.23
+  tags:
+    - $WG_CI_RUNNER_TAG
   rules: *mr_or_main_push
   timeout: 30m
   cache:
@@ -142,7 +165,13 @@ test-unit:frontend:
     CI_DEPS: bash
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
-    - corepack enable && corepack prepare --activate
+    - |
+      if [ "${WG_CI_EXECUTOR:-shell}" != "shell" ]; then
+        corepack enable && corepack prepare --activate
+      elif ! command -v node >/dev/null 2>&1; then
+        echo "ERROR: node required on shell runner for test-unit:frontend" >&2
+        exit 1
+      fi
     - export PATH="${PNPM_HOME}:${PATH}"
     - pnpm config set store-dir "${CI_PROJECT_DIR}/.pnpm-store"
     - chmod +x scripts/tests/test_frontend.sh
@@ -161,7 +190,7 @@ test-unit:frontend:
 test-api:simple:
   stage: test-api
   extends:
-    - .docker_dind
+    - .docker_shell
     - .test_artifacts
   rules: *mr_or_main_push
   timeout: 2h
@@ -176,7 +205,7 @@ test-api:simple:
 test-api:scale:
   stage: test-api-scale
   extends:
-    - .docker_dind
+    - .docker_shell
     - .test_artifacts
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
@@ -198,7 +227,7 @@ test-api:scale:
 # ── benchmark (fast simple mode ~2 min; scheduled or manual) ─────────────────
 benchmark:simple:
   stage: benchmark
-  extends: .docker_dind
+  extends: .docker_shell
   rules: *schedule_or_manual
   timeout: 30m
   needs:
@@ -217,7 +246,7 @@ benchmark:simple:
 stress:hammer:
   stage: stress
   extends:
-    - .docker_dind
+    - .docker_shell
     - .test_artifacts
   rules: *protected_manual
   timeout: 6h
@@ -230,7 +259,7 @@ stress:hammer:
 stress:mesh:
   stage: stress
   extends:
-    - .docker_dind
+    - .docker_shell
     - .test_artifacts
   rules: *protected_manual
   timeout: 2h
