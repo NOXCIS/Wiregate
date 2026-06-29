@@ -1,6 +1,14 @@
 #!/bin/sh
-# Wait for the docker:dind service and verify the daemon is reachable.
+# Wait for Docker; on shell executors use the host socket (job image/services are ignored).
 set -eu
+
+if ! docker info >/dev/null 2>&1; then
+    if [ -S /var/run/docker.sock ]; then
+        echo "Switching to host Docker socket (shell executor)."
+        export DOCKER_HOST=unix:///var/run/docker.sock
+        unset DOCKER_TLS_CERTDIR
+    fi
+fi
 
 echo "Waiting for Docker daemon at ${DOCKER_HOST:-unix:///var/run/docker.sock}..."
 for i in $(seq 1 30); do

@@ -1,9 +1,9 @@
 # WireGate GitLab CI/CD — test suites against the live compose stack
 #
 # Runner requirements (self-hosted recommended):
-#   - executor: docker, privileged = true (NET_ADMIN / /dev/net/tun in nested containers)
 #   - tag: docker (override via WG_CI_RUNNER_TAG CI variable)
-#   - docker:dind service support (FF_NETWORK_PER_BUILD=1 helps on newer runners)
+#   - Docker executor + dind: privileged, FF_NETWORK_PER_BUILD=1
+#   - Shell executor (e.g. docker-ci): host docker + compose; install-ci-deps uses apt-get
 #
 # Heavy jobs (hammer, mesh-stress at scale, benchmarks) are manual or scheduled —
 # never on every push. See Docs/CI.md for the local-script mapping.
@@ -61,7 +61,7 @@ variables:
   tags:
     - $WG_CI_RUNNER_TAG
   before_script:
-    - apk add --no-cache bash curl openssl python3
+    - sh .gitlab/ci/install-ci-deps.sh
     - chmod +x .gitlab/ci/*.sh scripts/tests/*.sh scripts/*.sh scripts/benchmark/*.sh
     - sh .gitlab/ci/docker-setup.sh
     - bash .gitlab/ci/prepare-env.sh
@@ -109,7 +109,7 @@ test-unit:rust:
       - Src/rust/target/
     policy: pull-push
   before_script:
-    - apk add --no-cache bash curl openssl python3
+    - sh .gitlab/ci/install-ci-deps.sh
     - sh .gitlab/ci/docker-setup.sh
     - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
     - export PATH="${CARGO_HOME}/bin:${PATH}"
@@ -139,8 +139,9 @@ test-unit:frontend:
     policy: pull-push
   variables:
     PNPM_HOME: "${CI_PROJECT_DIR}/.pnpm"
+    CI_DEPS: bash
   before_script:
-    - apk add --no-cache bash
+    - sh .gitlab/ci/install-ci-deps.sh
     - corepack enable && corepack prepare --activate
     - export PATH="${PNPM_HOME}:${PATH}"
     - pnpm config set store-dir "${CI_PROJECT_DIR}/.pnpm-store"
