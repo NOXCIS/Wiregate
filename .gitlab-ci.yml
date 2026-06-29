@@ -18,6 +18,8 @@ stages:
   - stress
 
 variables:
+  # Fresh clone per job avoids root-owned configs/ from Docker bind mounts on shell runners.
+  GIT_CLONE_PATH: "$CI_BUILDS_DIR/$CI_JOB_ID/$CI_PROJECT_NAME"
   FF_NETWORK_PER_BUILD: "true"
   WG_CI_RUNNER_TAG: "docker"
   WG_CI_EXECUTOR: "shell"

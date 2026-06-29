@@ -23,4 +23,9 @@ docker compose -f docker-compose.yml -f docker-compose.test.yml down -v --remove
 # Remove any prefixed duplicates from interrupted compose runs.
 docker ps -aq --filter 'name=wiregate' 2>/dev/null | xargs -r docker rm -f 2>/dev/null || true
 
+# Docker bind mounts create root-owned files under configs/; fix for the next git checkout.
+if [ -d configs ]; then
+    docker run --rm -v "$(pwd)/configs:/c" alpine chown -R "$(id -u):$(id -g)" /c 2>/dev/null || true
+fi
+
 echo "CI stack cleanup done."
