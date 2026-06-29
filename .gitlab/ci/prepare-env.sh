@@ -26,4 +26,12 @@ if [ ! -f configs/ssl/cert.pem ] || [ ! -f configs/ssl/key.pem ]; then
     bash scripts/generate-ssl-certs.sh
 fi
 
+# Seed the CI named SSL volume (docker-compose.ci.yml) from host-generated certs.
+if [ -n "${CI:-}" ] && [ -f docker-compose.ci.yml ]; then
+    ssl_vol="$(basename "$(pwd)" | tr '[:upper:]' '[:lower:]')_ci_ssl"
+    docker volume create "$ssl_vol" 2>/dev/null || true
+    docker run --rm -v "${ssl_vol}:/ssl" -v "$(pwd)/configs/ssl:/src:ro" alpine \
+        sh -c 'cp -a /src/. /ssl/'
+fi
+
 echo "CI env ready (.env + SSL under configs/ssl/)"
