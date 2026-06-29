@@ -9,6 +9,7 @@
 # never on every push. See Docs/CI.md for the local-script mapping.
 
 stages:
+  - pre
   - lint
   - build
   - test-unit
@@ -18,8 +19,6 @@ stages:
   - stress
 
 variables:
-  # Fresh clone per job avoids root-owned configs/ from Docker bind mounts on shell runners.
-  GIT_CLONE_PATH: "$CI_BUILDS_DIR/$CI_JOB_ID/$CI_PROJECT_NAME"
   FF_NETWORK_PER_BUILD: "true"
   WG_CI_RUNNER_TAG: "docker"
   WG_CI_EXECUTOR: "shell"
@@ -93,9 +92,30 @@ variables:
       - test-results/**/*.json
       - test-results/**/logs/
 
+# ── pre (shell runner workspace hygiene) ───────────────────────────────────────
+fix-perms:
+  stage: pre
+  tags:
+    - $WG_CI_RUNNER_TAG
+  rules: *mr_or_main_push
+  variables:
+    GIT_STRATEGY: none
+  script:
+    - |
+      fix_tree() {
+        [ -d "$1" ] || return 0
+        echo "Fixing ownership: $1"
+        docker run --rm -v "$1:/w" alpine chown -R "$(id -u):$(id -g)" /w
+      }
+      fix_tree "${CI_PROJECT_DIR:-}"
+      for d in "${CI_BUILDS_DIR:-/home/gitlab-runner/builds}"/*/*/"${CI_PROJECT_PATH}"; do
+        fix_tree "$d"
+      done
+
 # ── lint ─────────────────────────────────────────────────────────────────────
 lint:syntax:
   stage: lint
+  needs: [fix-perms]
   image: python:3.12-slim
   tags:
     - $WG_CI_RUNNER_TAG
@@ -115,6 +135,7 @@ lint:syntax:
 build:docker:
   stage: build
   extends: .docker_shell
+  needs: [fix-perms]
   rules: *mr_or_main_push
   timeout: 2h
   script:
