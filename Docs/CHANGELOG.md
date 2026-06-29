@@ -1,5 +1,12 @@
 # WireGate Changelog
 
+## orangutan-v2.0.1
+- **Performance** — Async `toJson`, `getConfigurations` fast path, Redis/PostgreSQL cache layers, batch `wg show dump`, bulk peer insert, async `SecureCommand`, and `WorkerCoordination` for multi-worker Redis pub/sub
+- **Traffic Weir** — Batch `-batch` set/remove APIs via traffic-weir for many peers per interface call
+- **Mesh** — Real `apply_mesh` wiring, 20-node stress suite with ICMP traffic verification after churn
+- **Tests** — Benchmark harness (`scripts/benchmark/`), mesh stress suite, peer-jobs log-read flake fix at hammer scale
+- **API (additive)** — `POST /api/set_peer_rate_limits_batch`, `POST /api/remove_peer_rate_limits_batch`
+
 ## orangutan-v2.0.0
 - **Production V2 release** — first stable Orangutan line; supersedes all prior beta builds
 - **Rust native services** — Replaced Go/C++ helpers with Rust binaries: `healthcheck`, `torflux`, `traffic-weir`, `wg-tcp-tunnel` (`Src/rust/`)

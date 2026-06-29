@@ -74,7 +74,7 @@ class Settings:
     # Application / paths
     # ====================================================================
 
-    dashboard_version: str = "orangutan-v2.0.0"
+    dashboard_version: str = "orangutan-v2.0.1"
     dashboard_mode: str = field(
         default_factory=lambda: _str_env("DASHBOARD_MODE", "development")
     )

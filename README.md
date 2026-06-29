@@ -254,7 +254,7 @@ bash scripts/tests/run_all_tests.sh
 docker compose -f docker-compose.yml -f docker-compose.test.yml down -v   # teardown
 ```
 
-See [Test Harness Guide](Docs/TEST_RIG.md) for suite details, environment variables, and mesh/tunnel rigs.
+See [Test Harness Guide](Docs/TEST_RIG.md) for suite details, environment variables, and mesh/tunnel rigs. Targeted performance slices live under `scripts/benchmark/`; the mesh stress suite (`scripts/tests/test_mesh_stress.sh`) validates 20-node interconnect and ICMP paths.
 
 ---
 

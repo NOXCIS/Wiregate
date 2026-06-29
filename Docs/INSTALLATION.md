@@ -692,6 +692,10 @@ docker compose -f docker-compose.yml -f docker-compose.test.yml down -v
 
 See [Test Harness Guide](TEST_RIG.md) for the complete script reference, mesh profile, and environment variables.
 
+Optional performance benchmarks (`scripts/benchmark/`) and the 20-node mesh stress suite (`scripts/tests/test_mesh_stress.sh`) run against the same compose overlay.
+
+**Multi-worker note:** `UVICORN_WORKERS` greater than `1` requires Redis — see [Configuration Guide](CONFIGURATION.md#server-settings). For mesh across hosts, set `MESH_PEER_ENDPOINT` to each node's reachable address.
+
 ---
 
 ## Post-Installation
