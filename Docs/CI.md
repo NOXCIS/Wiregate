@@ -59,6 +59,9 @@ Example `config.toml` excerpt:
 
 Register with tag `docker` (GitLab group runner **51479162** on host `docker-ci`).
 
+Compose jobs use `resource_group: wiregate-host-docker` so only one stack runs at a
+time on the shared host (fixed `container_name` values in compose files).
+
 ### Docker executor + DinD (optional)
 
 Set CI variable `WG_CI_EXECUTOR=docker` and change compose jobs in `.gitlab-ci.yml` to

@@ -7,6 +7,10 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 
+if [ -n "${CI:-}" ]; then
+    sh .gitlab/ci/ci-cleanup-stack.sh
+fi
+
 mkdir -p configs/{ssl,logs,master-key,tor,tor-staging,dnscrypt}
 
 if [ ! -f .env ]; then
