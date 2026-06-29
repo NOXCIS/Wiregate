@@ -12,6 +12,7 @@ client sidecar.
 ## Table of Contents
 
 - [Overview](#overview)
+- [CI/CD pipeline](#cicd-pipeline)
 - [Quick Start](#quick-start)
 - [The test overlay](#the-test-overlay)
 - [Test scripts reference](#test-scripts-reference)
@@ -50,6 +51,17 @@ image build):
 | **Full request/response logging** | Every exchange is appended to `test-results/logs/<suite>.log`. |
 | **Strict assertions** | Helpers assert exact behavior. Endpoints whose verdict depends on the environment use `assert_well_formed` (200 + valid status). |
 | **Self-sufficient suites** | Suites that need a configuration/peer create and clean up their own. |
+
+---
+
+## CI/CD pipeline
+
+GitLab CI (`.gitlab-ci.yml`) runs lint, Docker build, unit tests, and **simple-mode**
+API suites on every merge request. Scale mode, benchmarks, and stress/hammer jobs are
+manual or scheduled so a push never triggers multi-hour load tests.
+
+See **[CI.md](CI.md)** for stage-to-script mapping, runner requirements (privileged
+Docker + DinD), artifact paths, and how to trigger manual hammer/mesh jobs.
 
 ---
 

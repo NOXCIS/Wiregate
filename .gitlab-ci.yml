@@ -1,0 +1,242 @@
+# WireGate GitLab CI/CD — test suites against the live compose stack
+#
+# Runner requirements (self-hosted recommended):
+#   - executor: docker, privileged = true (NET_ADMIN / /dev/net/tun in nested containers)
+#   - tag: docker (override via WG_CI_RUNNER_TAG CI variable)
+#   - docker:dind service support (FF_NETWORK_PER_BUILD=1 helps on newer runners)
+#
+# Heavy jobs (hammer, mesh-stress at scale, benchmarks) are manual or scheduled —
+# never on every push. See Docs/CI.md for the local-script mapping.
+
+stages:
+  - lint
+  - build
+  - test-unit
+  - test-api
+  - test-api-scale
+  - benchmark
+  - stress
+
+variables:
+  DOCKER_TLS_CERTDIR: "/certs"
+  DOCKER_HOST: "tcp://docker:2376"
+  DOCKER_DRIVER: overlay2
+  FF_NETWORK_PER_BUILD: "true"
+  WG_CI_RUNNER_TAG: "docker"
+  WG_TEARDOWN: "1"
+  CARGO_HOME: "${CI_PROJECT_DIR}/.cargo"
+  RUSTUP_HOME: "${CI_PROJECT_DIR}/.rustup"
+
+# ── Reusable rule fragments ──────────────────────────────────────────────────
+.mr_or_main: &mr_or_main
+  - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+.mr_or_main_push: &mr_or_main_push
+  - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  - if: $CI_COMMIT_BRANCH == "oxidized"
+
+.schedule_or_manual: &schedule_or_manual
+  - if: $CI_PIPELINE_SOURCE == "schedule"
+    when: on_success
+  - when: manual
+    allow_failure: true
+
+.protected_manual: &protected_manual
+  - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    when: manual
+    allow_failure: true
+  - if: $CI_COMMIT_BRANCH == "oxidized"
+    when: manual
+    allow_failure: true
+  - when: never
+
+# ── Docker-in-Docker anchor (compose + image build jobs) ─────────────────────
+.docker_dind:
+  image: docker:24-cli
+  services:
+    - name: docker:24-dind
+      alias: docker
+  tags:
+    - $WG_CI_RUNNER_TAG
+  before_script:
+    - apk add --no-cache bash curl openssl python3
+    - chmod +x .gitlab/ci/*.sh scripts/tests/*.sh scripts/*.sh scripts/benchmark/*.sh
+    - sh .gitlab/ci/docker-setup.sh
+    - bash .gitlab/ci/prepare-env.sh
+
+.test_artifacts:
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths:
+      - test-results/**/*.json
+      - test-results/**/logs/
+
+# ── lint ─────────────────────────────────────────────────────────────────────
+lint:syntax:
+  stage: lint
+  image: python:3.12-slim
+  rules: *mr_or_main_push
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq bash findutils >/dev/null
+    - chmod +x .gitlab/ci/lint.sh
+  script:
+    - bash .gitlab/ci/lint.sh
+
+# ── build ────────────────────────────────────────────────────────────────────
+build:docker:
+  stage: build
+  extends: .docker_dind
+  rules: *mr_or_main_push
+  timeout: 2h
+  script:
+    - docker compose -f docker-compose.yml -f docker-compose.test.yml build wiregate test-client
+    - docker images | head -20
+
+# ── test-unit ────────────────────────────────────────────────────────────────
+test-unit:rust:
+  stage: test-unit
+  extends: .docker_dind
+  rules: *mr_or_main_push
+  timeout: 45m
+  cache:
+    key: "rust-${CI_COMMIT_REF_SLUG}"
+    paths:
+      - .cargo/
+      - .rustup/
+      - Src/rust/target/
+    policy: pull-push
+  before_script:
+    - apk add --no-cache bash curl openssl python3
+    - sh .gitlab/ci/docker-setup.sh
+    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+    - export PATH="${CARGO_HOME}/bin:${PATH}"
+    - chmod +x scripts/tests/test_rust.sh
+  script:
+    - export PATH="${CARGO_HOME}/bin:${PATH}"
+    - export WG_TEST_RESULTS_DIR="${CI_PROJECT_DIR}/test-results"
+    - mkdir -p test-results/logs
+    - bash scripts/tests/test_rust.sh
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths:
+      - test-results/api-tests-rust.json
+      - test-results/logs/rust.log
+
+test-unit:frontend:
+  stage: test-unit
+  image: node:iron-alpine3.23
+  rules: *mr_or_main_push
+  timeout: 30m
+  cache:
+    key: "frontend-${CI_COMMIT_REF_SLUG}"
+    paths:
+      - Src/static/app/node_modules/
+      - .pnpm-store/
+    policy: pull-push
+  variables:
+    PNPM_HOME: "${CI_PROJECT_DIR}/.pnpm"
+  before_script:
+    - apk add --no-cache bash
+    - corepack enable && corepack prepare --activate
+    - export PATH="${PNPM_HOME}:${PATH}"
+    - pnpm config set store-dir "${CI_PROJECT_DIR}/.pnpm-store"
+    - chmod +x scripts/tests/test_frontend.sh
+  script:
+    - export WG_TEST_RESULTS_DIR="${CI_PROJECT_DIR}/test-results"
+    - mkdir -p test-results/logs
+    - bash scripts/tests/test_frontend.sh
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths:
+      - test-results/api-tests-frontend.json
+      - test-results/logs/frontend.log
+
+# ── test-api (simple — every MR) ───────────────────────────────────────────
+test-api:simple:
+  stage: test-api
+  extends:
+    - .docker_dind
+    - .test_artifacts
+  rules: *mr_or_main_push
+  timeout: 2h
+  needs:
+    - job: build:docker
+      optional: true
+  script:
+    - bash .gitlab/ci/run-api-tests.sh simple
+  allow_failure: false
+
+# ── test-api-scale (optional / manual on MR) ─────────────────────────────────
+test-api:scale:
+  stage: test-api-scale
+  extends:
+    - .docker_dind
+    - .test_artifacts
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+      when: on_success
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+      allow_failure: true
+    - if: $CI_COMMIT_BRANCH == "oxidized"
+      when: manual
+      allow_failure: true
+    - when: never
+  timeout: 2h 30m
+  needs:
+    - job: build:docker
+      optional: true
+  script:
+    - bash .gitlab/ci/run-api-tests.sh scale
+
+# ── benchmark (fast simple mode ~2 min; scheduled or manual) ─────────────────
+benchmark:simple:
+  stage: benchmark
+  extends: .docker_dind
+  rules: *schedule_or_manual
+  timeout: 30m
+  needs:
+    - job: build:docker
+      optional: true
+  script:
+    - export WG_TEARDOWN=1
+    - bash scripts/benchmark/run_all_benchmarks.sh simple
+  artifacts:
+    when: always
+    expire_in: 2 weeks
+    paths:
+      - test-results/benchmarks/
+
+# ── stress (manual / protected — never every push) ───────────────────────────
+stress:hammer:
+  stage: stress
+  extends:
+    - .docker_dind
+    - .test_artifacts
+  rules: *protected_manual
+  timeout: 6h
+  needs:
+    - job: build:docker
+      optional: true
+  script:
+    - bash .gitlab/ci/run-stress-hammer.sh
+
+stress:mesh:
+  stage: stress
+  extends:
+    - .docker_dind
+    - .test_artifacts
+  rules: *protected_manual
+  timeout: 2h
+  variables:
+    COMPOSE_PROFILES: mesh
+  needs:
+    - job: build:docker
+      optional: true
+  script:
+    - bash .gitlab/ci/run-mesh-stress.sh
