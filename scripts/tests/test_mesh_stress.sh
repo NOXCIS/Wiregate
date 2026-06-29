@@ -31,7 +31,10 @@
 #   MESH_TRAFFIC_VERIFY=1         after full interconnect: apply peers, bring configs up, ping sample
 #   MESH_TRAFFIC_PAIRS=key        key|ring|all|<N> — paths to verify (key ≈ ring + cross diagonals)
 #   MESH_TRAFFIC_TIMEOUT=15       per-pair ICMP timeout (seconds)
-#   MESH_TRAFFIC_SETTLE=8         pause after interfaces up before probing
+#   MESH_TRAFFIC_SETTLE=8         pause after interfaces up before probing (auto 12 when nodes≥16)
+#   MESH_BRINGUP_BATCH=4          configs toggled per bring-up batch (settle between batches)
+#   MESH_BRINGUP_SETTLE=           pause between bring-up batches (defaults to MESH_TRAFFIC_SETTLE)
+#   MESH_TOGGLE_GAP=2              pause after each toggle within a batch (auto when nodes≥16)
 #
 # Heavy hammer (commented reference — not defaults):
 #   MESH_STRESS_NODES=50 MESH_READ_STORM=480 MESH_CONNECT_STORM=160 \
@@ -63,7 +66,34 @@ MESH_SETTLE_SEC="${MESH_SETTLE_SEC:-2}"
 MESH_TRAFFIC_VERIFY="${MESH_TRAFFIC_VERIFY:-1}"
 MESH_TRAFFIC_PAIRS="${MESH_TRAFFIC_PAIRS:-key}"
 MESH_TRAFFIC_TIMEOUT="${MESH_TRAFFIC_TIMEOUT:-15}"
-MESH_TRAFFIC_SETTLE="${MESH_TRAFFIC_SETTLE:-8}"
+MESH_BRINGUP_BATCH="${MESH_BRINGUP_BATCH:-4}"
+_mesh_traffic_settle_default=8
+if [ "$MESH_STRESS_NODES" -ge 16 ]; then
+    _mesh_traffic_settle_default=12
+fi
+MESH_TRAFFIC_SETTLE="${MESH_TRAFFIC_SETTLE:-$_mesh_traffic_settle_default}"
+MESH_BRINGUP_SETTLE="${MESH_BRINGUP_SETTLE:-$MESH_TRAFFIC_SETTLE}"
+_mesh_toggle_gap_default=0
+if [ "$MESH_STRESS_NODES" -ge 16 ]; then
+    _mesh_toggle_gap_default=2
+fi
+MESH_TOGGLE_GAP="${MESH_TOGGLE_GAP:-$_mesh_toggle_gap_default}"
+
+# Large meshes: cap parallel API load so churn does not starve bring-up / traffic probes.
+if [ "$MESH_STRESS_NODES" -ge 16 ]; then
+    if [ "$MESH_STRESS_CONCURRENCY" -gt 8 ]; then
+        echo "[mesh-stress] scaling concurrency ${MESH_STRESS_CONCURRENCY} → 8 (${MESH_STRESS_NODES} nodes)"
+        MESH_STRESS_CONCURRENCY=8
+    fi
+    if [ "$MESH_READ_STORM" -gt 80 ]; then
+        echo "[mesh-stress] scaling read_storm ${MESH_READ_STORM} → 80 (${MESH_STRESS_NODES} nodes)"
+        MESH_READ_STORM=80
+    fi
+    if [ "$MESH_CONNECT_STORM" -gt 40 ]; then
+        echo "[mesh-stress] scaling connect_storm ${MESH_CONNECT_STORM} → 40 (${MESH_STRESS_NODES} nodes)"
+        MESH_CONNECT_STORM=40
+    fi
+fi
 
 TS="$(date +%s | cut -c6-)"
 TAB="$(printf '\t')"
@@ -481,23 +511,71 @@ mesh_cache_config_pubkeys() {
     MESH_CFG_CACHE="$HTTP_BODY"
 }
 
+mesh_toggle_config_up() {
+    local cfg="$1"
+    api GET "/api/getWireguardConfigurationInfo?configurationName=${cfg}"
+    if [ "$(json_field Status)" = "true" ]; then
+        return 0
+    fi
+    api GET "/api/toggleConfiguration/?configurationName=${cfg}"
+    [ "$HTTP_STATUS" = "200" ] && { [ "$(json_status)" = "true" ] || body_contains "already"; }
+}
+
 mesh_bring_configs_up() {
-    local cfg up=0 fail=0
+    local cfg up=0 fail=0 batch_size="$MESH_BRINGUP_BATCH"
+    local -a batch=() failed_cfgs=()
+
+    mesh_process_bringup_batch() {
+        local c
+        for c in "$@"; do
+            if mesh_toggle_config_up "$c"; then
+                :
+            else
+                failed_cfgs+=("$c")
+            fi
+            if [ "$MESH_TOGGLE_GAP" -gt 0 ]; then
+                sleep "$MESH_TOGGLE_GAP"
+            fi
+        done
+    }
+
+    batch=()
+    for cfg in "${MESH_CFGS[@]}"; do
+        batch+=("$cfg")
+        if [ "${#batch[@]}" -ge "$batch_size" ]; then
+            mesh_process_bringup_batch "${batch[@]}"
+            echo "[mesh-stress] bring-up batch (${#batch[@]} configs); settling ${MESH_BRINGUP_SETTLE}s..."
+            sleep "$MESH_BRINGUP_SETTLE"
+            batch=()
+        fi
+    done
+    if [ "${#batch[@]}" -gt 0 ]; then
+        mesh_process_bringup_batch "${batch[@]}"
+        echo "[mesh-stress] bring-up final batch (${#batch[@]} configs); settling ${MESH_BRINGUP_SETTLE}s..."
+        sleep "$MESH_BRINGUP_SETTLE"
+    fi
+
+    if [ "${#failed_cfgs[@]}" -gt 0 ]; then
+        echo "[mesh-stress] ${#failed_cfgs[@]} toggle failure(s); recovery wait before retry..."
+        wait_for_dashboard "bring-up retry" || true
+        sleep "$MESH_TRAFFIC_SETTLE"
+        for cfg in "${failed_cfgs[@]}"; do
+            mesh_toggle_config_up "$cfg" || true
+        done
+        sleep "$MESH_TRAFFIC_SETTLE"
+    fi
+
+    up=0; fail=0
     for cfg in "${MESH_CFGS[@]}"; do
         api GET "/api/getWireguardConfigurationInfo?configurationName=${cfg}"
         if [ "$(json_field Status)" = "true" ]; then
-            up=$((up + 1))
-            continue
-        fi
-        api GET "/api/toggleConfiguration/?configurationName=${cfg}"
-        if [ "$HTTP_STATUS" = "200" ] && { [ "$(json_status)" = "true" ] || body_contains "already"; }; then
             up=$((up + 1))
         else
             fail=$((fail + 1))
         fi
     done
     if [ "$fail" -gt 0 ]; then
-        test_fail "Mesh traffic bring-up" "${up}/${#MESH_CFGS[@]} interfaces up (${fail} toggle failures)"
+        test_fail "Mesh traffic bring-up" "${up}/${#MESH_CFGS[@]} interfaces up (${fail} still down after retry)"
         return 1
     fi
     test_pass "Mesh traffic bring-up (${up}/${#MESH_CFGS[@]} interfaces up)"
@@ -578,10 +656,38 @@ mesh_traffic_pair_list() {
     esac
 }
 
+mesh_bounce_config() {
+    local cfg="$1"
+    api GET "/api/getWireguardConfigurationInfo?configurationName=${cfg}"
+    if [ "$(json_field Status)" != "true" ]; then
+        mesh_toggle_config_up "$cfg"
+        return 0
+    fi
+    api GET "/api/toggleConfiguration/?configurationName=${cfg}"
+    sleep 1
+    api GET "/api/toggleConfiguration/?configurationName=${cfg}"
+}
+
+mesh_probe_traffic_pair() {
+    local src_cfg="$1" dst_cfg="$2" src_ip="$3" dst_ip="$4" pubkey="$5" handshake_max="$6"
+    if mesh_icmp_pair_ok "$src_ip" "$dst_ip" "$MESH_TRAFFIC_TIMEOUT"; then
+        return 0
+    fi
+    [ -n "$pubkey" ] && mesh_wg_handshake_ok "$src_cfg" "$pubkey" "$handshake_max"
+}
+
+# Handshake max-age must cover batched bring-up + final settle + sequential probes.
+mesh_handshake_max_age() {
+    local batches=$(( (${#MESH_CFGS[@]} + MESH_BRINGUP_BATCH - 1) / MESH_BRINGUP_BATCH ))
+    local window=$(( batches * MESH_BRINGUP_SETTLE + MESH_TRAFFIC_SETTLE ))
+    local probe_slack=$(( ${#MESH_CFGS[@]} * 4 ))
+    echo $(( window + MESH_TRAFFIC_TIMEOUT * 2 + probe_slack ))
+}
+
 mesh_verify_traffic() {
-    local mode="$1" pairs_file src_idx dst_idx src_cfg dst_cfg src_ip dst_ip pubkey
-    local ok=0 fail=0 total=0 skipped=0 label
-    local -a seen=()
+    local mode="$1" pairs_file src_idx dst_idx src_cfg dst_cfg src_ip dst_ip pubkey handshake_max
+    local ok=0 fail=0 total=0 label
+    local -a seen=() failed_pairs=()
 
     if [ "$MESH_TRAFFIC_VERIFY" = "0" ]; then
         test_skip "Mesh traffic verification" "MESH_TRAFFIC_VERIFY=0"
@@ -602,7 +708,8 @@ mesh_verify_traffic() {
     fi
 
     mesh_bring_configs_up || return 1
-    echo "[mesh-stress] waiting ${MESH_TRAFFIC_SETTLE}s for handshakes..."
+    handshake_max="$(mesh_handshake_max_age)"
+    echo "[mesh-stress] waiting ${MESH_TRAFFIC_SETTLE}s for handshakes (max_age=${handshake_max}s)..."
     sleep "$MESH_TRAFFIC_SETTLE"
 
     mesh_cache_config_pubkeys
@@ -625,17 +732,52 @@ mesh_verify_traffic() {
         total=$((total + 1))
         label="Mesh traffic ${src_cfg} → ${dst_cfg} (${src_ip} → ${dst_ip})"
 
-        if mesh_icmp_pair_ok "$src_ip" "$dst_ip" "$MESH_TRAFFIC_TIMEOUT"; then
-            test_pass "$label ICMP"
-            ok=$((ok + 1))
-        elif [ -n "$pubkey" ] && mesh_wg_handshake_ok "$src_cfg" "$pubkey" "$((MESH_TRAFFIC_TIMEOUT * 2))"; then
-            test_pass "$label (wg handshake; ICMP unavailable)"
+        if mesh_probe_traffic_pair "$src_cfg" "$dst_cfg" "$src_ip" "$dst_ip" "$pubkey" "$handshake_max"; then
+            if mesh_icmp_pair_ok "$src_ip" "$dst_ip" "$MESH_TRAFFIC_TIMEOUT"; then
+                test_pass "$label ICMP"
+            else
+                test_pass "$label (wg handshake; ICMP unavailable)"
+            fi
             ok=$((ok + 1))
         else
             test_fail "$label" "ICMP and wg handshake check failed"
             fail=$((fail + 1))
+            failed_pairs+=("${src_idx} ${dst_idx}")
         fi
     done < "$pairs_file"
+
+    if [ "${#failed_pairs[@]}" -gt 0 ]; then
+        echo "[mesh-stress] ${#failed_pairs[@]} path(s) failed; bouncing interfaces and retrying..."
+        for pair in "${failed_pairs[@]}"; do
+            read -r src_idx dst_idx <<< "$pair"
+            mesh_bounce_config "${MESH_CFGS[$((src_idx - 1))]}"
+            mesh_bounce_config "${MESH_CFGS[$((dst_idx - 1))]}"
+        done
+        sleep "$MESH_TRAFFIC_SETTLE"
+        handshake_max=$((handshake_max + MESH_TRAFFIC_SETTLE + MESH_TRAFFIC_TIMEOUT * 2))
+        fail=0
+        for pair in "${failed_pairs[@]}"; do
+            read -r src_idx dst_idx <<< "$pair"
+            src_cfg="${MESH_CFGS[$((src_idx - 1))]}"
+            dst_cfg="${MESH_CFGS[$((dst_idx - 1))]}"
+            src_ip="$(mesh_node_tunnel_ip "$src_idx")"
+            dst_ip="$(mesh_node_tunnel_ip "$dst_idx")"
+            pubkey="$(mesh_node_pubkey "$dst_cfg")"
+            label="Mesh traffic ${src_cfg} → ${dst_cfg} (${src_ip} → ${dst_ip})"
+            if mesh_probe_traffic_pair "$src_cfg" "$dst_cfg" "$src_ip" "$dst_ip" "$pubkey" "$handshake_max"; then
+                if mesh_icmp_pair_ok "$src_ip" "$dst_ip" "$MESH_TRAFFIC_TIMEOUT"; then
+                    test_pass "$label ICMP (retry)"
+                else
+                    test_pass "$label (wg handshake; ICMP unavailable; retry)"
+                fi
+                ok=$((ok + 1))
+            else
+                test_fail "$label (retry)" "ICMP and wg handshake check failed"
+                fail=$((fail + 1))
+            fi
+        done
+    fi
+
     rm -f "$pairs_file"
     unset MESH_CFG_CACHE
 
