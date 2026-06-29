@@ -66,8 +66,10 @@ bench_ensure_stack() {
     if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$WIREGATE_CONTAINER"; then
         compose_recreate_wiregate
     else
-        compose_up wiregate
+        # Match run_all_tests.sh: host health checks use the socat proxy on 6080.
+        compose_up redis postgres wiregate dashboard-proxy
     fi
+    compose up -d dashboard-proxy
     compose_wait_healthy "$(compose_health_wait_seconds "$mode")"
     rm -f "$COOKIE_FILE" "$CSRF_TOKEN_FILE"
     ensure_session || return 1
