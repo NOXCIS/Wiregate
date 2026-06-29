@@ -59,6 +59,10 @@ Example `config.toml` excerpt:
 
 Register with tag `docker` (GitLab group runner **51479162** on host `docker-ci`).
 
+Optional: enable `custom_build_dir` in `config.toml` if you want per-job `GIT_CLONE_PATH`.
+Otherwise CI uses a `pre_get_sources_script` hook to `chown` root-owned `configs/` left by
+Docker bind mounts before `git checkout`.
+
 Compose jobs use `resource_group: wiregate-host-docker` so only one stack runs at a
 time on the shared host (fixed `container_name` values in compose files).
 
