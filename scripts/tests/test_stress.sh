@@ -670,8 +670,10 @@ if require_dashboard "Peer-jobs preflight"; then
 
             # Parallel job-log reads (requestAll=false — recent slice; full-table dumps
             # exceed curl max-time once rounds×peers reaches hammer scale).
-            _stress_wait_job_logs "$jcfg" || true
-            parallel_jobs_log_reads "Peer-jobs round $jr parallel log reads" "$jcfg"
+            if [ -z "${STRESS_JOBS_LOG_ONLY_ROUND:-}" ] || [ "$jr" = "$STRESS_JOBS_LOG_ONLY_ROUND" ]; then
+                _stress_wait_job_logs "$jcfg" || true
+                parallel_jobs_log_reads "Peer-jobs round $jr parallel log reads" "$jcfg"
+            fi
         done
 
         # Delete every job created above, concurrently.  The delete route only
