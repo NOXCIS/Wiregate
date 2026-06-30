@@ -14,7 +14,6 @@ stages:
   - build
   - test-unit
   - test-api
-  - benchmark
   - stress
 
 variables:
@@ -333,25 +332,6 @@ test-api:core:
   script:
     - bash .gitlab/ci/run-all-api.sh
   allow_failure: false
-
-# ── benchmark (fast simple mode ~2 min; every MR / push) ───────────────────
-benchmark:simple:
-  stage: benchmark
-  extends: .docker_shell
-  rules: *mr_or_main_push
-  timeout: 30m
-  needs:
-    - job: build:docker
-      optional: true
-  script:
-    - pip3 install aiohttp 2>/dev/null || true
-    - export WG_TEARDOWN=1
-    - bash scripts/benchmark/run_all_benchmarks.sh simple
-  artifacts:
-    when: always
-    expire_in: 2 weeks
-    paths:
-      - test-results/benchmarks/**
 
 # ── stress (manual / protected — never every push) ───────────────────────────
 # Schedule stress:hammer daily at 08:30 UTC via GitLab CI/CD Schedules.

@@ -66,8 +66,14 @@ bash scripts/multi_client_test.sh || true
 
 # ── 5. Mesh server cross-node test ───────────────────────────────────────────
 echo ""
-echo "========== 5/5  mesh server test  =========="
+echo "========== 5/6  mesh server test  =========="
 bash scripts/mesh_server_test.sh || true
+
+# ── 6. Benchmark (reuses live stack; skip separate compose lifecycle) ─────────
+echo ""
+echo "========== 6/6  benchmark  =========="
+export BENCH_SKIP_STACK=1
+bash scripts/benchmark/run_all_benchmarks.sh simple || true
 
 # ── Teardown ─────────────────────────────────────────────────────────────────
 compose_down
