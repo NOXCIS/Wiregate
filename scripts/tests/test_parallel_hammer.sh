@@ -101,7 +101,7 @@ for suite_base in "${PH_SUITE_ARRAY[@]}"; do
 
     runner_cookie="$runner_dir/cookies.txt"
     runner_csrf="$runner_dir/csrf_token.txt"
-    runner_log="$ROOT_DIR/test-results/logs/parallel_hammer_${suite_base}.log"
+    runner_log="${WG_TEST_RESULTS_DIR}/logs/parallel_hammer_${suite_base}.log"
     RUNNER_LOG["$suite_base"]="$runner_log"
 
     # Fire the suite in a background subshell with its own isolated session.
@@ -385,7 +385,7 @@ if [ ${#PH_FAILED_SUITES[@]} -gt 0 ]; then
         echo "  - $s"
     done
 fi
-echo "Per-runner logs: $ROOT_DIR/test-results/logs/parallel_hammer_*.log"
+echo "Per-runner logs: ${WG_TEST_RESULTS_DIR}/logs/parallel_hammer_*.log"
 echo "=========================================="
 echo ""
 
