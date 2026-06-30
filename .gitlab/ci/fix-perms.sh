@@ -1,7 +1,11 @@
 #!/bin/sh
 # Reclaim root/container-owned paths under a WireGate checkout (shell runner).
-# Safe to run before git fetch (pre_get_sources) or from the fix-perms job.
+# On SaaS runners without docker this is a no-op — root-owned files only happen
+# when containers write to host bind-mounts via the Docker socket.
 set -eu
+
+# Skip entirely when docker is unavailable (GitLab SaaS runners).
+command -v docker >/dev/null 2>&1 || exit 0
 
 fix_tree() {
   [ -d "$1" ] || return 0

@@ -1,6 +1,10 @@
 #!/bin/sh
 # Wait for Docker. Shell executors use the host socket; docker executor uses DinD.
+# On SaaS runners without Docker, this is a no-op.
 set -eu
+
+# Skip when docker is completely unavailable (GitLab SaaS runners).
+command -v docker >/dev/null 2>&1 || { echo "Docker not available — skipping compose setup."; exit 0; }
 
 if [ "${WG_CI_EXECUTOR:-shell}" = "shell" ] || [ -S /var/run/docker.sock ]; then
     echo "Shell executor: using host Docker socket."
