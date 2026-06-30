@@ -66,6 +66,7 @@ variables:
 
 # ── Shared compose base ──────────────────────────────────────────────
 .docker_shell:
+  tags: [$WG_CI_RUNNER_TAG]
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
     - sh .gitlab/ci/fix-perms.sh workspace
@@ -123,7 +124,7 @@ build:docker:
   rules: *mr_or_main_push
   timeout: 2h
   script:
-    - 'command -v docker >/dev/null 2>&1 || { echo "FAIL: Docker not available — this job requires a runner with docker/compose."; exit 1; }'
+    - 'command -v docker >/dev/null 2>&1 || { echo "Docker not available on this runner — build:docker requires a runner with docker/compose."; exit 1; }'
     - docker compose -f docker-compose.yml -f docker-compose.test.yml -f docker-compose.ci.yml build wiregate
     - docker images wiregate:prod --format 'table {{.Repository}}:{{.Tag}}\t{{.ID}}\t{{.Size}}' | head -5 || true
 
@@ -179,7 +180,7 @@ test-unit:frontend:
     - |
       if command -v node >/dev/null 2>&1; then
         corepack enable
-        cd Src/static/app && corepack prepare --activate
+        (cd Src/static/app && corepack prepare --activate)
         export PATH="${PNPM_HOME}:${PATH}"
         pnpm config set store-dir "${CI_PROJECT_DIR}/.pnpm-store"
       else
