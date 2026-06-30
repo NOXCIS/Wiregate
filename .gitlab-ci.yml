@@ -64,17 +64,9 @@ variables:
     }
     fix_tree "${CI_PROJECT_DIR:-}"
 
-# ── Shared shell-executor bases ──────────────────────────────────────────────
-# Base: host Docker access only (tags + workspace hygiene).  No compose
-# lifecycle, no serialization — use for Rust/frontend unit tests.
-.docker_host:
-
-# Compose stack jobs: extends .docker_host and adds resource_group serialization
-# + compose lifecycle (cleanup → docker-setup → prepare-env).
-.docker_compose:
-
+# ── Shared compose base ──────────────────────────────────────────────
+# Handles workspace hygiene, Docker setup, and compose stack lifecycle.
 .docker_shell:
-  extends: .docker_host
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
     - sh .gitlab/ci/fix-perms.sh workspace
@@ -85,7 +77,6 @@ variables:
 
 # Docker executor + DinD (set WG_CI_EXECUTOR=docker and change extends to .docker_dind).
 .docker_dind:
-  extends: .docker_compose
   image: docker:24-cli
   services:
     - name: docker:24-dind
@@ -139,7 +130,6 @@ build:docker:
 # ── test-unit ────────────────────────────────────────────────────────────────
 test-unit:rust:
   stage: test-unit
-  extends: .docker_host
   rules: *mr_or_main_push
   timeout: 45m
   cache:
