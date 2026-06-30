@@ -162,7 +162,6 @@ test-unit:rust:
   stage: test-unit
   extends: .docker_host
   rules: *mr_or_main_push
-  allow_failure: true
   timeout: 45m
   cache:
     key: "rust-${CI_COMMIT_REF_SLUG}"
@@ -195,7 +194,6 @@ test-unit:frontend:
   tags:
     - $WG_CI_RUNNER_TAG
   rules: *mr_or_main_push
-  allow_failure: true
   timeout: 30m
   cache:
     key: "frontend-${CI_COMMIT_REF_SLUG}"
@@ -236,7 +234,6 @@ test-unit:traffic-weir:
     - $WG_CI_RUNNER_TAG
   rules: *mr_or_main_push
   needs: [fix-perms]
-  allow_failure: true
   timeout: 30m
   cache:
     key: "rust-traffic-weir-${CI_COMMIT_REF_SLUG}"
@@ -263,7 +260,6 @@ test-unit:traffic-weir-coverage:
     - $WG_CI_RUNNER_TAG
   rules: *mr_or_main_push
   needs: [fix-perms]
-  allow_failure: true
   timeout: 30m
   cache:
     key: "rust-traffic-weir-${CI_COMMIT_REF_SLUG}"
@@ -296,7 +292,6 @@ test-unit:traffic-weir-build:
     - $WG_CI_RUNNER_TAG
   rules: *mr_or_main_push
   needs: [fix-perms]
-  allow_failure: true
   timeout: 30m
   cache:
     key: "rust-traffic-weir-${CI_COMMIT_REF_SLUG}"
@@ -337,14 +332,13 @@ test-api:simple:
     - bash .gitlab/ci/run-api-tests.sh simple
   allow_failure: false
 
-# ── test-api-scale (every MR / push; allow_failure) ─────────────────────────
+# ── test-api-scale (every MR / push) ─────────────────────────────────────────
 test-api:scale:
   stage: test-api-scale
   extends:
     - .docker_shell
     - .test_artifacts
   rules: *mr_or_main_push
-  allow_failure: true
   timeout: 2h 30m
   needs:
     - job: build:docker
@@ -359,7 +353,6 @@ test-api:integration:
     - .docker_shell
     - .test_artifacts
   rules: *mr_or_main_push
-  allow_failure: true
   timeout: 1h
   needs:
     - job: build:docker
@@ -374,7 +367,6 @@ test-api:multi-client:
     - .docker_shell
     - .test_artifacts
   rules: *mr_or_main_push
-  allow_failure: true
   timeout: 1h
   needs:
     - job: build:docker
@@ -389,7 +381,6 @@ test-api:mesh-server:
     - .docker_shell
     - .test_artifacts
   rules: *mr_or_main_push
-  allow_failure: true
   timeout: 1h
   needs:
     - job: build:docker
@@ -404,7 +395,6 @@ benchmark:simple:
   stage: benchmark
   extends: .docker_shell
   rules: *mr_or_main_push
-  allow_failure: true
   timeout: 30m
   needs:
     - job: build:docker
