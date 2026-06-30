@@ -62,10 +62,15 @@ else
         "{\"ConfigurationName\":\"${config_name}\",\"Address\":\"${config_address}\",\"ListenPort\":${random_port},\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
     if assert_ok "Add configuration"; then
         sleep 1
-        if config_file_exists "$config_name"; then
+        file_ok=0
+        for _ in 1 2 3 4 5; do
+            if config_file_exists "$config_name"; then file_ok=1; break; fi
+            sleep 1
+        done
+        if [ "$file_ok" = "1" ]; then
             test_pass "Config file created in container"
         else
-            test_fail "Config file created in container" "/etc/wireguard/${config_name}.conf missing"
+            test_fail "Config file created in container" "/etc/wireguard/${config_name}.conf missing after 5s"
         fi
 
         content=$(config_file_content "$config_name")

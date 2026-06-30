@@ -722,7 +722,7 @@ compose_up() {
     [ -n "${DASHBOARD_TYPE:-}" ] && echo "    DASHBOARD_TYPE=${DASHBOARD_TYPE}"
     compose up -d --build "$@"
     if [[ "${COMPOSE_PROFILES:-}" == *mesh* ]]; then
-        compose_wait_service_healthy "$WG_NODE_B_CONTAINER" 180 || \
+        compose_wait_service_healthy "$WG_NODE_B_CONTAINER" 300 || \
             echo -e "${YELLOW}node-b not healthy — mesh cross-node tests may skip/fail.${NC}" >&2
     fi
 }

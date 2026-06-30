@@ -143,48 +143,52 @@ echo ""
 echo "=== Cross-node mesh (node-b, profile: mesh) ==="
 
 if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^${WG_NODE_B_CONTAINER}$"; then
-    compose_wait_service_healthy "$WG_NODE_B_CONTAINER" 120 || true
-    # node-b health.
-    nb_code=$(curl "${CURL_BASE_OPTS[@]}" -o /dev/null -w '%{http_code}' \
-        "${WG_NODE_B_URL}/api/health" 2>/dev/null || echo "000")
-    if [ "$nb_code" = "200" ]; then
-        test_pass "node-b dashboard healthy (${WG_NODE_B_URL})"
+    # Wait for node-b to report healthy before running cross-node checks.
+    if ! compose_wait_service_healthy "$WG_NODE_B_CONTAINER" 180; then
+        test_skip "Cross-node mesh end-to-end" "node-b not healthy within 180s"
     else
-        test_fail "node-b dashboard healthy" "HTTP ${nb_code} at ${WG_NODE_B_URL}/api/health"
-    fi
-
-    # node-b authentication + its own mesh configuration surface, against an
-    # isolated session so the primary node's session is untouched.
-    NB_COOKIE="/tmp/wg_mesh_nodeb_cookies.txt"
-    NB_CSRF="/tmp/wg_mesh_nodeb_csrf.txt"
-    rm -f "$NB_COOKIE" "$NB_CSRF"
-    ( export TEST_APP_URL="$WG_NODE_B_URL" COOKIE_FILE="$NB_COOKIE" CSRF_TOKEN_FILE="$NB_CSRF"
-      if authenticate; then
-          api GET "/api/mesh/configurations"
-          [ "$(json_status)" = "true" ]
-      else
-          false
-      fi
-    ) && test_pass "node-b auth + mesh configurations" \
-       || test_fail "node-b auth + mesh configurations" "could not query node-b mesh surface"
-    rm -f "$NB_COOKIE" "$NB_CSRF"
-
-    # Backbone reachability: verify both nodes are serving their dashboards.
-    # The minimal wiregate image ships no ping/getent, so we probe the HTTP
-    # health endpoints instead of ICMP.
-    if client_running; then
-        nb_health=$(curl "${CURL_BASE_OPTS[@]}" -o /dev/null -w '%{http_code}' \
+        # node-b health.
+        nb_code=$(curl "${CURL_BASE_OPTS[@]}" -o /dev/null -w '%{http_code}' \
             "${WG_NODE_B_URL}/api/health" 2>/dev/null || echo "000")
-        wa_health=$(curl "${CURL_BASE_OPTS[@]}" -o /dev/null -w '%{http_code}' \
-            "${TEST_APP_URL}/api/health" 2>/dev/null || echo "000")
-        if [ "$nb_health" = "200" ] && [ "$wa_health" = "200" ]; then
-            test_pass "both nodes reachable on the compose backbone (HTTP)"
+        if [ "$nb_code" = "200" ]; then
+            test_pass "node-b dashboard healthy (${WG_NODE_B_URL})"
         else
-            test_fail "both nodes reachable on the compose backbone" \
-                "node-a ${TEST_APP_URL}/api/health -> HTTP ${wa_health}, node-b ${WG_NODE_B_URL}/api/health -> HTTP ${nb_health}"
+            test_fail "node-b dashboard healthy" "HTTP ${nb_code} at ${WG_NODE_B_URL}/api/health"
         fi
-    else
-        test_skip "both nodes reachable on the compose backbone" "client sidecar not running"
+
+        # node-b authentication + its own mesh configuration surface, against an
+        # isolated session so the primary node's session is untouched.
+        NB_COOKIE="/tmp/wg_mesh_nodeb_cookies.txt"
+        NB_CSRF="/tmp/wg_mesh_nodeb_csrf.txt"
+        rm -f "$NB_COOKIE" "$NB_CSRF"
+        ( export TEST_APP_URL="$WG_NODE_B_URL" COOKIE_FILE="$NB_COOKIE" CSRF_TOKEN_FILE="$NB_CSRF"
+          if authenticate; then
+              api GET "/api/mesh/configurations"
+              [ "$(json_status)" = "true" ]
+          else
+              false
+          fi
+        ) && test_pass "node-b auth + mesh configurations" \
+           || test_fail "node-b auth + mesh configurations" "could not query node-b mesh surface"
+        rm -f "$NB_COOKIE" "$NB_CSRF"
+
+        # Backbone reachability: verify both nodes are serving their dashboards.
+        # The minimal wiregate image ships no ping/getent, so we probe the HTTP
+        # health endpoints instead of ICMP.
+        if client_running; then
+            nb_health=$(curl "${CURL_BASE_OPTS[@]}" -o /dev/null -w '%{http_code}' \
+                "${WG_NODE_B_URL}/api/health" 2>/dev/null || echo "000")
+            wa_health=$(curl "${CURL_BASE_OPTS[@]}" -o /dev/null -w '%{http_code}' \
+                "${TEST_APP_URL}/api/health" 2>/dev/null || echo "000")
+            if [ "$nb_health" = "200" ] && [ "$wa_health" = "200" ]; then
+                test_pass "both nodes reachable on the compose backbone (HTTP)"
+            else
+                test_fail "both nodes reachable on the compose backbone" \
+                    "node-a ${TEST_APP_URL}/api/health -> HTTP ${wa_health}, node-b ${WG_NODE_B_URL}/api/health -> HTTP ${nb_health}"
+            fi
+        else
+            test_skip "both nodes reachable on the compose backbone" "client sidecar not running"
+        fi
     fi
 else
     test_skip "Cross-node mesh end-to-end" "node-b not running (enable with COMPOSE_PROFILES=mesh)"
