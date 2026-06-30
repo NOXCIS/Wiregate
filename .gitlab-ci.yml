@@ -132,7 +132,9 @@ build:docker:
 
 # ── test-unit ────────────────────────────────────────────────────────────────
 test-unit:rust:
+  needs: []
   stage: test-unit
+  needs: []
   rules: *mr_or_main_push
   timeout: 45m
   cache:
@@ -161,6 +163,7 @@ test-unit:rust:
       - test-results/logs/rust.log
 
 test-unit:frontend:
+  needs: []
   stage: test-unit
   image: node:iron-alpine3.23
   rules: *mr_or_main_push
@@ -199,6 +202,7 @@ test-unit:frontend:
 
 # ── test-unit: traffic-weir Rust crate (shell runner — Rust installed on host) ──
 test-unit:traffic-weir:
+  needs: []
   stage: test-unit
   rules: *mr_or_main_push
   timeout: 30m
@@ -222,6 +226,7 @@ test-unit:traffic-weir:
     - bash scripts/tests/traffic_weir/run-all-tests.sh
 
 test-unit:traffic-weir-coverage:
+  needs: []
   stage: test-unit
   rules: *mr_or_main_push
   timeout: 30m
@@ -251,6 +256,7 @@ test-unit:traffic-weir-coverage:
       - scripts/tests/traffic_weir/coverage_reports/
 
 test-unit:traffic-weir-build:
+  needs: []
   stage: test-unit
   rules: *mr_or_main_push
   timeout: 30m
