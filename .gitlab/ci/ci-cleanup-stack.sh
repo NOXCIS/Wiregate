@@ -6,6 +6,9 @@ if [ -z "${CI:-}" ]; then
     exit 0
 fi
 
+# Docker is required for cleanup; skip on SaaS runners.
+command -v docker >/dev/null 2>&1 || { echo "Docker not available — skipping cleanup."; exit 0; }
+
 echo "Cleaning stale WireGate CI containers..."
 
 docker rm -f \
