@@ -46,7 +46,7 @@ echo ""
 # ── Always create our own isolated configuration ─────────────────────────────
 created_config=0
 test_config_name="TPJ_$(date +%s | cut -c6-)"
-random_octet=$(( $(date +%s) % 255 ))
+random_octet=$(test_random_subnet_octet)
 api POST "/api/addConfiguration" \
     "{\"ConfigurationName\":\"${test_config_name}\",\"Address\":\"10.${random_octet}.0.1/24\",\"ListenPort\":$(( 52800 + (RANDOM % 800) )),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
 if [ "$HTTP_STATUS" = "200" ] && [ "$(json_status)" = "true" ]; then

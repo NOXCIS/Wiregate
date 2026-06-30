@@ -54,7 +54,7 @@ elif ! container_exec "[ -d /etc/wireguard ]"; then
     test_skip "Add configuration" "/etc/wireguard not available in container"
 else
     config_name="TC_$(date +%s | cut -c6-)"
-    random_octet=$(( $(date +%s) % 255 ))
+    random_octet=$(test_random_subnet_octet)
     config_address="10.${random_octet}.0.1/24"
     random_port=$(( 51820 + (RANDOM % 1000) ))
 

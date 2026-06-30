@@ -816,7 +816,8 @@ compose_down() {
 # callers can construct e.g. "10.${octet}.0.1/24".
 test_random_subnet_octet() {
     local max="${1:-254}"
-    echo $(( 1 + (RANDOM % max) ))
+    # BASHPID differs per parallel subshell; avoids $(date +%s) collisions in PH runners.
+    echo $(( 1 + ( (RANDOM + BASHPID) % max ) ))
 }
 
 # ── WireGuard client sidecar helpers (docker exec into wiregate-test-client) ──
