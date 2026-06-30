@@ -9,7 +9,6 @@
 # never on every push. See Docs/CI.md for the local-script mapping.
 
 stages:
-  - pre
   - lint
   - build
   - test-unit
@@ -84,6 +83,7 @@ variables:
   extends: .docker_host
   resource_group: wiregate-host-docker
   before_script:
+    - sh .gitlab/ci/fix-perms.sh workspace
     - chmod +x .gitlab/ci/*.sh scripts/tests/*.sh scripts/*.sh scripts/benchmark/*.sh
     - sh .gitlab/ci/ci-cleanup-stack.sh
     - sh .gitlab/ci/docker-setup.sh
@@ -114,21 +114,11 @@ variables:
       - test-results/**/*.json
       - test-results/**/logs/**
 
-# ── pre (shell runner workspace hygiene) ───────────────────────────────────────
-fix-perms:
-  stage: pre
-  tags:
-    - $WG_CI_RUNNER_TAG
-  rules: *mr_or_main_push
-  hooks:
-    pre_get_sources_script: *fix_tree_pre_get_sources
-  script:
-    - sh .gitlab/ci/fix-perms.sh all
+# ── pre — none (workspace hygiene is in .docker_shell before_script) ─────────
 
 # ── lint ─────────────────────────────────────────────────────────────────────
 lint:syntax:
   stage: lint
-  needs: [fix-perms]
   image: python:3.12-slim
   tags:
     - $WG_CI_RUNNER_TAG
@@ -148,7 +138,6 @@ lint:syntax:
 build:docker:
   stage: build
   extends: .docker_shell
-  needs: [fix-perms]
   rules: *mr_or_main_push
   timeout: 2h
   script:
@@ -231,7 +220,6 @@ test-unit:traffic-weir:
   tags:
     - $WG_CI_RUNNER_TAG
   rules: *mr_or_main_push
-  needs: [fix-perms]
   timeout: 30m
   cache:
     key: "rust-traffic-weir-${CI_COMMIT_REF_SLUG}"
@@ -257,7 +245,6 @@ test-unit:traffic-weir-coverage:
   tags:
     - $WG_CI_RUNNER_TAG
   rules: *mr_or_main_push
-  needs: [fix-perms]
   timeout: 30m
   cache:
     key: "rust-traffic-weir-${CI_COMMIT_REF_SLUG}"
@@ -289,7 +276,6 @@ test-unit:traffic-weir-build:
   tags:
     - $WG_CI_RUNNER_TAG
   rules: *mr_or_main_push
-  needs: [fix-perms]
   timeout: 30m
   cache:
     key: "rust-traffic-weir-${CI_COMMIT_REF_SLUG}"
