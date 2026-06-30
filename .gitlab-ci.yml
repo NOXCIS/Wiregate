@@ -175,7 +175,8 @@ test-unit:frontend:
     CI_DEPS: bash
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
-    - corepack enable && corepack prepare --activate 2>/dev/null || true
+    - corepack enable
+    - cd Src/static/app && corepack prepare --activate
     - export PATH="${PNPM_HOME}:${PATH}"
     - pnpm config set store-dir "${CI_PROJECT_DIR}/.pnpm-store"
     - chmod +x scripts/tests/test_frontend.sh
