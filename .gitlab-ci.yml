@@ -123,6 +123,7 @@ build:docker:
   rules: *mr_or_main_push
   timeout: 2h
   script:
+    - command -v docker >/dev/null 2>&1 || { echo "FAIL: Docker not available — this job requires a runner with docker/compose."; exit 1; }
     - docker compose -f docker-compose.yml -f docker-compose.test.yml -f docker-compose.ci.yml build wiregate
     - docker images wiregate:prod --format 'table {{.Repository}}:{{.Tag}}\t{{.ID}}\t{{.Size}}' | head -5 || true
 
@@ -175,10 +176,15 @@ test-unit:frontend:
     CI_DEPS: bash
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
-    - corepack enable
-    - cd Src/static/app && corepack prepare --activate
-    - export PATH="${PNPM_HOME}:${PATH}"
-    - pnpm config set store-dir "${CI_PROJECT_DIR}/.pnpm-store"
+    - |
+      if command -v node >/dev/null 2>&1; then
+        corepack enable
+        cd Src/static/app && corepack prepare --activate
+        export PATH="${PNPM_HOME}:${PATH}"
+        pnpm config set store-dir "${CI_PROJECT_DIR}/.pnpm-store"
+      else
+        echo "Node.js not available — frontend test script will skip gracefully."
+      fi
     - chmod +x scripts/tests/test_frontend.sh
   script:
     - export WG_TEST_RESULTS_DIR="${CI_PROJECT_DIR}/test-results"
