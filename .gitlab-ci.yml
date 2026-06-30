@@ -83,6 +83,7 @@ variables:
   extends: .docker_host
   resource_group: wiregate-host-docker
   before_script:
+    - sh .gitlab/ci/install-ci-deps.sh
     - sh .gitlab/ci/fix-perms.sh workspace
     - chmod +x .gitlab/ci/*.sh scripts/tests/*.sh scripts/*.sh scripts/benchmark/*.sh
     - sh .gitlab/ci/ci-cleanup-stack.sh
