@@ -265,7 +265,7 @@ for suite_base in "${PH_SUITE_ARRAY[@]}"; do
         misc)              KNOWN_PREFIXES+=("TM_") ;;
         observability)     KNOWN_PREFIXES+=("TO_") ;;
         sse)               KNOWN_PREFIXES+=("TSSE_") ;;
-        mesh)              KNOWN_PREFIXES+=("MA") ;;  # MA78480 etc
+        mesh)              KNOWN_PREFIXES+=("mesh_a") ;;
         awg)               KNOWN_PREFIXES+=("TAWG_") ;;
         cps|welcome)       ;;  # read-only, no configs created
     esac
@@ -322,7 +322,7 @@ for suite_base in "${PH_SUITE_ARRAY[@]}"; do
         misc)              my_prefix="TM_" ;;
         observability)     my_prefix="TO_" ;;
         sse)               my_prefix="TSSE_" ;;
-        mesh)              my_prefix="MA" ;;
+        mesh)              my_prefix="mesh_a" ;;
         awg)               my_prefix="TAWG_" ;;
         *)                 continue ;;  # read-only suites have no prefix
     esac

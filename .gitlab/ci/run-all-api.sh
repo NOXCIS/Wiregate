@@ -5,12 +5,12 @@
 # multi-client, mesh-server) that each did their own compose up/down.
 # One shared stack reduces Docker churn and eliminates inter-job
 # state conflicts on the shared shell runner.
-set -euo pipefail
+set -uo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 
-bash .gitlab/ci/prepare-env.sh
+bash .gitlab/ci/prepare-env.sh || { echo "FAILED: prepare-env.sh" >&2; exit 1; }
 
 export WG_SKIP_UNIT=1
 export WG_RUN_STRESS=0
@@ -19,7 +19,10 @@ export TEST_INFRA=1
 export COMPOSE_PROFILES=mesh
 export WG_TEARDOWN=1
 
-source scripts/test_helpers.sh
+# shellcheck source=../../scripts/test_helpers.sh
+source scripts/test_helpers.sh || { echo "FAILED: source test_helpers.sh" >&2; exit 1; }
+
+FAILED=0
 
 # ── Single stack bring-up for all suites ─────────────────────────────────────
 # COMPOSE_PROFILES=mesh adds wiregate-node-b; test-client sidecar is always
@@ -35,48 +38,68 @@ compose_wait_service_healthy "$WG_NODE_B_CONTAINER" 180 || \
 
 rm -f "$COOKIE_FILE" "$CSRF_TOKEN_FILE"
 authenticate || { echo "Authentication failed" >&2; exit 1; }
-export NO_LIFECYCLE=1
 
 # ── 1. Quick smoke test (integration) ────────────────────────────────────────
 echo ""
-echo "========== 1/5  integration smoke  =========="
-bash scripts/integration_test.sh || true
+echo "========== 1/6  integration smoke  =========="
+bash scripts/integration_test.sh || { echo "FAILED: integration smoke" >&2; FAILED=$((FAILED + 1)); }
 
 # ── 2. Full API suite — simple mode ──────────────────────────────────────────
 echo ""
-echo "========== 2/5  API suites (simple mode)  =========="
+echo "========== 2/6  API suites (simple mode)  =========="
 export WG_DASHBOARD_MODES=simple
 export WG_TEARDOWN=0   # don't tear down between modes
-bash scripts/tests/run_all_tests.sh || true
+bash scripts/tests/run_all_tests.sh || { echo "FAILED: API suites (simple mode)" >&2; FAILED=$((FAILED + 1)); }
 
 # ── 3. Full API suite — scale mode (recreates wiregate) ──────────────────────
 echo ""
-echo "========== 3/5  API suites (scale mode)  =========="
+echo "========== 3/6  API suites (scale mode)  =========="
 export WG_DASHBOARD_MODES=scale
-bash scripts/tests/run_all_tests.sh || true
+export DASHBOARD_TYPE=scale
+export NO_LIFECYCLE=1
+export WG_TEARDOWN=0
+# Switch the stack from simple to scale mode (recreates wiregate with DASHBOARD_TYPE=scale).
+compose_recreate_wiregate
+if ! compose_wait_healthy "$(compose_health_wait_seconds scale)"; then
+    compose logs --tail 60 wiregate >&2 || true
+    echo "FAILED: scale mode health check" >&2
+    FAILED=$((FAILED + 1))
+fi
+rm -f "$COOKIE_FILE" "$CSRF_TOKEN_FILE"
+authenticate 2>/dev/null || { echo "FAILED: re-auth for scale mode" >&2; FAILED=$((FAILED + 1)); }
+bash scripts/tests/run_all_tests.sh || { echo "FAILED: API suites (scale mode)" >&2; FAILED=$((FAILED + 1)); }
 
 # Re-authenticate after mode switch may have invalidated session.
-authenticate 2>/dev/null || { echo "Re-auth failed" >&2; exit 1; }
+authenticate 2>/dev/null || { echo "Re-auth failed after scale mode" >&2; FAILED=$((FAILED + 1)); }
 
 # ── 4. Multi-client tunnel test ──────────────────────────────────────────────
 echo ""
-echo "========== 4/5  multi-client tunnel test  =========="
+echo "========== 4/6  multi-client tunnel test  =========="
 export WG_TEARDOWN=0
-bash scripts/multi_client_test.sh || true
+export NO_LIFECYCLE=1
+bash scripts/multi_client_test.sh || { echo "FAILED: multi-client tunnel test" >&2; FAILED=$((FAILED + 1)); }
 
 # ── 5. Mesh server cross-node test ───────────────────────────────────────────
 echo ""
 echo "========== 5/6  mesh server test  =========="
-bash scripts/mesh_server_test.sh || true
+export NO_LIFECYCLE=1
+bash scripts/mesh_server_test.sh || { echo "FAILED: mesh server test" >&2; FAILED=$((FAILED + 1)); }
 
 # ── 6. Benchmark (reuses live stack; skip separate compose lifecycle) ─────────
 echo ""
 echo "========== 6/6  benchmark  =========="
+export NO_LIFECYCLE=1
 export BENCH_SKIP_STACK=1
-bash scripts/benchmark/run_all_benchmarks.sh simple || true
+bash scripts/benchmark/run_all_benchmarks.sh simple || { echo "FAILED: benchmark" >&2; FAILED=$((FAILED + 1)); }
 
 # ── Teardown ─────────────────────────────────────────────────────────────────
 compose_down
 
 echo ""
+if [ "$FAILED" -gt 0 ]; then
+    echo -e "${RED}${FAILED} test suite(s) failed${NC}"
+else
+    echo -e "${GREEN}All test suites passed${NC}"
+fi
 echo "Consolidated API run complete."
+exit "$FAILED"
