@@ -27,7 +27,8 @@ if [ ! -f configs/ssl/cert.pem ] || [ ! -f configs/ssl/key.pem ]; then
 fi
 
 # Seed the CI named SSL volume (docker-compose.ci.yml) from host-generated certs.
-if [ -n "${CI:-}" ] && [ -f docker-compose.ci.yml ]; then
+# Skip when docker is unavailable (GitLab SaaS runners).
+if [ -n "${CI:-}" ] && [ -f docker-compose.ci.yml ] && command -v docker >/dev/null 2>&1; then
     ssl_vol="$(basename "$(pwd)" | tr '[:upper:]' '[:lower:]')_ci_ssl"
     docker volume create "$ssl_vol" 2>/dev/null || true
     docker run --rm -v "${ssl_vol}:/ssl" -v "$(pwd)/configs/ssl:/src:ro" alpine \
