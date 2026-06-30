@@ -179,13 +179,7 @@ test-unit:frontend:
     CI_DEPS: bash
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
-    - |
-      if [ "${WG_CI_EXECUTOR:-shell}" != "shell" ]; then
-        corepack enable && corepack prepare --activate
-      elif ! command -v node >/dev/null 2>&1; then
-        echo "SKIP: node not on shell runner — install node or set WG_CI_EXECUTOR=docker"
-        exit 0
-      fi
+    - corepack enable && corepack prepare --activate 2>/dev/null || true
     - export PATH="${PNPM_HOME}:${PATH}"
     - pnpm config set store-dir "${CI_PROJECT_DIR}/.pnpm-store"
     - chmod +x scripts/tests/test_frontend.sh
