@@ -261,7 +261,7 @@ test-unit:traffic-weir-coverage:
   stage: test-unit
   tags:
     - $WG_CI_RUNNER_TAG
-  rules: *schedule_or_manual
+  rules: *mr_or_main_push
   needs: [fix-perms]
   allow_failure: true
   timeout: 30m
@@ -289,7 +289,7 @@ test-unit:traffic-weir-build:
   stage: test-unit
   tags:
     - $WG_CI_RUNNER_TAG
-  rules: *schedule_or_manual
+  rules: *mr_or_main_push
   needs: [fix-perms]
   allow_failure: true
   timeout: 30m
@@ -327,22 +327,14 @@ test-api:simple:
     - bash .gitlab/ci/run-api-tests.sh simple
   allow_failure: false
 
-# ── test-api-scale (optional / manual on MR) ─────────────────────────────────
+# ── test-api-scale (every MR / push; allow_failure) ─────────────────────────
 test-api:scale:
   stage: test-api-scale
   extends:
     - .docker_shell
     - .test_artifacts
-  rules:
-    - if: $CI_PIPELINE_SOURCE == "schedule"
-      when: on_success
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-      when: manual
-      allow_failure: true
-    - if: $CI_COMMIT_BRANCH == "oxidized"
-      when: manual
-      allow_failure: true
-    - when: never
+  rules: *mr_or_main_push
+  allow_failure: true
   timeout: 2h 30m
   needs:
     - job: build:docker
@@ -350,13 +342,14 @@ test-api:scale:
   script:
     - bash .gitlab/ci/run-api-tests.sh scale
 
-# ── test-integration (E2E smoke / multi-client / mesh — manual) ────────────
+# ── test-integration (E2E smoke / multi-client / mesh — every MR / push) ─
 test-api:integration:
   stage: test-api-scale
   extends:
     - .docker_shell
     - .test_artifacts
-  rules: *protected_manual
+  rules: *mr_or_main_push
+  allow_failure: true
   timeout: 1h
   needs:
     - job: build:docker
@@ -371,7 +364,8 @@ test-api:multi-client:
   extends:
     - .docker_shell
     - .test_artifacts
-  rules: *protected_manual
+  rules: *mr_or_main_push
+  allow_failure: true
   timeout: 1h
   needs:
     - job: build:docker
@@ -386,7 +380,8 @@ test-api:mesh-server:
   extends:
     - .docker_shell
     - .test_artifacts
-  rules: *protected_manual
+  rules: *mr_or_main_push
+  allow_failure: true
   timeout: 1h
   needs:
     - job: build:docker
@@ -397,11 +392,12 @@ test-api:mesh-server:
     - export COMPOSE_PROFILES=mesh
     - bash scripts/mesh_server_test.sh
 
-# ── benchmark (fast simple mode ~2 min; scheduled or manual) ─────────────────
+# ── benchmark (fast simple mode ~2 min; every MR / push) ───────────────────
 benchmark:simple:
   stage: benchmark
   extends: .docker_shell
-  rules: *schedule_or_manual
+  rules: *mr_or_main_push
+  allow_failure: true
   timeout: 30m
   needs:
     - job: build:docker

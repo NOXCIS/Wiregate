@@ -18,12 +18,12 @@ Project: [gitlab.com/Noxcis/Wiregate](https://gitlab.com/Noxcis/Wiregate)
 | **test-unit** | `test-unit:rust` | `bash scripts/tests/test_rust.sh` | Every MR / push |
 | **test-unit** | `test-unit:frontend` | `bash scripts/tests/test_frontend.sh` | Every MR / push |
 | **test-api** | `test-api:simple` | `WG_DASHBOARD_MODES=simple WG_SKIP_UNIT=1 WG_TEARDOWN=1 bash scripts/tests/run_all_tests.sh` | Every MR / push |
-| **test-api-scale** | `test-api:scale` | Same runner with `WG_DASHBOARD_MODES=scale` | Manual on MR; scheduled on `main` |
-| **benchmark** | `benchmark:simple` | `bash scripts/benchmark/run_all_benchmarks.sh simple` | Scheduled or **manual** (~2 min) |
+| **test-api-scale** | `test-api:scale` | Same runner with `WG_DASHBOARD_MODES=scale` | Every MR / push (`allow_failure: true`) |
+| **benchmark** | `benchmark:simple` | `bash scripts/benchmark/run_all_benchmarks.sh simple` | Every MR / push (`allow_failure: true`, ~2 min) |
 | **stress** | `stress:hammer` | `WG_RUN_STRESS=1 WG_SKIP_UNIT=1 bash scripts/tests/run_all_tests.sh` | **Manual only** (multi-hour at default tunables) |
 | **stress** | `stress:mesh` | `COMPOSE_PROFILES=mesh bash .gitlab/ci/run-mesh-stress.sh` | **Manual only** |
 
-Stress and benchmark jobs are **never** run automatically on every push.
+Only **stress** jobs (`stress:hammer`, `stress:mesh`) are manual; all other jobs run on every MR / push to `main` or `oxidized`.
 
 ---
 
@@ -159,7 +159,7 @@ Artifacts expire after one week (benchmarks: two weeks).
 ## Triggering manual jobs
 
 1. Open the pipeline for your branch or MR on GitLab.
-2. Click the **play** button on `test-api:scale`, `benchmark:simple`, `stress:hammer`, or `stress:mesh`.
+2. Click the **play** button on `stress:hammer` or `stress:mesh`.
 
 Hammer stress (`stress:hammer`) runs the full `test_stress.sh` suite via
 `WG_RUN_STRESS=1`. At default tunables this can take **hours**; use only on protected
