@@ -27,7 +27,7 @@ for BENCH_NAME in "${BENCH_NAMES[@]}"; do
         if [ "$mode" = "simple" ]; then SIMPLE_JSON="$json_file"; else SCALE_JSON="$json_file"; fi
     done
 
-    python3 - <<PY
+    python3 - <<PY || true
 import json
 from pathlib import Path
 

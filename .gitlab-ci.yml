@@ -410,6 +410,7 @@ benchmark:simple:
     - job: build:docker
       optional: true
   script:
+    - pip3 install aiohttp 2>/dev/null || true
     - export WG_TEARDOWN=1
     - bash scripts/benchmark/run_all_benchmarks.sh simple
   artifacts:
