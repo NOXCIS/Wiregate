@@ -1,0 +1,6 @@
+# Test torrc
+SocksPort 9050
+ClientTransportPlugin obfs4 exec /usr/local/bin/obfs4
+UseBridges 1
+Bridge obfs4 95.216.205.148:443 7E29ADE109E2C6A189C281A48CA07E5843CE6FF2 cert=uKreq8e6SUR/SycWDnMw3vTSH8xkWzImyWVhBqfdVN03JzFLfoogiQF1aWdxyn6bRvGqZA iat-mode=0 
+Bridge obfs4 194.32.173.216:3052 AD26290480151BAA4A8F695C11BD7B141284B691 cert=iohB8SdMNEkqxItwuRi78F/AFczuTUPC7C+2cfh81PN/yhWE/NQci7RW8VLMZwLPfK1dYg iat-mode=0 

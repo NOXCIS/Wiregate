@@ -720,7 +720,12 @@ compose() {
 compose_up() {
     echo "=== Bringing up live WireGate stack (docker compose) ==="
     [ -n "${DASHBOARD_TYPE:-}" ] && echo "    DASHBOARD_TYPE=${DASHBOARD_TYPE}"
-    compose up -d --build "$@"
+    # In CI the image was pre-built by build:docker — skip redundant rebuild.
+    if [ -n "${CI:-}" ] && docker images -q wiregate:prod >/dev/null 2>&1; then
+        compose up -d "$@"
+    else
+        compose up -d --build "$@"
+    fi
     if [[ "${COMPOSE_PROFILES:-}" == *mesh* ]]; then
         compose_wait_service_healthy "$WG_NODE_B_CONTAINER" 300 || \
             echo -e "${YELLOW}node-b not healthy — mesh cross-node tests may skip/fail.${NC}" >&2

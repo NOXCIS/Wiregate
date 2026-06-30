@@ -1,0 +1,30 @@
+# Copy to torrc (gitignored) for ./configs/tor-staging compose mount.
+
+AutomapHostsOnResolve 1 
+
+VirtualAddrNetwork 10.192.0.0/10 
+
+MaxMemInQueues 128 MB 
+
+ControlPort 9051 
+
+CookieAuthentication 1
+
+CookieAuthFile /var/lib/tor/control_auth_cookie
+
+CookieAuthFileGroupReadable 1
+
+DataDirectoryGroupReadable 1
+
+Log notice file /var/log/tor/log 
+
+DataDirectory /var/lib/tor 
+
+TransPort 10.2.0.3:59040 IsolateClientAddr IsolateClientProtocol IsolateDestAddr IsolateDestPort 
+
+ClientTransportPlugin webtunnel exec /usr/local/bin/webtunnel 
+
+ExitNodes {ch} 
+
+Bridge webtunnel [2001:db8:4b07:feeb:5140:7bc5:498:7ef0]:443 1DCAC79A588BBA559925BCFE8C0984F576D42983 url=https://stop.rechts.jetzt/0T836FGJx31XeLrdIFMDsqb7 ver=0.0.3
+Bridge webtunnel [2001:db8:8c88:1b17:d7ae:cb68:f28e:e31c]:443 C115DAC2FE991CA25DDD43D7D4D398FEA9AA4C01 url=https://foglab.net/t9crLwo4LzFDWHdwcGf9gFrk ver=0.0.4
