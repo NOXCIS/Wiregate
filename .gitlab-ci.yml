@@ -125,7 +125,7 @@ build:docker:
   timeout: 2h
   script:
     - 'command -v docker >/dev/null 2>&1 || { echo "Docker not available on this runner — build:docker requires a runner with docker/compose."; exit 1; }'
-    - docker compose -f docker-compose.yml -f docker-compose.test.yml -f docker-compose.ci.yml build wiregate
+    - 'docker compose -f docker-compose.yml -f docker-compose.test.yml -f docker-compose.ci.yml build --progress=plain wiregate'
     - docker images wiregate:prod --format 'table {{.Repository}}:{{.Tag}}\t{{.ID}}\t{{.Size}}' | head -5 || true
 
 # ── test-unit ────────────────────────────────────────────────────────────────
