@@ -123,7 +123,7 @@ build:docker:
   rules: *mr_or_main_push
   timeout: 2h
   script:
-    - command -v docker >/dev/null 2>&1 || { echo "FAIL: Docker not available — this job requires a runner with docker/compose."; exit 1; }
+    - 'command -v docker >/dev/null 2>&1 || { echo "FAIL: Docker not available — this job requires a runner with docker/compose."; exit 1; }'
     - docker compose -f docker-compose.yml -f docker-compose.test.yml -f docker-compose.ci.yml build wiregate
     - docker images wiregate:prod --format 'table {{.Repository}}:{{.Tag}}\t{{.ID}}\t{{.Size}}' | head -5 || true
 
