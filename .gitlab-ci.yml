@@ -68,16 +68,10 @@ variables:
 # Base: host Docker access only (tags + workspace hygiene).  No compose
 # lifecycle, no serialization — use for Rust/frontend unit tests.
 .docker_host:
-  tags:
-    - $WG_CI_RUNNER_TAG
-  hooks:
-    pre_get_sources_script: *fix_tree_pre_get_sources
 
 # Compose stack jobs: extends .docker_host and adds resource_group serialization
 # + compose lifecycle (cleanup → docker-setup → prepare-env).
 .docker_compose:
-  tags:
-    - $WG_CI_RUNNER_TAG
 
 .docker_shell:
   extends: .docker_host
@@ -120,8 +114,6 @@ variables:
 lint:syntax:
   stage: lint
   image: python:3.12-slim
-  tags:
-    - $WG_CI_RUNNER_TAG
   rules: *mr_or_main_push
   before_script:
     - |
@@ -178,8 +170,6 @@ test-unit:rust:
 test-unit:frontend:
   stage: test-unit
   image: node:iron-alpine3.23
-  tags:
-    - $WG_CI_RUNNER_TAG
   rules: *mr_or_main_push
   timeout: 30m
   cache:
@@ -217,8 +207,6 @@ test-unit:frontend:
 # ── test-unit: traffic-weir Rust crate (shell runner — Rust installed on host) ──
 test-unit:traffic-weir:
   stage: test-unit
-  tags:
-    - $WG_CI_RUNNER_TAG
   rules: *mr_or_main_push
   timeout: 30m
   cache:
@@ -242,8 +230,6 @@ test-unit:traffic-weir:
 
 test-unit:traffic-weir-coverage:
   stage: test-unit
-  tags:
-    - $WG_CI_RUNNER_TAG
   rules: *mr_or_main_push
   timeout: 30m
   cache:
@@ -273,8 +259,6 @@ test-unit:traffic-weir-coverage:
 
 test-unit:traffic-weir-build:
   stage: test-unit
-  tags:
-    - $WG_CI_RUNNER_TAG
   rules: *mr_or_main_push
   timeout: 30m
   cache:
