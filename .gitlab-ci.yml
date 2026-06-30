@@ -64,9 +64,12 @@ variables:
     }
     fix_tree "${CI_PROJECT_DIR:-}"
 
-# ── Shared compose base ──────────────────────────────────────────────
-# Handles workspace hygiene, Docker setup, and compose stack lifecycle.
+# ── Shared compose base (requires self-hosted Docker runner) ──────────
+# These jobs need host Docker access.  Set WG_CI_RUNNER_TAG in CI/CD
+# Variables to match your self-hosted runner's tag (e.g. "docker").
 .docker_shell:
+  tags:
+    - ${WG_CI_RUNNER_TAG:-docker}
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
     - sh .gitlab/ci/fix-perms.sh workspace
