@@ -410,12 +410,19 @@ benchmark:simple:
       - test-results/benchmarks/**
 
 # ── stress (manual / protected — never every push) ───────────────────────────
+# Schedule stress:hammer daily at 08:30 UTC via GitLab CI/CD Schedules.
+# This window follows docker-wireguard (08:06) and precedes active dev
+# hours (09:00+).  The shared shell runner (resource_group) serializes
+# compose jobs, so hammer must run when no other pipeline needs the host.
 stress:hammer:
   stage: stress
   extends:
     - .docker_shell
     - .test_artifacts
-  rules: *protected_manual
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - when: manual
+      allow_failure: true
   timeout: 6h
   needs:
     - job: build:docker
@@ -423,12 +430,13 @@ stress:hammer:
   script:
     - bash .gitlab/ci/run-stress-hammer.sh
 
+# mesh stress is lightweight (~2–5 min at 20 nodes) — run on every push.
 stress:mesh:
   stage: stress
   extends:
     - .docker_shell
     - .test_artifacts
-  rules: *protected_manual
+  rules: *mr_or_main_push
   timeout: 2h
   variables:
     COMPOSE_PROFILES: mesh
