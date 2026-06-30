@@ -313,6 +313,9 @@ run_mode_pass() {
     echo "Authenticated; session shared across suites for this mode."
     echo ""
 
+    # Stack is already up — tell child suites to skip lifecycle management.
+    export NO_LIFECYCLE=1
+
     local suite
     for suite in "${ORDERED_SUITES[@]}"; do
         run_suite "$suite" mode_ran mode_failed
