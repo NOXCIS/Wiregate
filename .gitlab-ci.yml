@@ -69,7 +69,7 @@ variables:
 # Variables to match your self-hosted runner's tag (e.g. "docker").
 .docker_shell:
   tags:
-    - ${WG_CI_RUNNER_TAG:-docker}
+    - $WG_CI_RUNNER_TAG
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
     - sh .gitlab/ci/fix-perms.sh workspace
