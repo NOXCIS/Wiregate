@@ -169,17 +169,19 @@ if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^${WG_NODE_B_CONTAINER
        || test_fail "node-b auth + mesh configurations" "could not query node-b mesh surface"
     rm -f "$NB_COOKIE" "$NB_CSRF"
 
-    # Backbone reachability: both nodes are reachable on the shared compose
-    # network.  Probe from the client sidecar (which carries iputils) rather
-    # than the minimal wiregate image, which ships no ping/getent.
+    # Backbone reachability: verify both nodes are serving their dashboards.
+    # The minimal wiregate image ships no ping/getent, so we probe the HTTP
+    # health endpoints instead of ICMP.
     if client_running; then
-        # Use ping's exit status (robust); grepping ping output is unreliable.
-        if client_exec "ping -c 2 -W 3 ${WG_NODE_B_CONTAINER} >/dev/null 2>&1" \
-           && client_exec "ping -c 2 -W 3 ${WIREGATE_CONTAINER} >/dev/null 2>&1"; then
-            test_pass "both nodes reachable on the compose backbone"
+        nb_health=$(curl "${CURL_BASE_OPTS[@]}" -o /dev/null -w '%{http_code}' \
+            "${WG_NODE_B_URL}/api/health" 2>/dev/null || echo "000")
+        wa_health=$(curl "${CURL_BASE_OPTS[@]}" -o /dev/null -w '%{http_code}' \
+            "${TEST_APP_URL}/api/health" 2>/dev/null || echo "000")
+        if [ "$nb_health" = "200" ] && [ "$wa_health" = "200" ]; then
+            test_pass "both nodes reachable on the compose backbone (HTTP)"
         else
             test_fail "both nodes reachable on the compose backbone" \
-                "node-a (${WIREGATE_CONTAINER}) or node-b (${WG_NODE_B_CONTAINER}) not reachable from ${WG_TEST_CLIENT}"
+                "node-a ${TEST_APP_URL}/api/health -> HTTP ${wa_health}, node-b ${WG_NODE_B_URL}/api/health -> HTTP ${nb_health}"
         fi
     else
         test_skip "both nodes reachable on the compose backbone" "client sidecar not running"

@@ -114,7 +114,7 @@ variables:
     expire_in: 1 week
     paths:
       - test-results/**/*.json
-      - test-results/**/logs/
+      - test-results/**/logs/**
 
 # ── pre (shell runner workspace hygiene) ───────────────────────────────────────
 fix-perms:
@@ -284,6 +284,11 @@ test-unit:traffic-weir-coverage:
   script:
     - export PATH="${CARGO_HOME}/bin:${PATH}"
     - bash scripts/tests/traffic_weir/test-coverage.sh
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths:
+      - scripts/tests/traffic_weir/coverage_reports/
 
 test-unit:traffic-weir-build:
   stage: test-unit
@@ -311,6 +316,11 @@ test-unit:traffic-weir-build:
   script:
     - export PATH="${CARGO_HOME}/bin:${PATH}"
     - bash scripts/tests/traffic_weir/build.sh
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths:
+      - scripts/tests/traffic_weir/traffic-weir
 
 # ── test-api (simple — every MR) ───────────────────────────────────────────
 test-api:simple:
@@ -355,7 +365,6 @@ test-api:integration:
     - job: build:docker
       optional: true
   script:
-    - bash .gitlab/ci/prepare-env.sh
     - export WG_TEARDOWN=1
     - bash scripts/integration_test.sh
 
@@ -371,7 +380,6 @@ test-api:multi-client:
     - job: build:docker
       optional: true
   script:
-    - bash .gitlab/ci/prepare-env.sh
     - export WG_TEARDOWN=1
     - bash scripts/multi_client_test.sh
 
@@ -387,7 +395,6 @@ test-api:mesh-server:
     - job: build:docker
       optional: true
   script:
-    - bash .gitlab/ci/prepare-env.sh
     - export WG_TEARDOWN=1
     - export COMPOSE_PROFILES=mesh
     - bash scripts/mesh_server_test.sh
@@ -409,7 +416,7 @@ benchmark:simple:
     when: always
     expire_in: 2 weeks
     paths:
-      - test-results/benchmarks/
+      - test-results/benchmarks/**
 
 # ── stress (manual / protected — never every push) ───────────────────────────
 stress:hammer:

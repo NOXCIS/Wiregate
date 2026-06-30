@@ -111,7 +111,7 @@ if [ "$TEST_INFRA" = "1" ]; then
 
     # Throwaway config + peer for the email preview/attachment paths.
     INFRA_CONFIG="TF_$(date +%s | cut -c6-)"
-    random_octet=$(( $(date +%s) % 255 ))
+    random_octet=$(test_random_subnet_octet)
     api POST "/api/addConfiguration" \
         "{\"ConfigurationName\":\"${INFRA_CONFIG}\",\"Address\":\"10.${random_octet}.0.1/24\",\"ListenPort\":$(( 53600 + RANDOM % 300 )),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}" >/dev/null
     if [ "$HTTP_STATUS" = "200" ] && [ "$(json_status)" = "true" ]; then

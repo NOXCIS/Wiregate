@@ -40,7 +40,7 @@ bench_set_mode() {
 bench_image_stale() {
     # Returns 0 when wiregate image is older than key source files.
     local img_id img_created src_newest
-    img_id="$(docker images -q wiregate-wiregate 2>/dev/null | head -1)"
+    img_id="$(docker images -q wiregate:prod 2>/dev/null | head -1)"
     [ -n "$img_id" ] || return 0
     img_created="$(docker inspect -f '{{.Created}}' "$img_id" 2>/dev/null || echo "")"
     [ -n "$img_created" ] || return 0

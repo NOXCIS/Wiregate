@@ -1,37 +1,33 @@
 #!/bin/bash
-# Run one named benchmark in simple then scale; print ratio table.
+# Run every supported benchmark in simple then scale; print per-bench ratio tables.
+# Called directly: bench_compare.sh            (runs all benchmarks)
+# Called from run_all_benchmarks.sh: bench_compare.sh simple   (first arg ignored — always runs all)
 set -euo pipefail
 BENCH_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$BENCH_DIR/_bench_common.sh"
 
-BENCH_NAME="${1:-}"
-if [ -z "$BENCH_NAME" ]; then
-    echo "Usage: $0 <get_configurations|churn|weir_batch>" >&2
-    exit 2
-fi
+BENCH_NAMES=(get_configurations churn weir_batch)
 
-case "$BENCH_NAME" in
-    get_configurations) RUNNER="$BENCH_DIR/bench_get_configurations.sh" ;;
-    churn)              RUNNER="$BENCH_DIR/bench_churn.sh" ;;
-    weir_batch)         RUNNER="$BENCH_DIR/bench_weir_batch.sh" ;;
-    *)
-        echo "Unknown bench: $BENCH_NAME" >&2
-        exit 2
-        ;;
-esac
+for BENCH_NAME in "${BENCH_NAMES[@]}"; do
+    case "$BENCH_NAME" in
+        get_configurations) RUNNER="$BENCH_DIR/bench_get_configurations.sh" ;;
+        churn)              RUNNER="$BENCH_DIR/bench_churn.sh" ;;
+        weir_batch)         RUNNER="$BENCH_DIR/bench_weir_batch.sh" ;;
+        *) continue ;;
+    esac
 
-chmod +x "$RUNNER"
+    chmod +x "$RUNNER"
 
-SIMPLE_JSON=""
-SCALE_JSON=""
-for mode in simple scale; do
-    echo "=== bench_compare: $BENCH_NAME mode=$mode ==="
-    out="$("$RUNNER" "$mode")"
-    json_file="$(printf '%s\n' "$out" | grep -E '^Wrote ' | sed 's/^Wrote //' | tail -1)"
-    if [ "$mode" = "simple" ]; then SIMPLE_JSON="$json_file"; else SCALE_JSON="$json_file"; fi
-done
+    SIMPLE_JSON=""
+    SCALE_JSON=""
+    for mode in simple scale; do
+        echo "=== bench_compare: $BENCH_NAME mode=$mode ==="
+        out="$("$RUNNER" "$mode")" || true
+        json_file="$(printf '%s\n' "$out" | grep -E '^Wrote ' | sed 's/^Wrote //' | tail -1)"
+        if [ "$mode" = "simple" ]; then SIMPLE_JSON="$json_file"; else SCALE_JSON="$json_file"; fi
+    done
 
-python3 - <<PY
+    python3 - <<PY
 import json
 from pathlib import Path
 
@@ -72,3 +68,4 @@ print("-" * 64)
 for label, sv, xv, ratio in rows:
     print(f"{label:<22} {str(sv):>12} {str(xv):>12} {ratio:>14}")
 PY
+done

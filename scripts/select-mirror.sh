@@ -2,7 +2,7 @@
 # Alpine Linux Mirror Selection Script
 # Tests multiple mirrors and selects the fastest responding one
 
-set -euo pipefail
+set -eu
 
 VERSION=$(cat /etc/alpine-release | cut -d. -f1,2)
 ARCH=$(uname -m)

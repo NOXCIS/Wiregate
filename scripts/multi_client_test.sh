@@ -199,18 +199,28 @@ PersistentKeepalive = 25"
         test_fail "WireGuard handshake (${role})" "no handshake with the live server on :${port}"
     fi
 
-    # Ping the server's real tunnel address (the config's own address) through
-    # the tunnel.  Use ping's exit status (grepping ping output is unreliable)
-    # and retry briefly to absorb the post-handshake settle.
+    # Verify end-to-end tunnel traffic: the server pings the client's tunnel IP
+    # via the dashboard ping API (/api/ping/execute).  Traffic traverses the
+    # WireGuard interface and the client kernel auto-replies, proving the data
+    # path end to end.  (The minimal wiregate image ships no ping binary, so we
+    # drive ICMP from the server's icmplib-backed API instead.)
     ping_ok=0
+    client_ip_enc=$(urlencode "${client_ip}")
     for _ in $(seq 1 6); do
-        if client_exec "ping -c 2 -W 3 ${srv_ip} >/dev/null 2>&1"; then ping_ok=1; break; fi
+        api GET "/api/ping/execute?ipAddress=${client_ip_enc}&count=2"
+        if [ "$HTTP_STATUS" = "200" ]; then
+            alive=$(json_field "is_alive")
+            recv=$(json_field "package_received")
+            if [ "$alive" = "true" ] || { [ -n "$recv" ] && [ "${recv%.*}" -gt 0 ] 2>/dev/null; }; then
+                ping_ok=1; break
+            fi
+        fi
         sleep 2
     done
     if [ "$ping_ok" = "1" ]; then
-        test_pass "Ping server tunnel address (${role} → ${srv_ip})"
+        test_pass "Tunnel traffic end-to-end (server → client ${client_ip})"
     else
-        test_fail "Ping server tunnel address (${role} → ${srv_ip})" "ICMP through the tunnel failed"
+        test_fail "Tunnel traffic end-to-end (server → client ${client_ip})" "ICMP through the tunnel failed"
     fi
 
     client_wg_down wg0
