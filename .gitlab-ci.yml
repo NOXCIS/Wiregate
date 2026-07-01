@@ -66,6 +66,8 @@ variables:
 
 # ── Shared compose base ──────────────────────────────────────────────
 .docker_shell:
+  image: docker:27-cli
+  pull_policy: if-not-present
   tags:
     - docker
   before_script:
