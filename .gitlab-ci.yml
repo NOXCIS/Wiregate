@@ -66,7 +66,8 @@ variables:
 
 # ── Shared compose base ──────────────────────────────────────────────
 .docker_shell:
-  tags: [$WG_CI_RUNNER_TAG]
+  tags:
+    - docker
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
     - sh .gitlab/ci/fix-perms.sh workspace
