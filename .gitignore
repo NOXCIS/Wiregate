@@ -1,7 +1,7 @@
 .vscode
 .DS_Store
 .idea
-.env
+.env*
 
 __pycache__/
 */__pycache__/
@@ -9,13 +9,35 @@ __pycache__/
 */*/*/__pycache__/
 *.py[cod]
 
+# Python testing & coverage
+.tox/
+.pytest_cache/
+.hypothesis/
+.benchmarks/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
 
+# Python tooling caches
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+*.egg-info/
+dist/
+*.whl
+*.egg
+.python-version
 
 /configs/logs
 /configs/tor
 /configs/master-key
 /configs/nginx/*
+!/configs/nginx/modsecurity-api-exclusions.conf
+!/configs/nginx/modsecurity-bootstrap-icons-exclusion.conf
+!/configs/nginx/modsecurity-example.conf
 
+/configs/ssl/
 
 /configs/adguard/*
 !/configs/adguard/AdGuardHome.yaml
@@ -40,7 +62,6 @@ __pycache__/
 
 
 
-.env.anim.run.txt
 preqsinstalled.txt
 /DB_MIGRATE
 test_users.ldif
@@ -78,9 +99,7 @@ amneziawg-apple/
 /configs/tor-staging/*
 !/configs/tor-staging/torrc.example
 !/configs/tor-staging/dnstorrc.example
-/deepseek-cursor-proxy
+/configs/tor-staging/*.bak
+/configs/tor-staging.local.bak-*/
 
-# Agent session logs — not user documentation
-REFRACT_HIST.md
-cursor_pyoxidizer_vs_nukita_comparison.md
 /log/
