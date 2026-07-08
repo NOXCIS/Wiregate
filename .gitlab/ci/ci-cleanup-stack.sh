@@ -32,4 +32,23 @@ if [ -d configs ]; then
     docker run --rm -v "$(pwd)/configs:/c" alpine chown -R "$(id -u):$(id -g)" /c 2>/dev/null || true
 fi
 
+# ── Disk hygiene ────────────────────────────────────────────────────────────
+# The self-hosted host has a small (~38G) disk; orphaned volumes and build
+# cache from prior runs accumulate and eventually exhaust it mid-build ("no
+# space left on device").  Reclaim orphans now.  This runs BEFORE prepare-env,
+# so the freshly-seeded ci_* volumes are safe.  Only volumes/cache not attached
+# to a running container are removed.
+avail_pct="$(df --output=pcent / 2>/dev/null | tr -dc '0-9' || echo 0)"
+echo "Disk usage before prune: ${avail_pct}%"
+docker volume prune -af >/dev/null 2>&1 || true
+docker builder prune -af >/dev/null 2>&1 || true
+docker image prune -f >/dev/null 2>&1 || true
+# If still tight (>85% used), drop dangling images aggressively too.
+avail_pct="$(df --output=pcent / 2>/dev/null | tr -dc '0-9' || echo 0)"
+if [ "${avail_pct:-0}" -gt 85 ]; then
+    echo "Disk still >85% — pruning unused images."
+    docker image prune -af >/dev/null 2>&1 || true
+fi
+echo "Disk usage after prune: $(df --output=pcent / 2>/dev/null | tr -dc '0-9' || echo '?')%"
+
 echo "CI stack cleanup done."

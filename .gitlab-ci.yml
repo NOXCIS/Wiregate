@@ -77,9 +77,13 @@ default:
 # The shell executor runs jobs directly on the docker-ci host, so `docker
 # compose` and its bind-mounts resolve against a real host checkout.  No
 # `image:` — that is a Docker-executor concept and is ignored here.
+# resource_group serializes all heavy jobs on the single self-hosted host so
+# only ONE Rust/Docker build runs at a time — the 38G disk cannot hold several
+# concurrent Rust target dirs, which was exhausting disk mid-pipeline.
 .docker_shell:
   tags:
     - docker
+  resource_group: docker-ci-host
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
     - sh .gitlab/ci/fix-perms.sh workspace
@@ -148,6 +152,7 @@ test-unit:rust:
   needs: []
   tags:
     - docker
+  resource_group: docker-ci-host
   rules: *mr_or_main_push
   timeout: 45m
   cache:
@@ -225,6 +230,7 @@ test-unit:traffic-weir:
   needs: []
   tags:
     - docker
+  resource_group: docker-ci-host
   rules: *mr_or_main_push
   timeout: 30m
   cache:
@@ -251,6 +257,7 @@ test-unit:traffic-weir-coverage:
   needs: []
   tags:
     - docker
+  resource_group: docker-ci-host
   rules: *mr_or_main_push
   timeout: 30m
   cache:
@@ -283,6 +290,7 @@ test-unit:traffic-weir-build:
   needs: []
   tags:
     - docker
+  resource_group: docker-ci-host
   rules: *mr_or_main_push
   timeout: 30m
   cache:
