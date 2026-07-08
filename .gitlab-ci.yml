@@ -15,6 +15,7 @@ stages:
   - test-api
   - benchmark
   - stress
+  - report
 
 variables:
   FF_NETWORK_PER_BUILD: "true"
@@ -285,6 +286,10 @@ test-unit:traffic-weir-coverage:
     expire_in: 1 week
     paths:
       - scripts/tests/traffic_weir/coverage_reports/
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: scripts/tests/traffic_weir/coverage_reports/cobertura.xml
 
 test-unit:traffic-weir-build:
   stage: test-unit
@@ -403,3 +408,79 @@ stress:mesh:
       optional: true
   script:
     - bash .gitlab/ci/run-mesh-stress.sh
+
+# ── report (runs last, after the whole pipeline) ─────────────────────────────
+# Aggregates every test / benchmark / stress artifact into ONE downloadable
+# report package.  `needs:` pulls each upstream job's artifacts (all optional,
+# so the pipeline still starts if rules exclude a job); `when: always` runs the
+# report even when suites fail (upstream jobs already use artifacts:when:always,
+# so their artifacts are present on failure too).  Only python3 + bash are
+# required here — no docker/compose — so it does NOT extend .docker_shell and
+# does NOT take the shared resource_group (it should not queue behind heavy
+# jobs).  The generator is defensive: a missing artifact is summarised, never
+# fatal.
+report:aggregate:
+  stage: report
+  tags:
+    - docker
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: always
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: always
+    - if: $CI_COMMIT_BRANCH == "oxidized"
+      when: always
+  timeout: 20m
+  needs:
+    - job: test-unit:rust
+      optional: true
+      artifacts: true
+    - job: test-unit:frontend
+      optional: true
+      artifacts: true
+    - job: test-unit:traffic-weir
+      optional: true
+      artifacts: false
+    - job: test-unit:traffic-weir-coverage
+      optional: true
+      artifacts: true
+    - job: test-unit:traffic-weir-build
+      optional: true
+      artifacts: true
+    - job: test-api:core
+      optional: true
+      artifacts: true
+    - job: benchmark:simple
+      optional: true
+      artifacts: true
+    - job: benchmark:scale
+      optional: true
+      artifacts: true
+    - job: stress:hammer
+      optional: true
+      artifacts: true
+    - job: stress:mesh
+      optional: true
+      artifacts: true
+  before_script:
+    - |
+      if [ "${WG_CI_EXECUTOR:-shell}" = "shell" ]; then
+        command -v python3 >/dev/null && command -v bash >/dev/null
+      else
+        apt-get update -qq && apt-get install -y -qq bash python3 findutils file >/dev/null
+      fi
+    - chmod +x .gitlab/ci/generate-report.sh
+  script:
+    - bash .gitlab/ci/generate-report.sh
+  coverage: '/^Total coverage: (\d+\.\d+)%/'
+  artifacts:
+    name: "wiregate-report-${CI_COMMIT_SHORT_SHA}"
+    when: always
+    expire_in: 4 weeks
+    paths:
+      - report/
+    reports:
+      junit: report/junit.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: report/coverage/cobertura.xml

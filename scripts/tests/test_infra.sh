@@ -97,6 +97,12 @@ if [ "$TEST_INFRA" = "1" ]; then
                 "{\"section\":\"Email\",\"key\":\"${kv%%:*}\",\"value\":\"${kv#*:}\"}" >/dev/null
         done
         RUN_EMAIL_TESTS=1
+    elif [ -n "${CI:-}" ]; then
+        # In CI the Mailpit sidecar is always started by compose (it is not
+        # profile-gated).  If it is missing the real SMTP path would silently
+        # downgrade to assert_well_formed — fail loudly instead of going green.
+        test_fail "Mailpit sidecar running (CI)" \
+            "container ${WG_TEST_MAILPIT} not running with TEST_INFRA=1 — email tests would silently skip real delivery"
     else
         echo "Mailpit not running — email group will skip" >&2
     fi
@@ -105,6 +111,11 @@ if [ "$TEST_INFRA" = "1" ]; then
     if container_running "$WG_TEST_LDAP"; then
         LDAP_OK=1
         RUN_LDAP_TESTS=1
+    elif [ -n "${CI:-}" ]; then
+        # Same guard for the OpenLDAP sidecar: it is always brought up in CI, so
+        # a missing container means the whole LDAP group would silently skip.
+        test_fail "OpenLDAP sidecar running (CI)" \
+            "container ${WG_TEST_LDAP} not running with TEST_INFRA=1 — LDAP tests would silently skip"
     else
         echo "OpenLDAP not running — LDAP group will skip" >&2
     fi

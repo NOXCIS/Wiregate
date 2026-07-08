@@ -22,6 +22,7 @@ Project: [gitlab.com/Noxcis/Wiregate](https://gitlab.com/Noxcis/Wiregate)
 | **benchmark** | `benchmark:simple` | `bash scripts/benchmark/run_all_benchmarks.sh simple` | Every MR / push (`allow_failure: true`, ~2 min) |
 | **stress** | `stress:hammer` | `WG_RUN_STRESS=1 WG_SKIP_UNIT=1 bash scripts/tests/run_all_tests.sh` | **Manual only** (multi-hour at default tunables) |
 | **stress** | `stress:mesh` | `COMPOSE_PROFILES=mesh bash .gitlab/ci/run-mesh-stress.sh` | **Manual only** |
+| **report** | `report:aggregate` | `bash .gitlab/ci/generate-report.sh` | Every MR / push (`when: always`, runs last) |
 
 Only **stress** jobs (`stress:hammer`, `stress:mesh`) are manual; all other jobs run on every MR / push to `main` or `oxidized`.
 
@@ -151,8 +152,45 @@ On completion (or failure), jobs upload:
 - `test-results/**/*.json` — per-suite pass/fail/skip counts
 - `test-results/**/logs/` — full curl request/response logs
 - `test-results/benchmarks/` — benchmark summary JSON (benchmark job)
+- `scripts/tests/traffic_weir/coverage_reports/` — traffic-weir llvm-cov HTML +
+  `cobertura.xml` / `lcov.info` / `summary.txt` (wired to GitLab's coverage UI)
 
 Artifacts expire after one week (benchmarks: two weeks).
+
+### Consolidated report package (`report:aggregate`)
+
+A final **`report`** stage job (`report:aggregate`) runs **last**, after every
+test / benchmark / stress job in the pipeline. It `needs:` all of them
+(`optional: true`, `when: always`) so it always runs — even when suites fail —
+and pulls their artifacts (each upstream job uses `artifacts:when: always`, so
+the artifacts exist on failure too).
+
+`.gitlab/ci/generate-report.sh` collects the raw artifacts and drives
+`.gitlab/ci/gen_report.py` (stdlib-only) to produce a single downloadable
+package under `report/`:
+
+- `report/index.html` — browsable summary index (verdict, per-suite pass/fail,
+  coverage %, benchmark numbers)
+- `report/SUMMARY.md` — the same summary in Markdown, with a failures list
+- `report/junit.xml` — combined JUnit (surfaced via `artifacts:reports:junit`)
+- `report/coverage/` — traffic-weir HTML + `cobertura.xml`
+  (surfaced via `artifacts:reports:coverage_report`)
+- `report/rollup.json` — machine-readable totals
+- `report/artifacts/` — a copy of every raw `test-results/` file + logs
+
+The package expires after **4 weeks**. Download it from the pipeline's
+`report:aggregate` job (**Job artifacts → Download** / **Browse**), or via the
+API:
+
+```bash
+curl --header "PRIVATE-TOKEN: <token>" \
+  "https://gitlab.com/api/v4/projects/<id>/jobs/artifacts/<ref>/download?job=report:aggregate" \
+  --output report.zip
+```
+
+The generator is defensive: a missing or malformed artifact is summarised in
+the report rather than failing it, so `report:aggregate` never breaks the
+pipeline on its own.
 
 ---
 
