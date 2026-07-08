@@ -64,10 +64,11 @@ variables:
     }
     fix_tree "${CI_PROJECT_DIR:-}"
 
-# ── Shared compose base ──────────────────────────────────────────────
+# ── Shared compose base (runs on the self-hosted shell executor) ─────────────
+# The shell executor runs jobs directly on the docker-ci host, so `docker
+# compose` and its bind-mounts resolve against a real host checkout.  No
+# `image:` — that is a Docker-executor concept and is ignored here.
 .docker_shell:
-  image: docker:27-cli
-  pull_policy: if-not-present
   tags:
     - docker
   before_script:
@@ -107,7 +108,8 @@ variables:
 # ── lint ─────────────────────────────────────────────────────────────────────
 lint:syntax:
   stage: lint
-  image: python:3.12-slim
+  tags:
+    - docker
   rules: *mr_or_main_push
   before_script:
     - |
@@ -133,9 +135,10 @@ build:docker:
 
 # ── test-unit ────────────────────────────────────────────────────────────────
 test-unit:rust:
-  needs: []
   stage: test-unit
   needs: []
+  tags:
+    - docker
   rules: *mr_or_main_push
   timeout: 45m
   cache:
@@ -164,9 +167,10 @@ test-unit:rust:
       - test-results/logs/rust.log
 
 test-unit:frontend:
-  needs: []
   stage: test-unit
-  image: node:iron-alpine3.23
+  needs: []
+  tags:
+    - docker
   rules: *mr_or_main_push
   timeout: 30m
   cache:
@@ -181,13 +185,18 @@ test-unit:frontend:
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
     - |
-      if command -v node >/dev/null 2>&1; then
-        corepack enable
-        (cd Src/static/app && corepack prepare --activate)
-        export PATH="${PNPM_HOME}:${PATH}"
-        pnpm config set store-dir "${CI_PROJECT_DIR}/.pnpm-store"
+      # Prefer the host's global pnpm (/usr/local/bin/pnpm on docker-ci).
+      # Fall back to corepack only if pnpm is not already on PATH.
+      if command -v pnpm >/dev/null 2>&1; then
+        echo "Using pnpm: $(command -v pnpm) ($(pnpm --version))"
+      elif command -v corepack >/dev/null 2>&1; then
+        corepack enable 2>/dev/null || true
+        (cd Src/static/app && corepack prepare --activate) 2>/dev/null || true
+      fi
+      if command -v pnpm >/dev/null 2>&1; then
+        pnpm config set store-dir "${CI_PROJECT_DIR}/.pnpm-store" 2>/dev/null || true
       else
-        echo "Node.js not available — frontend test script will skip gracefully."
+        echo "pnpm not available — frontend test script will skip gracefully."
       fi
     - chmod +x scripts/tests/test_frontend.sh
   script:
@@ -203,8 +212,10 @@ test-unit:frontend:
 
 # ── test-unit: traffic-weir Rust crate (shell runner — Rust installed on host) ──
 test-unit:traffic-weir:
-  needs: []
   stage: test-unit
+  needs: []
+  tags:
+    - docker
   rules: *mr_or_main_push
   timeout: 30m
   cache:
@@ -227,8 +238,10 @@ test-unit:traffic-weir:
     - bash scripts/tests/traffic_weir/run-all-tests.sh
 
 test-unit:traffic-weir-coverage:
-  needs: []
   stage: test-unit
+  needs: []
+  tags:
+    - docker
   rules: *mr_or_main_push
   timeout: 30m
   cache:
@@ -257,8 +270,10 @@ test-unit:traffic-weir-coverage:
       - scripts/tests/traffic_weir/coverage_reports/
 
 test-unit:traffic-weir-build:
-  needs: []
   stage: test-unit
+  needs: []
+  tags:
+    - docker
   rules: *mr_or_main_push
   timeout: 30m
   cache:
