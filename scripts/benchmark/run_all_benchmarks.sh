@@ -28,12 +28,16 @@ run_slice() {
 }
 
 # First slice recreates stack; subsequent slices reuse session.
+# Each slice measures one dimension in the current MODE.  We deliberately do
+# NOT run bench_compare.sh here: it re-runs every benchmark in BOTH simple and
+# scale modes, which is redundant with these slices and breaks in a
+# single-mode run (the stack is not switched between modes).  For a true
+# cross-mode comparison, invoke scripts/benchmark/bench_compare.sh directly.
 run_slice get_configurations "$BENCH_DIR/bench_get_configurations.sh"
 export BENCH_SKIP_STACK=1
 run_slice churn "$BENCH_DIR/bench_churn.sh"
 run_slice weir_batch "$BENCH_DIR/bench_weir_batch.sh"
 run_slice mesh "$BENCH_DIR/bench_mesh.sh"
-run_slice compare "$BENCH_DIR/bench_compare.sh"
 
 python3 - <<PY > "$SUMMARY_FILE"
 import json

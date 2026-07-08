@@ -13,6 +13,7 @@ stages:
   - build
   - test-unit
   - test-api
+  - benchmark
   - stress
 
 variables:
@@ -334,6 +335,23 @@ test-api:core:
   script:
     - bash .gitlab/ci/run-all-api.sh
   allow_failure: false
+
+# ── benchmark (performance measurement — scheduled or manual, not per-push) ──
+# Benchmarks are slow (~10 min) and timing-sensitive, so they are NOT a
+# per-push correctness gate.  Run on the nightly schedule or manually.
+benchmark:simple:
+  stage: benchmark
+  extends:
+    - .docker_shell
+    - .test_artifacts
+  rules: *schedule_or_manual
+  timeout: 45m
+  needs:
+    - job: build:docker
+      optional: true
+  script:
+    - export WG_TEARDOWN=1
+    - bash scripts/benchmark/run_all_benchmarks.sh simple
 
 # ── stress (manual / protected — never every push) ───────────────────────────
 # Schedule stress:hammer daily at 08:30 UTC via GitLab CI/CD Schedules.

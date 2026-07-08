@@ -41,19 +41,19 @@ authenticate || { echo "Authentication failed" >&2; exit 1; }
 
 # ── 1. Quick smoke test (integration) ────────────────────────────────────────
 echo ""
-echo "========== 1/6  integration smoke  =========="
+echo "========== 1/5  integration smoke  =========="
 bash scripts/integration_test.sh || { echo "FAILED: integration smoke" >&2; FAILED=$((FAILED + 1)); }
 
 # ── 2. Full API suite — simple mode ──────────────────────────────────────────
 echo ""
-echo "========== 2/6  API suites (simple mode)  =========="
+echo "========== 2/5  API suites (simple mode)  =========="
 export WG_DASHBOARD_MODES=simple
 export WG_TEARDOWN=0   # don't tear down between modes
 bash scripts/tests/run_all_tests.sh || { echo "FAILED: API suites (simple mode)" >&2; FAILED=$((FAILED + 1)); }
 
 # ── 3. Full API suite — scale mode (recreates wiregate) ──────────────────────
 echo ""
-echo "========== 3/6  API suites (scale mode)  =========="
+echo "========== 3/5  API suites (scale mode)  =========="
 export WG_DASHBOARD_MODES=scale
 export DASHBOARD_TYPE=scale
 export NO_LIFECYCLE=1
@@ -74,23 +74,21 @@ authenticate 2>/dev/null || { echo "Re-auth failed after scale mode" >&2; FAILED
 
 # ── 4. Multi-client tunnel test ──────────────────────────────────────────────
 echo ""
-echo "========== 4/6  multi-client tunnel test  =========="
+echo "========== 4/5  multi-client tunnel test  =========="
 export WG_TEARDOWN=0
 export NO_LIFECYCLE=1
 bash scripts/multi_client_test.sh || { echo "FAILED: multi-client tunnel test" >&2; FAILED=$((FAILED + 1)); }
 
 # ── 5. Mesh server cross-node test ───────────────────────────────────────────
 echo ""
-echo "========== 5/6  mesh server test  =========="
+echo "========== 5/5  mesh server test  =========="
 export NO_LIFECYCLE=1
 bash scripts/mesh_server_test.sh || { echo "FAILED: mesh server test" >&2; FAILED=$((FAILED + 1)); }
 
-# ── 6. Benchmark (reuses live stack; skip separate compose lifecycle) ─────────
-echo ""
-echo "========== 6/6  benchmark  =========="
-export NO_LIFECYCLE=1
-export BENCH_SKIP_STACK=1
-bash scripts/benchmark/run_all_benchmarks.sh simple || { echo "FAILED: benchmark" >&2; FAILED=$((FAILED + 1)); }
+# NOTE: Performance benchmarks are intentionally NOT run here.  They are slow
+# (~10 min) and timing-sensitive, so they belong in the scheduled/manual
+# `benchmark:simple` job — this consolidated job is a correctness gate that
+# must pass fast on every push.
 
 # ── Teardown ─────────────────────────────────────────────────────────────────
 compose_down

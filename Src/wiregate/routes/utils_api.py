@@ -200,7 +200,7 @@ async def get_all_peers_ip_address(
 ):
     """Get all peer IP addresses for ping tool"""
     ips = {}
-    for c in Configurations.values():
+    for c in list(Configurations.values()):
         cips = {}
         for p in c.Peers:
             allowed_ip = p.allowed_ip.replace(" ", "").split(",")

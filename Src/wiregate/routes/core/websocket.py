@@ -356,7 +356,7 @@ async def _send_initial_channel_data(websocket: WebSocket, channel: str, request
     try:
         if channel == "configurations":
             configs = await asyncio.gather(
-                *[config.toJson() for config in Configurations.values()]
+                *[config.toJson() for config in list(Configurations.values())]
             )
             await websocket.send_json({
                 "type": "configurations",

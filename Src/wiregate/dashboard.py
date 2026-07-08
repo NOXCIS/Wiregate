@@ -269,7 +269,7 @@ async def cpsAdaptationBackgroundThread() -> None:
                 try:
                     # Get all AWG configurations with CPS enabled
                     awg_configs = [
-                        c for c in Configurations.values()
+                        c for c in list(Configurations.values())
                         if c.get_iface_proto() == "awg" and 
                            (c.I1 or c.I2 or c.I3 or c.I4 or c.I5) and
                            c.cps_adaptation
@@ -470,7 +470,7 @@ async def websocketBroadcastThread() -> None:
                     configs_up = await _get_cached_config_status()
                     traffic_tasks = [
                         _broadcast_traffic_for_config(name, config)
-                        for name, config in Configurations.items()
+                        for name, config in list(Configurations.items())
                         if configs_up.get(name, False)
                     ]
                     if traffic_tasks:

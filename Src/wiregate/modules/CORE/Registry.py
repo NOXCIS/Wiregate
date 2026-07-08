@@ -112,7 +112,7 @@ def rebuild_configuration_indexes() -> None:
         _config_names.clear()
         _config_ports.clear()
         _config_addresses.clear()
-        for config in Configurations.values():
+        for config in list(Configurations.values()):
             indexed_name, port, address = _index_values(config)
             _config_names.add(indexed_name)
             if port:

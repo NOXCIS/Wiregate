@@ -124,7 +124,10 @@ def refresh_all_public_keys():
     """Force refresh public keys for all configurations"""
     logger.info("Refreshing public keys for all configurations...")
     refreshed_count = 0
-    for config_name, config in Configurations.items():
+    # Snapshot the shared Configurations dict: a concurrent add/delete request
+    # mutates it mid-iteration otherwise, raising "dictionary changed size
+    # during iteration" (HTTP 500).  The config objects themselves stay live.
+    for config_name, config in list(Configurations.items()):
         if config.PrivateKey and not config.PublicKey:
             logger.info(f"Refreshing public key for configuration: {config_name}")
             config.PublicKey = config._getPublicKey()
@@ -178,7 +181,7 @@ async def InitRateLimits():
         await asyncio.gather(
             *[
                 _reapply_for_config(config_name, config)
-                for config_name, config in Configurations.items()
+                for config_name, config in list(Configurations.items())
             ],
             return_exceptions=True,
         )

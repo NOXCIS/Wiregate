@@ -65,7 +65,7 @@ async def get_configurations(
         )
 
     configs = await asyncio.gather(
-        *[process_config(wc) for wc in Configurations.values()],
+        *[process_config(wc) for wc in list(Configurations.values())],
         return_exceptions=True
     )
     

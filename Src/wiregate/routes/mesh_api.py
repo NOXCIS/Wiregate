@@ -43,7 +43,7 @@ async def get_available_configurations(
     """Get list of available configurations for meshing"""
     try:
         configs = []
-        for name, config in Configurations.items():
+        for name, config in list(Configurations.items()):
             configs.append({
                 "name": name,
                 "public_key": config.PublicKey,

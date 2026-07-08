@@ -150,7 +150,7 @@ async def _get_cached_system_status():
             # Handle amneziawg interfaces
             if is_awg_kernel_loaded:
                 from ...modules.Security import execute_awg_command
-                for name, config in Configurations.items():
+                for name, config in list(Configurations.items()):
                     if config.get_iface_proto() == "awg" and config.getStatus():
                         if name in network_status:
                             logger.info(f"Enhancing network stats for amneziawg interface: {name}")
@@ -283,7 +283,7 @@ async def _get_cached_config_status():
             return _config_status_cache['data']
 
     configs = {}
-    for name, config in Configurations.items():
+    for name, config in list(Configurations.items()):
         try:
             configs[name] = await asyncio.to_thread(config.getStatus)
         except Exception:
