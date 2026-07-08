@@ -64,6 +64,15 @@ variables:
     }
     fix_tree "${CI_PROJECT_DIR:-}"
 
+# ── Default: reclaim root/container-owned files BEFORE git checkout ──────────
+# Compose containers can leave root-owned files under configs/* in a build
+# slot.  On the shell executor the runner reuses slots across pipelines, so a
+# later job's `git checkout` fails with "Permission denied" removing them.
+# This hook runs before get_sources on EVERY job to reset ownership.
+default:
+  hooks:
+    pre_get_sources_script: *fix_tree_pre_get_sources
+
 # ── Shared compose base (runs on the self-hosted shell executor) ─────────────
 # The shell executor runs jobs directly on the docker-ci host, so `docker
 # compose` and its bind-mounts resolve against a real host checkout.  No
