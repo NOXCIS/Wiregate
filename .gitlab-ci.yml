@@ -9,6 +9,7 @@
 # See Docs/CI.md for the local-script mapping.
 
 stages:
+  - security
   - lint
   - build
   - test-unit
@@ -119,6 +120,238 @@ default:
       - test-results/**/logs/**
 
 # ── pre — none (workspace hygiene is in .docker_shell before_script) ─────────
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Security Scanning
+# ══════════════════════════════════════════════════════════════════════════════
+#
+# All scanners run via docker on the self-hosted shell executor.
+# Initially non-blocking (allow_failure: true) — remove once tuned clean.
+# Dependency scanners use ephemeral docker run with the relevant language
+# toolchain (python, rust, node) so the host doesn't need them installed.
+#
+# ── Security: lightweight shared base (docker only, no compose stack) ─────────
+.security_scan:
+  tags:
+    - docker
+  resource_group: docker-ci-host
+  before_script:
+    - sh .gitlab/ci/install-ci-deps.sh
+    - sh .gitlab/ci/fix-perms.sh workspace
+    - sh .gitlab/ci/docker-setup.sh
+
+# ── SAST: Semgrep multi-language static analysis ──────────────────────────────
+# Covers Python, JavaScript, Shell, Dockerfile, YAML.  Emits SARIF for GitLab
+# MR diff annotations.  Non-blocking while we triage the initial findings.
+sast:semgrep:
+  stage: security
+  extends: .security_scan
+  rules: *mr_or_main_push
+  allow_failure: true
+  timeout: 30m
+  script:
+    - >
+      docker run --rm
+      -v "${CI_PROJECT_DIR}:/src"
+      -w /src
+      returntocorp/semgrep:latest
+      semgrep ci
+      --config auto
+      --sarif
+      --output semgrep.sarif
+      --exclude '*.min.js'
+      --exclude 'node_modules'
+      --exclude 'target'
+      --metrics off
+      || true
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths:
+      - semgrep.sarif
+    reports:
+      sast: semgrep.sarif
+
+# ── Secret Detection ──────────────────────────────────────────────────────────
+# GitLab's secret-detection analyzer: scans for leaked API keys, tokens,
+# private keys, and other credentials in the repository.
+secret_detection:
+  stage: security
+  extends: .security_scan
+  rules: *mr_or_main_push
+  allow_failure: true
+  timeout: 15m
+  script:
+    - >
+      docker run --rm
+      -v "${CI_PROJECT_DIR}:/src"
+      -w /src
+      -e SECRET_DETECTION_HISTORIC_SCAN=false
+      registry.gitlab.com/security-products/secret-detection:latest
+      /analyzer run
+      || true
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths:
+      - gl-secret-detection-report.json
+    reports:
+      secret_detection: gl-secret-detection-report.json
+
+# ── Dependency / CVE Scanning ─────────────────────────────────────────────────
+# Python: pip-audit checks requirements.txt against the PyPA advisory DB.
+# Rust:   cargo-audit checks Cargo.lock against the RustSec advisory DB.
+# JS:     npm audit checks package-lock against the GitHub advisory DB.
+dependency_scanning:
+  stage: security
+  extends: .security_scan
+  rules: *mr_or_main_push
+  allow_failure: true
+  timeout: 30m
+  script:
+    # Python (pip-audit + pipenv)
+    - |
+      if [ -f Src/wiregate/requirements.txt ]; then
+        echo "=== Python dependency scan (pip-audit) ==="
+        docker run --rm \
+          -v "${CI_PROJECT_DIR}:/src" -w /src \
+          python:3.13-slim sh -c '
+            pip install --quiet pip-audit \
+            && pip-audit -r /src/Src/wiregate/requirements.txt --format json \
+              > /src/pip-audit.json 2>/dev/null || true
+          ' || true
+      fi
+    # Rust (cargo-audit)
+    - |
+      if [ -f Src/rust/Cargo.lock ]; then
+        echo "=== Rust dependency scan (cargo-audit) ==="
+        docker run --rm \
+          -v "${CI_PROJECT_DIR}:/src" -w /src/Src/rust \
+          -e CARGO_HOME=/src/.cargo \
+          rust:latest sh -c '
+            cargo install cargo-audit --quiet 2>/dev/null || true \
+            && cargo audit --json > /src/cargo-audit.json 2>/dev/null || true
+          ' || true
+      fi
+    # JavaScript (npm audit)
+    - |
+      if [ -f Src/static/app/package.json ]; then
+        echo "=== JavaScript dependency scan (npm audit) ==="
+        docker run --rm \
+          -v "${CI_PROJECT_DIR}:/src" -w /src/Src/static/app \
+          node:20-slim sh -c '
+            npm install --quiet --package-lock-only 2>/dev/null || true \
+            && npm audit --json > /src/npm-audit.json 2>/dev/null || true
+          ' || true
+      fi
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths:
+      - pip-audit.json
+      - cargo-audit.json
+      - npm-audit.json
+
+# ── Container Scanning (Trivy) ────────────────────────────────────────────────
+# Scans the built wiregate:prod Docker image for OS and application CVEs.
+# Depends on build:docker — runs after the image exists.
+container_scanning:
+  stage: security
+  extends: .security_scan
+  needs:
+    - job: build:docker
+      artifacts: false
+  rules: *mr_or_main_push
+  allow_failure: true
+  timeout: 20m
+  script:
+    - >
+      docker run --rm
+      -v /var/run/docker.sock:/var/run/docker.sock
+      -v "${CI_PROJECT_DIR}:/out"
+      aquasec/trivy:latest image
+      --format json
+      --output /out/trivy.json
+      --severity CRITICAL,HIGH,MEDIUM
+      --ignore-unfixed
+      wiregate:prod
+      || true
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths:
+      - trivy.json
+    reports:
+      container_scanning: trivy.json
+
+# ── CodeQL Deep Analysis ──────────────────────────────────────────────────────
+# GitHub CodeQL for deep semantic analysis (Python + JavaScript).
+# Creates a CodeQL database and runs the default security query suite.
+# Non-blocking: runs on main push and schedule, manual on MRs.
+codeql:
+  stage: security
+  extends: .security_scan
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: manual
+      allow_failure: true
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_BRANCH == "oxidized"
+  allow_failure: true
+  timeout: 45m
+  cache:
+    key: "codeql-${CI_COMMIT_REF_SLUG}"
+    paths:
+      - .codeql-cache/
+  script:
+    # Python analysis
+    - |
+      echo "=== CodeQL: Python ==="
+      docker run --rm \
+        -v "${CI_PROJECT_DIR}:/src" -w /src \
+        ghcr.io/github/codeql-action/codeql:latest \
+        database create codeql-python-db \
+        --language=python \
+        --source-root=Src/wiregate \
+        || true
+      docker run --rm \
+        -v "${CI_PROJECT_DIR}:/src" -w /src \
+        ghcr.io/github/codeql-action/codeql:latest \
+        database analyze codeql-python-db \
+        --format=sarif-latest \
+        --output=codeql-python.sarif \
+        --download \
+        javascript-code-scanning.qls \
+        || true
+    # JavaScript analysis
+    - |
+      if [ -d Src/static/app ]; then
+        echo "=== CodeQL: JavaScript ==="
+        docker run --rm \
+          -v "${CI_PROJECT_DIR}:/src" -w /src \
+          ghcr.io/github/codeql-action/codeql:latest \
+          database create codeql-js-db \
+          --language=javascript \
+          --source-root=Src/static/app \
+          || true
+        docker run --rm \
+          -v "${CI_PROJECT_DIR}:/src" -w /src \
+          ghcr.io/github/codeql-action/codeql:latest \
+          database analyze codeql-js-db \
+          --format=sarif-latest \
+          --output=codeql-js.sarif \
+          --download \
+          javascript-code-scanning.qls \
+          || true
+      fi
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths:
+      - codeql-python.sarif
+      - codeql-js.sarif
+    reports:
+      sast: codeql-python.sarif
 
 # ── lint ─────────────────────────────────────────────────────────────────────
 lint:syntax:
