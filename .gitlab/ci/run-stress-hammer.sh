@@ -18,7 +18,7 @@ bash .gitlab/ci/prepare-env.sh
 export WG_DASHBOARD_MODES="simple scale"
 export WG_SKIP_UNIT=1
 export WG_RUN_STRESS=1
-export WG_RUN_MESH_STRESS=0
+export WG_RUN_MESH_STRESS=1
 export WG_TEARDOWN=1
 export TEST_INFRA=1
 

@@ -60,10 +60,15 @@ WG_TEARDOWN="${WG_TEARDOWN:-0}"
 # Which dashboard modes to exercise.  Default: both simple and scale, separately.
 resolve_dashboard_modes() {
     local -n _out="$1"
-    if [ -n "${WG_DASHBOARD_TYPE:-}" ]; then
-        _out=("$WG_DASHBOARD_TYPE")
-    elif [ -n "${WG_DASHBOARD_MODES:-}" ]; then
+    # WG_DASHBOARD_MODES (space-separated list, set by CI scripts) takes
+    # priority over WG_DASHBOARD_TYPE (single-mode override, may be
+    # auto-derived from .env's DASHBOARD_TYPE).  This ensures an explicit
+    # "simple scale" from the CI runner actually runs both modes instead of
+    # being silently overridden by .env's DASHBOARD_TYPE=simple.
+    if [ -n "${WG_DASHBOARD_MODES:-}" ]; then
         read -r -a _out <<< "$WG_DASHBOARD_MODES"
+    elif [ -n "${WG_DASHBOARD_TYPE:-}" ]; then
+        _out=("$WG_DASHBOARD_TYPE")
     elif [ "$NO_LIFECYCLE" = "1" ]; then
         _out=("${DASHBOARD_TYPE:-simple}")
     else
