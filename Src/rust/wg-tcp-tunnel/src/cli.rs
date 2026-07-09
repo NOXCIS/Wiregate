@@ -228,29 +228,22 @@ mod tests {
 
     #[test]
     fn extract_dst_tcp_hostname_long_eq() {
-        let argv = vec![
-            "wg-tcp-tunnel".into(),
-            "--dst-tcp=example.com:443".into(),
-        ];
-        assert_eq!(extract_dst_tcp_hostname(&argv).as_deref(), Some("example.com"));
+        let argv = vec!["wg-tcp-tunnel".into(), "--dst-tcp=example.com:443".into()];
+        assert_eq!(
+            extract_dst_tcp_hostname(&argv).as_deref(),
+            Some("example.com")
+        );
     }
 
     #[test]
     fn extract_dst_tcp_hostname_short_split() {
-        let argv = vec![
-            "wg-tcp-tunnel".into(),
-            "-t".into(),
-            "1.2.3.4:51820".into(),
-        ];
+        let argv = vec!["wg-tcp-tunnel".into(), "-t".into(), "1.2.3.4:51820".into()];
         assert_eq!(extract_dst_tcp_hostname(&argv).as_deref(), Some("1.2.3.4"));
     }
 
     #[test]
     fn extract_dst_tcp_hostname_ipv6_brackets() {
-        let argv = vec![
-            "wg-tcp-tunnel".into(),
-            "--dst-tcp=[2001:db8::1]:443".into(),
-        ];
+        let argv = vec!["wg-tcp-tunnel".into(), "--dst-tcp=[2001:db8::1]:443".into()];
         assert_eq!(
             extract_dst_tcp_hostname(&argv).as_deref(),
             Some("2001:db8::1")

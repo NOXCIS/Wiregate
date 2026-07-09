@@ -30,7 +30,9 @@ use tokio_tungstenite::tungstenite::protocol::Message;
 use tokio_tungstenite::WebSocketStream;
 use tracing::{debug, info, trace, warn};
 
-use crate::cli::{Cli, CONNECTION_IDLE_TIMEOUT_SECS, DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_QUEUE_SIZE};
+use crate::cli::{
+    Cli, CONNECTION_IDLE_TIMEOUT_SECS, DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_QUEUE_SIZE,
+};
 use crate::frame::{self, routing_id_bytes, Header, HEADER_LEN};
 use crate::socket::{optimize_tcp_socket, optimize_tcp_stream, optimize_udp_socket};
 use crate::tls::{self, TlsClientBundle};
@@ -130,7 +132,10 @@ pub async fn run(cfg: Udp2TcpConfig, cli: Arc<Cli>) -> io::Result<()> {
     );
 
     let tls_bundle: Option<Arc<TlsClientBundle>> = if cfg.transport.uses_tls() {
-        Some(Arc::new(tls::build_client(&cli, cfg.dst_hostname.as_deref())?))
+        Some(Arc::new(tls::build_client(
+            &cli,
+            cfg.dst_hostname.as_deref(),
+        )?))
     } else {
         None
     };
@@ -268,7 +273,10 @@ async fn cleanup_task(conns: Arc<Mutex<HashMap<SocketAddr, ConnHandle>>>) {
         let now = Instant::now();
         let mut map = conns.lock().await;
         map.retain(|src, handle| {
-            let last = *handle.last_activity.lock().unwrap_or_else(|p| p.into_inner());
+            let last = *handle
+                .last_activity
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
             let idle = now.saturating_duration_since(last);
             let alive = idle < threshold && !handle.sender.is_closed();
             if !alive {
@@ -332,13 +340,12 @@ async fn run_source_connection(
     match cfg.transport {
         Transport::Raw => run_bytes_conn(stream, source, &cfg, &udp, &mut rx, &activity).await,
         Transport::Tls => {
-            let bundle = tls_bundle
-                .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "missing TLS bundle"))?;
+            let bundle = tls_bundle.ok_or_else(|| io::Error::other("missing TLS bundle"))?;
             let tls = bundle
                 .connector
                 .connect(bundle.server_name.clone(), stream)
                 .await
-                .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("tls: {e}")))?;
+                .map_err(|e| io::Error::other(format!("tls: {e}")))?;
             run_bytes_conn(tls, source, &cfg, &udp, &mut rx, &activity).await
         }
         Transport::WebSocket => {
@@ -346,13 +353,12 @@ async fn run_source_connection(
             run_ws_conn(ws, source, &cfg, &udp, &mut rx, &activity).await
         }
         Transport::Wss => {
-            let bundle = tls_bundle
-                .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "missing TLS bundle"))?;
+            let bundle = tls_bundle.ok_or_else(|| io::Error::other("missing TLS bundle"))?;
             let tls = bundle
                 .connector
                 .connect(bundle.server_name.clone(), stream)
                 .await
-                .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("tls: {e}")))?;
+                .map_err(|e| io::Error::other(format!("tls: {e}")))?;
             let ws = ws::connect(tls, cfg.ws_uri.clone(), &cfg.ws_headers).await?;
             run_ws_conn(ws, source, &cfg, &udp, &mut rx, &activity).await
         }
@@ -409,8 +415,13 @@ where
     let udp_to_tcp = async move {
         while let Some(pkt) = rx.recv().await {
             trace!(source = %pkt.source, len = pkt.data.len(), "udp->tcp");
-            frame::write_frame(&mut writer, pkt.source.port(), cfg.dst_tcp.port(), &pkt.data)
-                .await?;
+            frame::write_frame(
+                &mut writer,
+                pkt.source.port(),
+                cfg.dst_tcp.port(),
+                &pkt.data,
+            )
+            .await?;
         }
         Ok::<(), io::Error>(())
     };
@@ -438,7 +449,7 @@ where
     if let Some(id) = cfg.routing_id {
         ws.send(Message::binary(routing_id_bytes(id).to_vec()))
             .await
-            .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("ws send: {e}")))?;
+            .map_err(|e| io::Error::other(format!("ws send: {e}")))?;
     }
 
     let (mut ws_sink, mut ws_stream) = ws.split();
@@ -448,8 +459,7 @@ where
 
     let ws_to_udp = async move {
         while let Some(msg) = ws_stream.next().await {
-            let msg = msg
-                .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("ws recv: {e}")))?;
+            let msg = msg.map_err(|e| io::Error::other(format!("ws recv: {e}")))?;
             let data = match ws::message_into_binary(msg)? {
                 Some(b) => b,
                 None => continue,
@@ -478,7 +488,7 @@ where
             ws_sink
                 .send(Message::binary(framed))
                 .await
-                .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("ws send: {e}")))?;
+                .map_err(|e| io::Error::other(format!("ws send: {e}")))?;
         }
         Ok::<(), io::Error>(())
     };

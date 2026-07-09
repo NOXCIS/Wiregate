@@ -30,7 +30,9 @@ pub fn check_ifb_support() -> bool {
         .map(|s| s.success())
         .unwrap_or(false);
     if ok {
-        let _ = Command::new("ip").args(["link", "del", "test_ifb"]).status();
+        let _ = Command::new("ip")
+            .args(["link", "del", "test_ifb"])
+            .status();
         return true;
     }
     false
@@ -49,10 +51,7 @@ pub fn setup_ifb(real_dev: &InterfaceName) -> Result<(), String> {
         logf!("IFB device {} does not exist, creating...", ifb);
         let (ok, output) = run_capture("ip", &["link", "add", ifb.as_str(), "type", "ifb"]);
         if !ok {
-            logf!(
-                "ERROR: Failed to create IFB device: Output: {}",
-                output
-            );
+            logf!("ERROR: Failed to create IFB device: Output: {}", output);
             return Err(format!(
                 "failed to create IFB device {ifb}: output: {output}"
             ));
@@ -72,10 +71,7 @@ pub fn setup_ifb(real_dev: &InterfaceName) -> Result<(), String> {
 
     let (ok, output) = run_capture("ip", &["link", "set", "dev", ifb.as_str(), "up"]);
     if !ok {
-        logf!(
-            "ERROR: Failed to bring up IFB device: Output: {}",
-            output
-        );
+        logf!("ERROR: Failed to bring up IFB device: Output: {}", output);
         return Err(format!(
             "failed to set IFB device {ifb} up: output: {output}"
         ));
@@ -102,10 +98,7 @@ pub fn setup_ifb(real_dev: &InterfaceName) -> Result<(), String> {
             ],
         );
         if !ok {
-            logf!(
-                "ERROR: Failed to add ingress qdisc: Output: {}",
-                output
-            );
+            logf!("ERROR: Failed to add ingress qdisc: Output: {}", output);
             return Err(format!("failed to add ingress qdisc on {real_dev}"));
         }
         thread::sleep(Duration::from_millis(100));
@@ -133,7 +126,9 @@ pub fn add_ingress_redirect(
 ) -> Result<(), String> {
     logf!(
         "Adding ingress redirect from {} to {} for IP {}",
-        real_dev, ifb, allowed_ip
+        real_dev,
+        ifb,
+        allowed_ip
     );
 
     let (_, show_output) = run_capture(
@@ -155,7 +150,14 @@ pub fn add_ingress_redirect(
     // Remove any existing redirect filters for this IP.
     let (_, output) = run_capture(
         TC_PATH,
-        &["filter", "show", "dev", real_dev.as_str(), "parent", "ffff:"],
+        &[
+            "filter",
+            "show",
+            "dev",
+            real_dev.as_str(),
+            "parent",
+            "ffff:",
+        ],
     );
     let handles = parse_ingress_filter_output(&output, &ip_only);
     for handle in &handles {
@@ -177,7 +179,8 @@ pub fn add_ingress_redirect(
         if !ok {
             logf!(
                 "NOTE: Filter removal (handle {}) returned: Output: {}",
-                handle, out
+                handle,
+                out
             );
         }
     }
@@ -231,7 +234,9 @@ pub fn setup_basic_tc_shaping(
 ) -> Result<(), String> {
     logf!(
         "Setting up basic tc shaping on {} for IP {} at {} Kbps",
-        dev, allowed_ip, rate_kbps
+        dev,
+        allowed_ip,
+        rate_kbps
     );
 
     let (_, output) = run_capture(TC_PATH, &["qdisc", "add", "dev", dev.as_str(), "ingress"]);
@@ -281,9 +286,7 @@ pub fn setup_basic_tc_shaping(
     ];
     let (ok, output) = run_capture(TC_PATH, &args);
     if !ok {
-        return Err(format!(
-            "failed to add policing filter: output: {output}"
-        ));
+        return Err(format!("failed to add policing filter: output: {output}"));
     }
     Ok(())
 }

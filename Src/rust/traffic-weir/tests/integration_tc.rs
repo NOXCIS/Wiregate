@@ -33,10 +33,24 @@ fn end_to_end_htb_workflow() {
     let ip = "127.0.0.100/32";
 
     let setup = run_traffic_weir(&[
-        "-interface", IFACE, "-peer", peer, "-upload-rate", "1000",
-        "-download-rate", "2000", "-scheduler", "htb", "-allowed-ips", ip,
+        "-interface",
+        IFACE,
+        "-peer",
+        peer,
+        "-upload-rate",
+        "1000",
+        "-download-rate",
+        "2000",
+        "-scheduler",
+        "htb",
+        "-allowed-ips",
+        ip,
     ]);
-    assert!(setup.status.success(), "setup: {}", output_as_string(&setup));
+    assert!(
+        setup.status.success(),
+        "setup: {}",
+        output_as_string(&setup)
+    );
 
     let show = std::process::Command::new("tc")
         .args(["qdisc", "show", "dev", IFACE])
@@ -46,11 +60,25 @@ fn end_to_end_htb_workflow() {
     assert!(stdout.contains("htb"), "expected htb qdisc, got: {stdout}");
 
     let remove = run_traffic_weir(&[
-        "-interface", IFACE, "-peer", peer, "-upload-rate", "4194303",
-        "-download-rate", "4194303", "-scheduler", "htb", "-allowed-ips", ip,
+        "-interface",
+        IFACE,
+        "-peer",
+        peer,
+        "-upload-rate",
+        "4194303",
+        "-download-rate",
+        "4194303",
+        "-scheduler",
+        "htb",
+        "-allowed-ips",
+        ip,
         "-remove",
     ]);
-    assert!(remove.status.success(), "remove: {}", output_as_string(&remove));
+    assert!(
+        remove.status.success(),
+        "remove: {}",
+        output_as_string(&remove)
+    );
 
     let nuke = run_traffic_weir(&["-interface", IFACE, "-nuke"]);
     assert!(nuke.status.success(), "nuke: {}", output_as_string(&nuke));
@@ -64,18 +92,36 @@ fn htb_then_hfsc_on_different_peers() {
     nuke(IFACE);
 
     let htb = run_traffic_weir(&[
-        "-interface", IFACE, "-peer", "test_peer_htb_workflow",
-        "-upload-rate", "1000", "-download-rate", "2000",
-        "-scheduler", "htb", "-allowed-ips", "127.0.0.101/32",
+        "-interface",
+        IFACE,
+        "-peer",
+        "test_peer_htb_workflow",
+        "-upload-rate",
+        "1000",
+        "-download-rate",
+        "2000",
+        "-scheduler",
+        "htb",
+        "-allowed-ips",
+        "127.0.0.101/32",
     ]);
     assert!(htb.status.success(), "htb: {}", output_as_string(&htb));
 
     // HFSC should be rejected (or preserved, depending on state) because the
     // qdisc is already HTB with active peers. Either way the binary exits 0.
     let hfsc = run_traffic_weir(&[
-        "-interface", IFACE, "-peer", "test_peer_hfsc_workflow",
-        "-upload-rate", "1500", "-download-rate", "3000",
-        "-scheduler", "hfsc", "-allowed-ips", "127.0.0.102/32",
+        "-interface",
+        IFACE,
+        "-peer",
+        "test_peer_hfsc_workflow",
+        "-upload-rate",
+        "1500",
+        "-download-rate",
+        "3000",
+        "-scheduler",
+        "hfsc",
+        "-allowed-ips",
+        "127.0.0.102/32",
     ]);
     assert!(hfsc.status.success(), "hfsc: {}", output_as_string(&hfsc));
 }
@@ -88,9 +134,18 @@ fn cake_scheduler_is_rejected() {
     nuke(IFACE);
 
     let cake = run_traffic_weir(&[
-        "-interface", IFACE, "-peer", "test_peer_cake_workflow",
-        "-upload-rate", "2000", "-download-rate", "4000",
-        "-scheduler", "cake", "-allowed-ips", "127.0.0.103/32",
+        "-interface",
+        IFACE,
+        "-peer",
+        "test_peer_cake_workflow",
+        "-upload-rate",
+        "2000",
+        "-download-rate",
+        "4000",
+        "-scheduler",
+        "cake",
+        "-allowed-ips",
+        "127.0.0.103/32",
     ]);
     assert!(!cake.status.success(), "cake should be rejected");
 }
@@ -101,9 +156,18 @@ fn nonexistent_interface_fails() {
         return;
     }
     let out = run_traffic_weir(&[
-        "-interface", "nonexistent_dummy_xyz", "-peer", "test_peer_error",
-        "-upload-rate", "1000", "-download-rate", "2000",
-        "-scheduler", "htb", "-allowed-ips", "127.0.0.130/32",
+        "-interface",
+        "nonexistent_dummy_xyz",
+        "-peer",
+        "test_peer_error",
+        "-upload-rate",
+        "1000",
+        "-download-rate",
+        "2000",
+        "-scheduler",
+        "htb",
+        "-allowed-ips",
+        "127.0.0.130/32",
     ]);
     assert!(!out.status.success(), "expected failure on bogus interface");
 }
@@ -116,19 +180,44 @@ fn missing_required_flags_fails() {
     let cases: &[&[&str]] = &[
         // Missing interface.
         &[
-            "-peer", "test_peer", "-upload-rate", "1000", "-download-rate", "2000",
-            "-scheduler", "htb", "-allowed-ips", "127.0.0.141/32",
+            "-peer",
+            "test_peer",
+            "-upload-rate",
+            "1000",
+            "-download-rate",
+            "2000",
+            "-scheduler",
+            "htb",
+            "-allowed-ips",
+            "127.0.0.141/32",
         ],
         // Missing peer.
         &[
-            "-interface", IFACE, "-upload-rate", "1000", "-download-rate", "2000",
-            "-scheduler", "htb", "-allowed-ips", "127.0.0.142/32",
+            "-interface",
+            IFACE,
+            "-upload-rate",
+            "1000",
+            "-download-rate",
+            "2000",
+            "-scheduler",
+            "htb",
+            "-allowed-ips",
+            "127.0.0.142/32",
         ],
         // Invalid scheduler.
         &[
-            "-interface", IFACE, "-peer", "test_peer",
-            "-upload-rate", "1000", "-download-rate", "2000",
-            "-scheduler", "invalid", "-allowed-ips", "127.0.0.143/32",
+            "-interface",
+            IFACE,
+            "-peer",
+            "test_peer",
+            "-upload-rate",
+            "1000",
+            "-download-rate",
+            "2000",
+            "-scheduler",
+            "invalid",
+            "-allowed-ips",
+            "127.0.0.143/32",
         ],
     ];
     for args in cases {
@@ -147,15 +236,35 @@ fn stress_rapid_setup_teardown() {
         let peer = format!("test_peer_stress_{i}");
         let ip = format!("127.0.0.{}/32", 120 + i);
         let up = run_traffic_weir(&[
-            "-interface", IFACE, "-peer", &peer, "-upload-rate", "1000",
-            "-download-rate", "2000", "-scheduler", "htb", "-allowed-ips", &ip,
+            "-interface",
+            IFACE,
+            "-peer",
+            &peer,
+            "-upload-rate",
+            "1000",
+            "-download-rate",
+            "2000",
+            "-scheduler",
+            "htb",
+            "-allowed-ips",
+            &ip,
         ]);
         let _ = output_as_string(&up);
 
         let down = run_traffic_weir(&[
-            "-interface", IFACE, "-peer", &peer, "-upload-rate", "4194303",
-            "-download-rate", "4194303", "-scheduler", "htb",
-            "-allowed-ips", &ip, "-remove",
+            "-interface",
+            IFACE,
+            "-peer",
+            &peer,
+            "-upload-rate",
+            "4194303",
+            "-download-rate",
+            "4194303",
+            "-scheduler",
+            "htb",
+            "-allowed-ips",
+            &ip,
+            "-remove",
         ]);
         let _ = output_as_string(&down);
         std::thread::sleep(std::time::Duration::from_millis(10));

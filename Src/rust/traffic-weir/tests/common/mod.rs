@@ -53,7 +53,9 @@ pub fn setup_dummy(name: &str) {
     let _ = Command::new("ip")
         .args(["link", "add", name, "type", "dummy"])
         .status();
-    let _ = Command::new("ip").args(["link", "set", name, "up"]).status();
+    let _ = Command::new("ip")
+        .args(["link", "set", name, "up"])
+        .status();
 }
 
 #[cfg(feature = "linux-tc")]

@@ -57,14 +57,10 @@ fn validate_combination(cli: &Cli) -> Result<(), String> {
             "one of '--src-tcp' && '--dst-udp' or '--src-udp' && '--dst-tcp' must be given".into(),
         ),
         _ => {
-            if cli.tls
-                && cli.is_server()
-                && (cli.tls_cert.is_none() || cli.tls_key.is_none())
-            {
+            if cli.tls && cli.is_server() && (cli.tls_cert.is_none() || cli.tls_key.is_none()) {
                 return Err("TLS server mode requires --tls-cert and --tls-key".into());
             }
-            if !cli.tls
-                && (cli.tls_cert.is_some() || cli.tls_key.is_some() || cli.tls_ca.is_some())
+            if !cli.tls && (cli.tls_cert.is_some() || cli.tls_key.is_some() || cli.tls_ca.is_some())
             {
                 return Err("TLS certificate options require --tls to be enabled".into());
             }
@@ -86,7 +82,9 @@ fn resolve_thread_count() -> usize {
             _ => eprintln!("wg-tcp-tunnel: invalid WG_TCP_TUNNEL_THREADS={raw}"),
         }
     }
-    thread::available_parallelism().map(|n| n.get()).unwrap_or(1)
+    thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
 }
 
 fn resolve_affinity() -> Vec<usize> {

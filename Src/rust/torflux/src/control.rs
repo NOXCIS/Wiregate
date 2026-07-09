@@ -40,8 +40,8 @@ pub fn send_newnym(port: u16) -> Result<String, String> {
 
     write_cmd(reader.get_mut(), "SIGNAL NEWNYM")
         .map_err(|e| format!("Failed to send NEWNYM: {e}"))?;
-    let resp = read_line(&mut reader)
-        .map_err(|e| format!("Failed to read NEWNYM response: {e}"))?;
+    let resp =
+        read_line(&mut reader).map_err(|e| format!("Failed to read NEWNYM response: {e}"))?;
     if !resp.trim_start().starts_with("250") {
         return Err("Failed to send NEWNYM signal".to_string());
     }
@@ -67,8 +67,7 @@ pub fn send_hup(port: u16) -> Result<(), String> {
     cookie_authenticate(&mut reader)?;
     write_cmd(reader.get_mut(), "SIGNAL HUP")
         .map_err(|e| format!("Failed to write SIGNAL HUP: {e}"))?;
-    let resp = read_line(&mut reader)
-        .map_err(|e| format!("Failed to read HUP response: {e}"))?;
+    let resp = read_line(&mut reader).map_err(|e| format!("Failed to read HUP response: {e}"))?;
     if !resp.trim_start().starts_with("250") {
         return Err("Failed to send HUP signal".to_string());
     }
@@ -76,18 +75,15 @@ pub fn send_hup(port: u16) -> Result<(), String> {
 }
 
 pub fn send_halt(port: u16) -> Result<(), String> {
-    let mut conn = dial("127.0.0.1", port, SOCKET_TIMEOUT).map_err(|e| {
-        format!("Connection to Tor control port {port} failed: {e}")
-    })?;
+    let mut conn = dial("127.0.0.1", port, SOCKET_TIMEOUT)
+        .map_err(|e| format!("Connection to Tor control port {port} failed: {e}"))?;
     let mut reader = BufReader::new(&mut conn);
 
-    cookie_authenticate(&mut reader)
-        .map_err(|e| format!("{e} on port {port}"))?;
+    cookie_authenticate(&mut reader).map_err(|e| format!("{e} on port {port}"))?;
     write_cmd(reader.get_mut(), "SIGNAL HALT")
         .map_err(|e| format!("Failed to read HALT response on port {port}: {e}"))?;
-    let resp = read_line(&mut reader).map_err(|e| {
-        format!("Failed to read HALT response on port {port}: {e}")
-    })?;
+    let resp = read_line(&mut reader)
+        .map_err(|e| format!("Failed to read HALT response on port {port}: {e}"))?;
     if !resp.trim_start().starts_with("250") {
         return Err(format!("Failed to send HALT signal to port {port}"));
     }

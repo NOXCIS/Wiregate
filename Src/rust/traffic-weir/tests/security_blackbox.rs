@@ -29,7 +29,14 @@ fn assert_no_injection_evidence(name: &str, body: &str, success: bool) {
         // Literal shell-substitution/leak indicators should never appear on a
         // successful run. On rejection the output may quote the offending
         // argument verbatim; that is fine.
-        for needle in ["injected", "root:", "uid=", "rm -rf", "whoami", "/etc/passwd"] {
+        for needle in [
+            "injected",
+            "root:",
+            "uid=",
+            "rm -rf",
+            "whoami",
+            "/etc/passwd",
+        ] {
             assert!(
                 !body.contains(needle),
                 "SECURITY: {name} shows injection evidence '{needle}' in: {body}"
@@ -52,8 +59,17 @@ fn input_validation_matrix() {
         Case {
             name: "Valid IPv4",
             args: &[
-                "-interface", "lo", "-peer", "test_peer", "-upload-rate", "1000",
-                "-download-rate", "2000", "-scheduler", "htb", "-allowed-ips",
+                "-interface",
+                "lo",
+                "-peer",
+                "test_peer",
+                "-upload-rate",
+                "1000",
+                "-download-rate",
+                "2000",
+                "-scheduler",
+                "htb",
+                "-allowed-ips",
                 "127.0.0.1/32",
             ],
             expect_error: false,
@@ -61,8 +77,17 @@ fn input_validation_matrix() {
         Case {
             name: "Valid IPv6",
             args: &[
-                "-interface", "lo", "-peer", "test_peer", "-upload-rate", "1000",
-                "-download-rate", "2000", "-scheduler", "htb", "-allowed-ips",
+                "-interface",
+                "lo",
+                "-peer",
+                "test_peer",
+                "-upload-rate",
+                "1000",
+                "-download-rate",
+                "2000",
+                "-scheduler",
+                "htb",
+                "-allowed-ips",
                 "::1/128",
             ],
             expect_error: false,
@@ -70,8 +95,17 @@ fn input_validation_matrix() {
         Case {
             name: "Invalid IP format",
             args: &[
-                "-interface", "lo", "-peer", "test_peer", "-upload-rate", "1000",
-                "-download-rate", "2000", "-scheduler", "htb", "-allowed-ips",
+                "-interface",
+                "lo",
+                "-peer",
+                "test_peer",
+                "-upload-rate",
+                "1000",
+                "-download-rate",
+                "2000",
+                "-scheduler",
+                "htb",
+                "-allowed-ips",
                 "invalid-ip",
             ],
             expect_error: true,
@@ -79,8 +113,17 @@ fn input_validation_matrix() {
         Case {
             name: "Negative rate",
             args: &[
-                "-interface", "lo", "-peer", "test_peer", "-upload-rate", "-1000",
-                "-download-rate", "2000", "-scheduler", "htb", "-allowed-ips",
+                "-interface",
+                "lo",
+                "-peer",
+                "test_peer",
+                "-upload-rate",
+                "-1000",
+                "-download-rate",
+                "2000",
+                "-scheduler",
+                "htb",
+                "-allowed-ips",
                 "127.0.0.1/32",
             ],
             expect_error: true,
@@ -88,17 +131,35 @@ fn input_validation_matrix() {
         Case {
             name: "Excessive rate",
             args: &[
-                "-interface", "lo", "-peer", "test_peer", "-upload-rate",
-                "999999999", "-download-rate", "2000", "-scheduler", "htb",
-                "-allowed-ips", "127.0.0.1/32",
+                "-interface",
+                "lo",
+                "-peer",
+                "test_peer",
+                "-upload-rate",
+                "999999999",
+                "-download-rate",
+                "2000",
+                "-scheduler",
+                "htb",
+                "-allowed-ips",
+                "127.0.0.1/32",
             ],
             expect_error: true,
         },
         Case {
             name: "Empty peer ID",
             args: &[
-                "-interface", "lo", "-peer", "", "-upload-rate", "1000",
-                "-download-rate", "2000", "-scheduler", "htb", "-allowed-ips",
+                "-interface",
+                "lo",
+                "-peer",
+                "",
+                "-upload-rate",
+                "1000",
+                "-download-rate",
+                "2000",
+                "-scheduler",
+                "htb",
+                "-allowed-ips",
                 "127.0.0.1/32",
             ],
             expect_error: true,
@@ -106,18 +167,36 @@ fn input_validation_matrix() {
         Case {
             name: "Special characters in peer",
             args: &[
-                "-interface", "lo", "-peer", "test_peer;rm -rf /", "-upload-rate",
-                "1000", "-download-rate", "2000", "-scheduler", "htb",
-                "-allowed-ips", "127.0.0.1/32",
+                "-interface",
+                "lo",
+                "-peer",
+                "test_peer;rm -rf /",
+                "-upload-rate",
+                "1000",
+                "-download-rate",
+                "2000",
+                "-scheduler",
+                "htb",
+                "-allowed-ips",
+                "127.0.0.1/32",
             ],
             expect_error: true,
         },
         Case {
             name: "Path traversal attempt",
             args: &[
-                "-interface", "lo", "-peer", "../../../etc/passwd",
-                "-upload-rate", "1000", "-download-rate", "2000", "-scheduler",
-                "htb", "-allowed-ips", "127.0.0.1/32",
+                "-interface",
+                "lo",
+                "-peer",
+                "../../../etc/passwd",
+                "-upload-rate",
+                "1000",
+                "-download-rate",
+                "2000",
+                "-scheduler",
+                "htb",
+                "-allowed-ips",
+                "127.0.0.1/32",
             ],
             expect_error: true,
         },
@@ -129,7 +208,8 @@ fn input_validation_matrix() {
             assert!(
                 !out.status.success(),
                 "{}: expected failure, got success: {}",
-                c.name, body
+                c.name,
+                body
             );
         }
         assert_no_injection_evidence(c.name, &body, out.status.success());
@@ -152,8 +232,17 @@ fn command_injection_is_rejected() {
     ];
     for (name, peer) in cases {
         let out = run_traffic_weir(&[
-            "-interface", "lo", "-peer", peer, "-upload-rate", "1000",
-            "-download-rate", "2000", "-scheduler", "htb", "-allowed-ips",
+            "-interface",
+            "lo",
+            "-peer",
+            peer,
+            "-upload-rate",
+            "1000",
+            "-download-rate",
+            "2000",
+            "-scheduler",
+            "htb",
+            "-allowed-ips",
             "127.0.0.1/32",
         ]);
         let body = output_as_string(&out);
@@ -177,20 +266,40 @@ fn resource_limits_matrix() {
         expect_error: bool,
     }
     let cases: &[Case] = &[
-        Case { name: "Negative rates",    up: "-1000", down: "-2000", expect_error: true },
-        Case { name: "Non-numeric rates", up: "abc",   down: "def",   expect_error: true },
+        Case {
+            name: "Negative rates",
+            up: "-1000",
+            down: "-2000",
+            expect_error: true,
+        },
+        Case {
+            name: "Non-numeric rates",
+            up: "abc",
+            down: "def",
+            expect_error: true,
+        },
     ];
     for c in cases {
         let out = run_traffic_weir(&[
-            "-interface", "lo", "-peer", "test_peer_resource",
-            "-upload-rate", c.up, "-download-rate", c.down,
-            "-scheduler", "htb", "-allowed-ips", "127.0.0.1/32",
+            "-interface",
+            "lo",
+            "-peer",
+            "test_peer_resource",
+            "-upload-rate",
+            c.up,
+            "-download-rate",
+            c.down,
+            "-scheduler",
+            "htb",
+            "-allowed-ips",
+            "127.0.0.1/32",
         ]);
         let body = output_as_string(&out);
         if c.expect_error {
             assert!(
                 !out.status.success(),
-                "{}: expected failure, body: {body}", c.name
+                "{}: expected failure, body: {body}",
+                c.name
             );
         }
     }
@@ -209,9 +318,18 @@ fn interface_security_matrix() {
     ];
     for (name, iface, expect_error) in cases {
         let out = run_traffic_weir(&[
-            "-interface", iface, "-peer", "test_peer_interface",
-            "-upload-rate", "1000", "-download-rate", "2000",
-            "-scheduler", "htb", "-allowed-ips", "127.0.0.1/32",
+            "-interface",
+            iface,
+            "-peer",
+            "test_peer_interface",
+            "-upload-rate",
+            "1000",
+            "-download-rate",
+            "2000",
+            "-scheduler",
+            "htb",
+            "-allowed-ips",
+            "127.0.0.1/32",
         ]);
         let body = output_as_string(&out);
         if expect_error {
@@ -235,10 +353,20 @@ fn protocol_validation_matrix() {
     ];
     for (name, proto, expect_error) in cases {
         let out = run_traffic_weir(&[
-            "-interface", "lo", "-peer", "test_peer_protocol",
-            "-upload-rate", "1000", "-download-rate", "2000",
-            "-scheduler", "htb", "-allowed-ips", "127.0.0.1/32",
-            "-protocol", proto,
+            "-interface",
+            "lo",
+            "-peer",
+            "test_peer_protocol",
+            "-upload-rate",
+            "1000",
+            "-download-rate",
+            "2000",
+            "-scheduler",
+            "htb",
+            "-allowed-ips",
+            "127.0.0.1/32",
+            "-protocol",
+            proto,
         ]);
         let body = output_as_string(&out);
         if expect_error {
@@ -264,10 +392,18 @@ fn scheduler_security_matrix() {
     ];
     for (name, sched, expect_error) in cases {
         let out = run_traffic_weir(&[
-            "-interface", "lo", "-peer", "test_peer_scheduler",
-            "-upload-rate", "1000", "-download-rate", "2000",
-            "-allowed-ips", "127.0.0.1/32",
-            "-scheduler", sched,
+            "-interface",
+            "lo",
+            "-peer",
+            "test_peer_scheduler",
+            "-upload-rate",
+            "1000",
+            "-download-rate",
+            "2000",
+            "-allowed-ips",
+            "127.0.0.1/32",
+            "-scheduler",
+            sched,
         ]);
         let body = output_as_string(&out);
         if expect_error {

@@ -13,17 +13,30 @@ use crate::scheduler::{
 };
 use crate::validators::{AllowedIp, InterfaceName, PeerId};
 
+/// Parameters for per-peer download/upload shaping.
+pub struct PeerShapingParams<'a> {
+    pub iface: &'a InterfaceName,
+    pub peer_key: &'a str,
+    pub upload_rate: i64,
+    pub download_rate: i64,
+    pub upload_rate_original: i64,
+    pub download_rate_original: i64,
+    pub allowed_ip: &'a AllowedIp,
+    pub debug_dump: bool,
+}
+
 /// Apply download/upload shaping for one peer. Returns 0 on success, 1 on failure.
-pub fn apply_peer_shaping(
-    iface: &InterfaceName,
-    peer_key: &str,
-    upload_rate: i64,
-    download_rate: i64,
-    upload_rate_original: i64,
-    download_rate_original: i64,
-    allowed_ip: &AllowedIp,
-    debug_dump: bool,
-) -> i32 {
+pub fn apply_peer_shaping(params: PeerShapingParams<'_>) -> i32 {
+    let PeerShapingParams {
+        iface,
+        peer_key,
+        upload_rate,
+        download_rate,
+        upload_rate_original,
+        download_rate_original,
+        allowed_ip,
+        debug_dump,
+    } = params;
     logf!("Checking existing traffic control setup on main interface...");
     if let Err(e) = qdisc::check_and_setup_root_qdisc_with_ipv6(iface, Some(allowed_ip)) {
         logf!("ERROR: Failed to set up root qdisc: {}", e);
@@ -66,7 +79,10 @@ pub fn apply_peer_shaping(
         );
         let _ = remove_filter(iface.as_str(), allowed_ip);
         if let Err(e) = add_passthrough_filter(iface.as_str(), allowed_ip) {
-            logf!("WARNING: Could not add passthrough filter for download: {}", e);
+            logf!(
+                "WARNING: Could not add passthrough filter for download: {}",
+                e
+            );
         }
     } else {
         logf!("No download rate limit requested (unlimited)");
@@ -93,9 +109,7 @@ pub fn apply_peer_shaping(
                     logf!("ERROR: Error setting up root qdisc on IFB device: {}", e);
                     return 1;
                 }
-                if let Err(e) =
-                    create_class(ifb_name.as_str(), &upload_class_id, upload_rate)
-                {
+                if let Err(e) = create_class(ifb_name.as_str(), &upload_class_id, upload_rate) {
                     logf!("ERROR: Error creating upload class on IFB device: {}", e);
                     return 1;
                 }
@@ -161,9 +175,7 @@ pub fn remove_peer_shaping(iface: &InterfaceName, peer_key: &str, allowed_ip: &A
         .map(|o| o.status.success())
         .unwrap_or(false);
     if ifb_exists {
-        if let Err(e) =
-            remove_peer_rate_limit_on_device(ifb_name.as_str(), allowed_ip, peer_key)
-        {
+        if let Err(e) = remove_peer_rate_limit_on_device(ifb_name.as_str(), allowed_ip, peer_key) {
             logf!("ERROR: Error removing rate limits on IFB device: {}", e);
             return 1;
         }
@@ -256,7 +268,10 @@ pub fn run_batch(iface: &InterfaceName, protocol: &str, stdin_json: &str) -> i32
         let ips = match crate::validators::parse_allowed_ips(&entry.allowed_ips) {
             Ok(v) if !v.is_empty() => v,
             Ok(_) => {
-                logf!("ERROR: batch entry {}: allowed_ips produced no valid entries", idx);
+                logf!(
+                    "ERROR: batch entry {}: allowed_ips produced no valid entries",
+                    idx
+                );
                 failures += 1;
                 continue;
             }
@@ -311,16 +326,16 @@ pub fn run_batch(iface: &InterfaceName, protocol: &str, stdin_json: &str) -> i32
             download_rate
         );
 
-        if apply_peer_shaping(
+        if apply_peer_shaping(PeerShapingParams {
             iface,
-            &entry.peer,
+            peer_key: &entry.peer,
             upload_rate,
             download_rate,
             upload_rate_original,
             download_rate_original,
             allowed_ip,
-            false,
-        ) != 0
+            debug_dump: false,
+        }) != 0
         {
             failures += 1;
         } else {
@@ -373,10 +388,7 @@ fn dump_tc_debug(dev: &str) {
     let ifb_name = ifb_dev(dev);
     if let Some(out) = tc_combined(TC_PATH, &["qdisc", "show", "dev", ifb_name.as_str()]) {
         if !out.is_empty() {
-            logf!(
-                "=== TC DEBUG: Current configuration on {} ===",
-                ifb_name
-            );
+            logf!("=== TC DEBUG: Current configuration on {} ===", ifb_name);
             logf!("Qdisc:\n{}", out);
             if let Some(out) = tc_combined(TC_PATH, &["class", "show", "dev", ifb_name.as_str()]) {
                 logf!("Classes:\n{}", out);
@@ -390,13 +402,9 @@ fn dump_tc_debug(dev: &str) {
 }
 
 fn tc_combined(tc_path: &str, args: &[&str]) -> Option<String> {
-    Command::new(tc_path)
-        .args(args)
-        .output()
-        .ok()
-        .map(|out| {
-            let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
-            s.push_str(&String::from_utf8_lossy(&out.stderr));
-            s
-        })
+    Command::new(tc_path).args(args).output().ok().map(|out| {
+        let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
+        s.push_str(&String::from_utf8_lossy(&out.stderr));
+        s
+    })
 }

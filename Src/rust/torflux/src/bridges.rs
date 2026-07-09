@@ -121,7 +121,8 @@ mod tests {
 
     #[test]
     fn extracts_webtunnel_lines() {
-        let body = "<p>webtunnel [2001:db8::1]:443 CAFE url=https://example.com/xyz ver=0.0.1<br></p>";
+        let body =
+            "<p>webtunnel [2001:db8::1]:443 CAFE url=https://example.com/xyz ver=0.0.1<br></p>";
         let out = parse_bridges(body, "webtunnel").unwrap();
         assert_eq!(
             out,
@@ -140,7 +141,9 @@ mod tests {
         assert!(is_network_unreachable(
             "io: Network unreachable (os error 101)"
         ));
-        assert!(is_network_unreachable("io: No route to host (os error 113)"));
+        assert!(is_network_unreachable(
+            "io: No route to host (os error 113)"
+        ));
         assert!(is_network_unreachable(
             "Connect failed: address family not supported"
         ));

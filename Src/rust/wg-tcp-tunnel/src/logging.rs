@@ -25,8 +25,8 @@ pub fn level_for_count(count: i32) -> Level {
 /// `RUST_LOG` if set. Safe to call exactly once at process startup.
 pub fn init(count: i32, systemd: bool) {
     let level = level_for_count(count);
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new(level.to_string()));
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(level.to_string()));
 
     let builder = fmt()
         .with_env_filter(filter)

@@ -167,7 +167,6 @@ lint:rust-fmt:
   resource_group: docker-ci-host
   rules: *mr_or_main_push
   timeout: 20m
-  allow_failure: true
   cache:
     key: "rust-${CI_COMMIT_REF_SLUG}"
     paths:
@@ -190,7 +189,6 @@ lint:rust-clippy:
   resource_group: docker-ci-host
   rules: *mr_or_main_push
   timeout: 45m
-  allow_failure: true
   cache:
     key: "rust-${CI_COMMIT_REF_SLUG}"
     paths:

@@ -51,8 +51,8 @@ pub fn build_client_request(uri: Uri, extra_headers: &[String]) -> io::Result<Re
         .header(SEC_WEBSOCKET_KEY, key);
 
     for h in extra_headers {
-        let (name, value) = parse_http_header(h)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        let (name, value) =
+            parse_http_header(h).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         let header_name = HeaderName::try_from(name.as_str())
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
         let header_value = HeaderValue::try_from(value.as_str())
@@ -112,7 +112,7 @@ where
 {
     accept_async_with_config(stream, Some(default_config()))
         .await
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("ws accept: {e}")))
+        .map_err(|e| io::Error::other(format!("ws accept: {e}")))
 }
 
 /// Perform a client-side WebSocket handshake.
@@ -127,7 +127,7 @@ where
     let req = build_client_request(uri, extra_headers)?;
     let (ws, _resp) = client_async_with_config(req, stream, Some(default_config()))
         .await
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("ws connect: {e}")))?;
+        .map_err(|e| io::Error::other(format!("ws connect: {e}")))?;
     Ok(ws)
 }
 
@@ -159,10 +159,7 @@ mod tests {
         let uri: Uri = "ws://example.com:9000/".parse().unwrap();
         let req = build_client_request(
             uri,
-            &[
-                "X-Auth: secret".to_string(),
-                "X-Route:  wg0".to_string(),
-            ],
+            &["X-Auth: secret".to_string(), "X-Route:  wg0".to_string()],
         )
         .unwrap();
         assert_eq!(req.headers().get("x-auth").unwrap(), "secret");

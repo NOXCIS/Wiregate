@@ -27,6 +27,12 @@ pub struct FlagSet {
     pub positional: Vec<String>,
 }
 
+impl Default for FlagSet {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl FlagSet {
     pub fn new() -> Self {
         Self {

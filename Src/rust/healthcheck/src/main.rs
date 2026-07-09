@@ -106,10 +106,7 @@ fn check_wireguard_interfaces() -> (bool, String) {
             wg_ifaces = count_interfaces(&String::from_utf8_lossy(&o.stdout));
         }
         Ok(o) => {
-            errors.push(format!(
-                "wg: {}",
-                String::from_utf8_lossy(&o.stderr).trim()
-            ));
+            errors.push(format!("wg: {}", String::from_utf8_lossy(&o.stderr).trim()));
         }
         Err(e) => errors.push(format!("wg: {e}")),
     }
@@ -150,7 +147,10 @@ fn check_wireguard_interfaces() -> (bool, String) {
             format!("No active interfaces found: {}", errors.join("; ")),
         );
     }
-    (false, "No WireGuard or AmneziaWG interfaces found".to_string())
+    (
+        false,
+        "No WireGuard or AmneziaWG interfaces found".to_string(),
+    )
 }
 
 fn check_dashboard() -> HealthCheckResult {
@@ -207,9 +207,7 @@ fn check_dashboard() -> HealthCheckResult {
         return HealthCheckResult {
             service: "Dashboard".to_string(),
             status: "warning".to_string(),
-            message: format!(
-                "Port {DASHBOARD_HTTPS_ALT_PORT} listening but HTTPS check failed"
-            ),
+            message: format!("Port {DASHBOARD_HTTPS_ALT_PORT} listening but HTTPS check failed"),
             healthy: false,
         };
     }

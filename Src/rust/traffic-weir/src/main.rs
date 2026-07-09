@@ -5,12 +5,10 @@
 use std::panic::{self, AssertUnwindSafe};
 use std::process::{Command, ExitCode};
 
-use traffic_weir::config::{
-    ifb_dev, set_scheduler_type, supports_64bit, TC_PATH,
-};
+use traffic_weir::config::{ifb_dev, set_scheduler_type, supports_64bit, TC_PATH};
 use traffic_weir::peer_ops;
-use traffic_weir::{flags, go_log, logf, qdisc, scheduler, validators};
 use traffic_weir::scheduler::FilterInfo;
+use traffic_weir::{flags, go_log, logf, qdisc, scheduler, validators};
 
 fn parse_i64(raw: &str, name: &str) -> Result<i64, String> {
     if raw.is_empty() {
@@ -186,7 +184,9 @@ fn run_inner(args: ParsedArgs) -> i32 {
     let caps = scheduler::get_system_capabilities();
     logf!(
         "System capabilities: 64-bit rates: {}, max rate: {} Kbps, scheduler: {}",
-        caps.supports_64bit_rates, caps.maximum_rate, caps.scheduler_type
+        caps.supports_64bit_rates,
+        caps.maximum_rate,
+        caps.scheduler_type
     );
 
     let upload_rate = match scheduler::validate_rate(args.upload_rate) {
@@ -204,10 +204,7 @@ fn run_inner(args: ParsedArgs) -> i32 {
         }
     };
 
-    logf!(
-        "Using manually selected scheduler type: {}",
-        args.scheduler
-    );
+    logf!("Using manually selected scheduler type: {}", args.scheduler);
     logf!(
         "Configuration: interface={}, peer={}, upload-rate={}, download-rate={}, protocol={}, remove={}",
         args.iface, args.peer_key, upload_rate, download_rate, args.protocol, args.remove
@@ -267,16 +264,16 @@ fn run_inner(args: ParsedArgs) -> i32 {
         return peer_ops::remove_peer_shaping(iface, &args.peer_key, allowed_ip);
     }
 
-    peer_ops::apply_peer_shaping(
+    peer_ops::apply_peer_shaping(peer_ops::PeerShapingParams {
         iface,
-        &args.peer_key,
+        peer_key: &args.peer_key,
         upload_rate,
         download_rate,
-        args.upload_rate_original,
-        args.download_rate_original,
+        upload_rate_original: args.upload_rate_original,
+        download_rate_original: args.download_rate_original,
         allowed_ip,
-        true,
-    )
+        debug_dump: true,
+    })
 }
 
 fn read_stdin_json() -> String {

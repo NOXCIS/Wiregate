@@ -32,12 +32,18 @@ pub fn remove_peer_rate_limit_on_device(
     let base = peer_to_class_base(peer_key);
     let class1 = format!("1:{base}1");
     let class2 = format!("1:{base}2");
-    logf!("Starting rate limit removal for peer {} on {}", peer_key, dev);
+    logf!(
+        "Starting rate limit removal for peer {} on {}",
+        peer_key,
+        dev
+    );
 
     if let Err(e) = crate::scheduler::remove_filter(dev, allowed_ip) {
         logf!(
             "NOTE: filter removal for {} on {} returned: {} (proceeding)",
-            allowed_ip, dev, e
+            allowed_ip,
+            dev,
+            e
         );
     }
 
@@ -52,16 +58,17 @@ pub fn remove_peer_rate_limit_on_device(
                 logf!("Successfully removed class {} on {}", class, dev);
                 break;
             }
-            if output.contains("No such file or directory")
-                || output.contains("does not exist")
-            {
+            if output.contains("No such file or directory") || output.contains("does not exist") {
                 // Already gone -- treat as success.
                 break;
             }
             if attempts >= 3 {
                 logf!(
                     "NOTE: class {} delete on {} returned after {} attempts: {}",
-                    class, dev, attempts, output
+                    class,
+                    dev,
+                    attempts,
+                    output
                 );
                 break;
             }

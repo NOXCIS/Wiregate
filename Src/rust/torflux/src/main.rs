@@ -15,9 +15,9 @@ mod go_log;
 
 use std::process::{Command, ExitCode, Stdio};
 
-use wiregate_common::flags;
 use crate::control::{send_halt, send_hup, send_newnym, CONTROL_PORT_DNS, CONTROL_PORT_MAIN};
 use crate::go_log::log_message;
+use wiregate_common::flags;
 
 fn start_tor(config_path: &str) -> bool {
     // Background spawn: we intentionally do not wait. Stdout/stderr go to
@@ -132,9 +132,7 @@ fn run() -> i32 {
             "stop" => match send_halt(port) {
                 Ok(()) => {
                     log_message(
-                        &format!(
-                            "[TOR-FLUX] Tor process on port {port} stopped successfully"
-                        ),
+                        &format!("[TOR-FLUX] Tor process on port {port} stopped successfully"),
                         false,
                         true,
                     );

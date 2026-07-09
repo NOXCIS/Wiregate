@@ -33,14 +33,27 @@ pub fn ensure_ipv6_support(dev: &InterfaceName) -> Result<(), String> {
         dev
     );
     let args = [
-        "filter", "add", "dev", dev.as_str(), "protocol", "ipv6", "parent", "1:", "prio", "2",
-        "u32", "match", "ip6", "src", "::/0", "flowid", "1:99",
+        "filter",
+        "add",
+        "dev",
+        dev.as_str(),
+        "protocol",
+        "ipv6",
+        "parent",
+        "1:",
+        "prio",
+        "2",
+        "u32",
+        "match",
+        "ip6",
+        "src",
+        "::/0",
+        "flowid",
+        "1:99",
     ];
     let (ok, output) = tc_capture(&args);
     if !ok {
-        return Err(format!(
-            "failed to add IPv6 base filter: output: {output}"
-        ));
+        return Err(format!("failed to add IPv6 base filter: output: {output}"));
     }
     logf!("Successfully added IPv6 support to {}", dev);
     Ok(())
@@ -49,15 +62,48 @@ pub fn ensure_ipv6_support(dev: &InterfaceName) -> Result<(), String> {
 /// Port of `AddDualStackSupport`.
 pub fn add_dual_stack_support(dev: &InterfaceName) -> Result<(), String> {
     let ipv4 = [
-        "filter", "add", "dev", dev.as_str(), "protocol", "ip", "parent", "1:", "prio", "100",
-        "u32", "match", "u32", "0", "0", "flowid", "1:99",
+        "filter",
+        "add",
+        "dev",
+        dev.as_str(),
+        "protocol",
+        "ip",
+        "parent",
+        "1:",
+        "prio",
+        "100",
+        "u32",
+        "match",
+        "u32",
+        "0",
+        "0",
+        "flowid",
+        "1:99",
     ];
     if let (false, output) = tc_capture(&ipv4) {
-        logf!("WARNING: Could not add IPv4 base filter: output: {}", output);
+        logf!(
+            "WARNING: Could not add IPv4 base filter: output: {}",
+            output
+        );
     }
     let ipv6 = [
-        "filter", "add", "dev", dev.as_str(), "protocol", "ipv6", "parent", "1:", "prio", "101",
-        "u32", "match", "ip6", "src", "::/0", "flowid", "1:99",
+        "filter",
+        "add",
+        "dev",
+        dev.as_str(),
+        "protocol",
+        "ipv6",
+        "parent",
+        "1:",
+        "prio",
+        "101",
+        "u32",
+        "match",
+        "ip6",
+        "src",
+        "::/0",
+        "flowid",
+        "1:99",
     ];
     if let (false, output) = tc_capture(&ipv6) {
         logf!(
@@ -93,7 +139,8 @@ pub fn check_and_setup_root_qdisc_with_ipv6(
     if output.contains(&format!("qdisc {desired}")) {
         logf!(
             "Desired {} qdisc already exists on {}, preserving existing setup",
-            desired, dev
+            desired,
+            dev
         );
         return Ok(());
     }
@@ -115,10 +162,7 @@ pub fn check_and_setup_root_qdisc_with_ipv6(
         let mut has_active_classes = false;
         if ok_classes {
             for line in class_output.lines() {
-                if line.contains("class ")
-                    && !line.contains("1:99")
-                    && !line.contains("root")
-                {
+                if line.contains("class ") && !line.contains("1:99") && !line.contains("root") {
                     has_active_classes = true;
                     break;
                 }
@@ -128,7 +172,9 @@ pub fn check_and_setup_root_qdisc_with_ipv6(
         if has_active_classes {
             logf!(
                 "WARNING: Interface {} has {} qdisc but -scheduler {} was specified",
-                dev, existing_kind, desired
+                dev,
+                existing_kind,
+                desired
             );
             logf!(
                 "INFO: Preserving existing {} qdisc (has active peer rate limits)",
@@ -144,11 +190,11 @@ pub fn check_and_setup_root_qdisc_with_ipv6(
         } else {
             logf!(
                 "INFO: Found existing {} qdisc on {} with no active classes",
-                existing_kind, dev
+                existing_kind,
+                dev
             );
             logf!("INFO: Swapping to {} qdisc as requested", desired);
-            let (_, del_output) =
-                tc_capture(&["qdisc", "del", "dev", dev.as_str(), "root"]);
+            let (_, del_output) = tc_capture(&["qdisc", "del", "dev", dev.as_str(), "root"]);
             if !del_output.is_empty() {
                 logf!(
                     "WARNING: Could not remove existing qdisc: output: {}",
@@ -163,9 +209,7 @@ pub fn check_and_setup_root_qdisc_with_ipv6(
 
     match setup_root_qdisc(dev) {
         Ok(()) => Ok(()),
-        Err(e)
-            if e.contains("Exclusivity flag on") || e.contains("File exists") =>
-        {
+        Err(e) if e.contains("Exclusivity flag on") || e.contains("File exists") => {
             logf!("Exclusivity flag detected, attempting forced cleanup and retry...");
             let _ = tc_capture(&["qdisc", "del", "dev", dev.as_str(), "root"]);
             let _ = tc_capture(&["qdisc", "del", "dev", dev.as_str(), "ingress"]);
@@ -181,13 +225,32 @@ pub fn setup_root_qdisc(dev: &InterfaceName) -> Result<(), String> {
     let qdisc_args: Vec<&str> = if kind == SCHEDULER_HFSC {
         logf!("Setting up root HFSC qdisc on {}...", dev);
         vec![
-            "qdisc", "add", "dev", dev.as_str(), "root", "handle", "1:", "hfsc", "default", "99",
+            "qdisc",
+            "add",
+            "dev",
+            dev.as_str(),
+            "root",
+            "handle",
+            "1:",
+            "hfsc",
+            "default",
+            "99",
         ]
     } else {
         logf!("Setting up root HTB qdisc on {}...", dev);
         vec![
-            "qdisc", "add", "dev", dev.as_str(), "root", "handle", "1:", "htb", "default", "99",
-            "direct_qlen", "1000",
+            "qdisc",
+            "add",
+            "dev",
+            dev.as_str(),
+            "root",
+            "handle",
+            "1:",
+            "htb",
+            "default",
+            "99",
+            "direct_qlen",
+            "1000",
         ]
     };
     let (ok, output) = tc_capture(&qdisc_args);
@@ -199,19 +262,42 @@ pub fn setup_root_qdisc(dev: &InterfaceName) -> Result<(), String> {
 
     if kind == SCHEDULER_HFSC {
         let args = [
-            "class", "add", "dev", dev.as_str(), "parent", "1:", "classid", "1:1",
-            "hfsc", "ls", "rate", MAX_RATE, "ul", "rate", MAX_RATE,
+            "class",
+            "add",
+            "dev",
+            dev.as_str(),
+            "parent",
+            "1:",
+            "classid",
+            "1:1",
+            "hfsc",
+            "ls",
+            "rate",
+            MAX_RATE,
+            "ul",
+            "rate",
+            MAX_RATE,
         ];
         match tc_capture(&args) {
             (true, _) => logf!("Created root class 1:1 on {} with rate {}", dev, MAX_RATE),
-            (false, out) => logf!(
-                "WARNING: Could not create root class 1:1: output: {}",
-                out
-            ),
+            (false, out) => logf!("WARNING: Could not create root class 1:1: output: {}", out),
         }
         let args = [
-            "class", "add", "dev", dev.as_str(), "parent", "1:1", "classid", "1:99",
-            "hfsc", "ls", "rate", MAX_RATE, "ul", "rate", MAX_RATE,
+            "class",
+            "add",
+            "dev",
+            dev.as_str(),
+            "parent",
+            "1:1",
+            "classid",
+            "1:99",
+            "hfsc",
+            "ls",
+            "rate",
+            MAX_RATE,
+            "ul",
+            "rate",
+            MAX_RATE,
         ];
         match tc_capture(&args) {
             (true, _) => logf!("Created default class 1:99 on {}", dev),
@@ -222,19 +308,38 @@ pub fn setup_root_qdisc(dev: &InterfaceName) -> Result<(), String> {
         }
     } else {
         let args = [
-            "class", "add", "dev", dev.as_str(), "parent", "1:", "classid", "1:1",
-            "htb", "rate", MAX_RATE, "ceil", MAX_RATE,
+            "class",
+            "add",
+            "dev",
+            dev.as_str(),
+            "parent",
+            "1:",
+            "classid",
+            "1:1",
+            "htb",
+            "rate",
+            MAX_RATE,
+            "ceil",
+            MAX_RATE,
         ];
         match tc_capture(&args) {
             (true, _) => logf!("Created root class 1:1 on {} with rate {}", dev, MAX_RATE),
-            (false, out) => logf!(
-                "WARNING: Could not create root class 1:1: output: {}",
-                out
-            ),
+            (false, out) => logf!("WARNING: Could not create root class 1:1: output: {}", out),
         }
         let args = [
-            "class", "add", "dev", dev.as_str(), "parent", "1:1", "classid", "1:99",
-            "htb", "rate", MAX_RATE, "ceil", MAX_RATE,
+            "class",
+            "add",
+            "dev",
+            dev.as_str(),
+            "parent",
+            "1:1",
+            "classid",
+            "1:99",
+            "htb",
+            "rate",
+            MAX_RATE,
+            "ceil",
+            MAX_RATE,
         ];
         match tc_capture(&args) {
             (true, _) => logf!("Created default class 1:99 on {}", dev),

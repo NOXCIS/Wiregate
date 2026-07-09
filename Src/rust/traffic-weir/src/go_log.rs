@@ -30,7 +30,6 @@ static LOGGER: OnceLock<Mutex<Logger>> = OnceLock::new();
 pub fn init() -> io::Result<()> {
     let file = OpenOptions::new()
         .create(true)
-        .write(true)
         .append(true)
         .mode(0o640)
         .open(config::LOG_FILE)?;

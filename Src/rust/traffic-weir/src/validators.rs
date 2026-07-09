@@ -31,9 +31,9 @@ impl TryFrom<&str> for InterfaceName {
         let bytes = name.as_bytes();
         let valid = (1..=15).contains(&bytes.len())
             && bytes[0].is_ascii_alphabetic()
-            && bytes[1..].iter().all(|b| {
-                b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-'
-            });
+            && bytes[1..]
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'-');
         if !valid {
             return Err(format!(
                 "invalid interface name \"{name}\": must be 1-15 alphanumeric/dash/underscore chars starting with a letter"
@@ -79,8 +79,7 @@ impl TryFrom<&str> for PeerId {
             }
         }
         for c in peer.chars() {
-            let ok = c.is_ascii_alphanumeric()
-                || matches!(c, '_' | '-' | '.' | '+' | '/' | '=');
+            let ok = c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+' | '/' | '=');
             if !ok {
                 return Err(format!("invalid peer id: invalid character '{c}'"));
             }
@@ -148,9 +147,7 @@ impl TryFrom<&str> for AllowedIp {
                 .map_err(|e| format!("invalid CIDR \"{ip}\": {e}"))?;
             let max_mask = if addr.is_ipv6() { 128 } else { 32 };
             if mask > max_mask {
-                return Err(format!(
-                    "invalid CIDR \"{ip}\": prefix length out of range"
-                ));
+                return Err(format!("invalid CIDR \"{ip}\": prefix length out of range"));
             }
             Ok(AllowedIp {
                 raw: ip.to_string(),

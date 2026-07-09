@@ -41,14 +41,14 @@ pub fn create_class(dev: &str, class_id: &str, rate_kbps: i64) -> Result<(), Str
     }
     let rate_bits = rate_kbps * 1000; // Kb/s -> bits/s
 
-    let (prefix, suffix) = class_id.split_once(':').ok_or_else(|| {
-        "invalid class ID format: must be in format 'handle:number'".to_string()
-    })?;
+    let (prefix, suffix) = class_id
+        .split_once(':')
+        .ok_or_else(|| "invalid class ID format: must be in format 'handle:number'".to_string())?;
     if prefix.is_empty() {
         return Err("invalid class ID format: must be in format 'handle:number'".to_string());
     }
-    let class_num = i64::from_str_radix(suffix, 16)
-        .map_err(|e| format!("invalid class number: {e}"))?;
+    let class_num =
+        i64::from_str_radix(suffix, 16).map_err(|e| format!("invalid class number: {e}"))?;
     let class_id_hex = format!("1:{class_num:04x}");
     logf!(
         "Creating class on device {} with classID {} and rate {} Kbps",
@@ -62,15 +62,39 @@ pub fn create_class(dev: &str, class_id: &str, rate_kbps: i64) -> Result<(), Str
         SCHEDULER_HFSC => {
             let rate_arg = format!("{rate_bits}bit");
             let change = [
-                "class", "change", "dev", dev, "parent", "1:1", "classid",
-                class_id_hex.as_str(), "hfsc", "ls", "rate", rate_arg.as_str(),
-                "ul", "rate", rate_arg.as_str(),
+                "class",
+                "change",
+                "dev",
+                dev,
+                "parent",
+                "1:1",
+                "classid",
+                class_id_hex.as_str(),
+                "hfsc",
+                "ls",
+                "rate",
+                rate_arg.as_str(),
+                "ul",
+                "rate",
+                rate_arg.as_str(),
             ];
             if !tc_ok(&change) {
                 let add = [
-                    "class", "add", "dev", dev, "parent", "1:1", "classid",
-                    class_id_hex.as_str(), "hfsc", "ls", "rate", rate_arg.as_str(),
-                    "ul", "rate", rate_arg.as_str(),
+                    "class",
+                    "add",
+                    "dev",
+                    dev,
+                    "parent",
+                    "1:1",
+                    "classid",
+                    class_id_hex.as_str(),
+                    "hfsc",
+                    "ls",
+                    "rate",
+                    rate_arg.as_str(),
+                    "ul",
+                    "rate",
+                    rate_arg.as_str(),
                 ];
                 let (ok, output) = tc_capture(&add);
                 if !ok {
@@ -83,15 +107,39 @@ pub fn create_class(dev: &str, class_id: &str, rate_kbps: i64) -> Result<(), Str
         _ => {
             let rate_arg = format!("{rate_bits}bit");
             let change = [
-                "class", "change", "dev", dev, "parent", "1:1", "classid",
-                class_id_hex.as_str(), "htb", "rate", rate_arg.as_str(),
-                "burst", "15k", "ceil", rate_arg.as_str(),
+                "class",
+                "change",
+                "dev",
+                dev,
+                "parent",
+                "1:1",
+                "classid",
+                class_id_hex.as_str(),
+                "htb",
+                "rate",
+                rate_arg.as_str(),
+                "burst",
+                "15k",
+                "ceil",
+                rate_arg.as_str(),
             ];
             if !tc_ok(&change) {
                 let add = [
-                    "class", "add", "dev", dev, "parent", "1:1", "classid",
-                    class_id_hex.as_str(), "htb", "rate", rate_arg.as_str(),
-                    "burst", "15k", "ceil", rate_arg.as_str(),
+                    "class",
+                    "add",
+                    "dev",
+                    dev,
+                    "parent",
+                    "1:1",
+                    "classid",
+                    class_id_hex.as_str(),
+                    "htb",
+                    "rate",
+                    rate_arg.as_str(),
+                    "burst",
+                    "15k",
+                    "ceil",
+                    rate_arg.as_str(),
                 ];
                 let (ok, output) = tc_capture(&add);
                 if !ok {
@@ -102,7 +150,11 @@ pub fn create_class(dev: &str, class_id: &str, rate_kbps: i64) -> Result<(), Str
             }
         }
     }
-    logf!("Successfully created class {} on device {}", class_id_hex, dev);
+    logf!(
+        "Successfully created class {} on device {}",
+        class_id_hex,
+        dev
+    );
     Ok(())
 }
 
@@ -111,7 +163,11 @@ pub fn validate_rate(rate: i64) -> Result<i64, String> {
     if rate < 0 {
         return Err("rate cannot be negative".to_string());
     }
-    let max_rate = if supports_64bit() { MAX_RATE_64 } else { MAX_RATE_32 };
+    let max_rate = if supports_64bit() {
+        MAX_RATE_64
+    } else {
+        MAX_RATE_32
+    };
     if rate == 0 {
         return Ok(max_rate);
     }
@@ -130,8 +186,17 @@ pub fn detect_64bit_support() -> bool {
     let test_rate = MAX_RATE_32 + 1;
     let rate_arg = format!("{}bit", test_rate * 1000);
     let (ok, output) = tc_capture(&[
-        "class", "add", "dev", "lo", "parent", "1:", "classid", "1:999", "htb",
-        "rate", rate_arg.as_str(),
+        "class",
+        "add",
+        "dev",
+        "lo",
+        "parent",
+        "1:",
+        "classid",
+        "1:999",
+        "htb",
+        "rate",
+        rate_arg.as_str(),
     ]);
     let _ = tc_capture(&["class", "del", "dev", "lo", "classid", "1:999"]);
     if !ok && (output.contains("invalid rate") || output.contains("overflow")) {
@@ -143,7 +208,11 @@ pub fn detect_64bit_support() -> bool {
 }
 
 pub fn get_system_capabilities() -> SystemCapabilities {
-    let max = if supports_64bit() { MAX_RATE_64 } else { MAX_RATE_32 };
+    let max = if supports_64bit() {
+        MAX_RATE_64
+    } else {
+        MAX_RATE_32
+    };
     SystemCapabilities {
         supports_64bit_rates: supports_64bit(),
         maximum_rate: max,

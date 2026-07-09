@@ -41,7 +41,10 @@ fn json_envelope_is_well_formed() {
         trimmed.starts_with("{\"checks\":["),
         "expected envelope to start with {{\"checks\":[, got: {trimmed}"
     );
-    assert!(trimmed.ends_with("]}"), "expected envelope to end with ]}}: {trimmed}");
+    assert!(
+        trimmed.ends_with("]}"),
+        "expected envelope to end with ]}}: {trimmed}"
+    );
 
     let parsed: serde_json::Value = serde_json::from_str(trimmed).expect("parse JSON");
     let checks = parsed

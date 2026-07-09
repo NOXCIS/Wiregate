@@ -4,11 +4,11 @@
 //!
 //! - `--tls-cert` / `--tls-key` : server certificate chain and private key.
 //! - `--tls-ca` : extra trust anchors (server uses it for client-cert
-//!                verification; client uses it as additional roots).
+//!   verification; client uses it as additional roots).
 //! - `--tls-no-verify` : disable verification on the client side.
 //! - `--tls-allow-self-signed` : accept any self-signed chain (client).
 //! - `--tls-skip-verification` : accept everything (client). Alias of
-//!                               `--tls-no-verify` with a louder log line.
+//!   `--tls-no-verify` with a louder log line.
 //!
 //! Rustls 0.23 + the `ring` crypto provider; no OpenSSL to keep the musl
 //! static build simple.
@@ -22,9 +22,7 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::client::WebPkiServerVerifier;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::server::WebPkiClientVerifier;
-use rustls::{
-    ClientConfig, DigitallySignedStruct, RootCertStore, ServerConfig, SignatureScheme,
-};
+use rustls::{ClientConfig, DigitallySignedStruct, RootCertStore, ServerConfig, SignatureScheme};
 use rustls_pki_types as _;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tracing::{debug, warn};
@@ -262,10 +260,13 @@ impl ServerCertVerifier for SelfSignedOrTrustedVerifier {
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        match self
-            .inner
-            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
-        {
+        match self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        ) {
             Ok(v) => Ok(v),
             Err(rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer)) => {
                 Ok(ServerCertVerified::assertion())

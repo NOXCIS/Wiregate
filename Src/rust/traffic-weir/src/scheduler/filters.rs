@@ -156,9 +156,7 @@ pub fn try_add_filters_for_ip(
             ];
             let (ok, output) = run_capture(&u32_cmd);
             if !ok {
-                return Err(format!(
-                    "failed to add upload filter on {dev}: {output}"
-                ));
+                return Err(format!("failed to add upload filter on {dev}: {output}"));
             }
         }
         logf!(
@@ -214,9 +212,7 @@ pub fn try_add_filters_for_ip(
             ];
             let (ok, output) = run_capture(&u32_cmd);
             if !ok {
-                return Err(format!(
-                    "failed to add download filter on {dev}: {output}"
-                ));
+                return Err(format!("failed to add download filter on {dev}: {output}"));
             }
         }
         logf!(
@@ -231,7 +227,11 @@ pub fn try_add_filters_for_ip(
             return Err(format!("failed to set up IPv6 filters on {dev}: {e}"));
         }
     }
-    logf!("Successfully added all filters for peer {} on device {}", ip, dev);
+    logf!(
+        "Successfully added all filters for peer {} on device {}",
+        ip,
+        dev
+    );
     Ok(())
 }
 
@@ -243,23 +243,8 @@ pub fn setup_ipv6_filters(dev: &str, class_id: &str, ip: &AllowedIp) -> Result<(
     }
     let ip_only = ip.ip_only();
     let args = [
-        "filter",
-        "add",
-        "dev",
-        dev,
-        "protocol",
-        "ipv6",
-        "parent",
-        "1:",
-        "prio",
-        "2",
-        "u32",
-        "match",
-        "ip6",
-        "src",
-        &ip_only,
-        "flowid",
-        class_id,
+        "filter", "add", "dev", dev, "protocol", "ipv6", "parent", "1:", "prio", "2", "u32",
+        "match", "ip6", "src", &ip_only, "flowid", class_id,
     ];
     let (ok, output) = run_capture(&args);
     if !ok {
@@ -336,23 +321,8 @@ pub fn add_default_filter_on_device(dev: &str, ip: &AllowedIp) -> Result<(), Str
     let ip_only = ip.ip_only();
 
     let upload = [
-        "filter",
-        "add",
-        "dev",
-        dev,
-        "parent",
-        "1:",
-        "protocol",
-        protocol,
-        "prio",
-        "9999",
-        "u32",
-        "match",
-        match_type,
-        "src",
-        &ip_only,
-        "flowid",
-        "1:99",
+        "filter", "add", "dev", dev, "parent", "1:", "protocol", protocol, "prio", "9999", "u32",
+        "match", match_type, "src", &ip_only, "flowid", "1:99",
     ];
     let (ok, output) = run_capture(&upload);
     if !ok {
@@ -362,23 +332,8 @@ pub fn add_default_filter_on_device(dev: &str, ip: &AllowedIp) -> Result<(), Str
     }
 
     let download = [
-        "filter",
-        "add",
-        "dev",
-        dev,
-        "parent",
-        "1:",
-        "protocol",
-        protocol,
-        "prio",
-        "9999",
-        "u32",
-        "match",
-        match_type,
-        "dst",
-        &ip_only,
-        "flowid",
-        "1:99",
+        "filter", "add", "dev", dev, "parent", "1:", "protocol", protocol, "prio", "9999", "u32",
+        "match", match_type, "dst", &ip_only, "flowid", "1:99",
     ];
     let (ok, output) = run_capture(&download);
     if !ok {
@@ -408,16 +363,42 @@ pub fn remove_filter(dev: &str, ip: &AllowedIp) -> Result<(), String> {
     );
 
     for f in &filters {
-        let prio = if f.priority.is_empty() { "1" } else { f.priority.as_str() };
+        let prio = if f.priority.is_empty() {
+            "1"
+        } else {
+            f.priority.as_str()
+        };
         let args: Vec<&str> = if f.kind == "flower" {
             vec![
-                "filter", "del", "dev", dev, "parent", "1:", "handle",
-                f.handle.as_str(), "prio", prio, "protocol", protocol, "flower",
+                "filter",
+                "del",
+                "dev",
+                dev,
+                "parent",
+                "1:",
+                "handle",
+                f.handle.as_str(),
+                "prio",
+                prio,
+                "protocol",
+                protocol,
+                "flower",
             ]
         } else {
             vec![
-                "filter", "del", "dev", dev, "parent", "1:", "handle",
-                f.handle.as_str(), "prio", prio, "protocol", protocol, "u32",
+                "filter",
+                "del",
+                "dev",
+                dev,
+                "parent",
+                "1:",
+                "handle",
+                f.handle.as_str(),
+                "prio",
+                prio,
+                "protocol",
+                protocol,
+                "u32",
             ]
         };
         let (ok, output) = run_capture(&args);
@@ -440,8 +421,21 @@ pub fn remove_filter(dev: &str, ip: &AllowedIp) -> Result<(), String> {
         "filter", "del", "dev", dev, "parent", "1:", "protocol", protocol, "prio", "1", "flower",
     ]);
     let _ = run_capture(&[
-        "filter", "del", "dev", dev, "parent", "1:", "protocol", protocol, "prio", "1", "u32",
-        "match", match_type, "dst", &ip_with_mask,
+        "filter",
+        "del",
+        "dev",
+        dev,
+        "parent",
+        "1:",
+        "protocol",
+        protocol,
+        "prio",
+        "1",
+        "u32",
+        "match",
+        match_type,
+        "dst",
+        &ip_with_mask,
     ]);
 
     if !dev.starts_with("ifb-") {

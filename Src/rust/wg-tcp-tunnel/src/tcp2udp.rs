@@ -140,7 +140,7 @@ async fn handle_connection(
         Transport::Tls => {
             let acceptor = tls_server
                 .as_ref()
-                .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "TLS bundle missing"))?
+                .ok_or_else(|| io::Error::other("TLS bundle missing"))?
                 .acceptor
                 .clone();
             let tls = acceptor
@@ -156,7 +156,7 @@ async fn handle_connection(
         Transport::Wss => {
             let acceptor = tls_server
                 .as_ref()
-                .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "TLS bundle missing"))?
+                .ok_or_else(|| io::Error::other("TLS bundle missing"))?
                 .acceptor
                 .clone();
             let tls = acceptor
@@ -178,7 +178,7 @@ where
     if !cfg.routing_enabled() {
         return cfg
             .dst_udp_single
-            .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "no UDP destination configured"));
+            .ok_or_else(|| io::Error::other("no UDP destination configured"));
     }
     let mut buf = [0u8; 2];
     stream.read_exact(&mut buf).await?;
@@ -204,14 +204,16 @@ where
     if !cfg.routing_enabled() {
         return cfg
             .dst_udp_single
-            .ok_or_else(|| io::Error::new(io::ErrorKind::Other, "no UDP destination configured"));
+            .ok_or_else(|| io::Error::other("no UDP destination configured"));
     }
     loop {
         let msg = ws
             .next()
             .await
-            .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "ws closed before routing id"))?
-            .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("ws recv: {e}")))?;
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::UnexpectedEof, "ws closed before routing id")
+            })?
+            .map_err(|e| io::Error::other(format!("ws recv: {e}")))?;
         let data = match ws::message_into_binary(msg)? {
             Some(b) => b,
             None => continue, // ping/pong
@@ -244,7 +246,11 @@ fn udp_bind_address_for(dest: &SocketAddr) -> SocketAddr {
 
 /// Byte-stream (raw/TLS) session runner. Splits the stream into read/write
 /// halves so the two forwarding loops can run concurrently.
-async fn run_bytes_session<S>(mut stream: S, peer: SocketAddr, cfg: &Tcp2UdpConfig) -> io::Result<()>
+async fn run_bytes_session<S>(
+    mut stream: S,
+    peer: SocketAddr,
+    cfg: &Tcp2UdpConfig,
+) -> io::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -334,8 +340,7 @@ where
     // ws -> udp
     let ws_to_udp = async move {
         while let Some(msg) = ws_stream.next().await {
-            let msg = msg
-                .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("ws recv: {e}")))?;
+            let msg = msg.map_err(|e| io::Error::other(format!("ws recv: {e}")))?;
             let data = match ws::message_into_binary(msg)? {
                 Some(b) => b,
                 None => continue,
@@ -369,7 +374,7 @@ where
             ws_sink
                 .send(Message::binary(framed))
                 .await
-                .map_err(|e| io::Error::new(io::ErrorKind::Other, format!("ws send: {e}")))?;
+                .map_err(|e| io::Error::other(format!("ws send: {e}")))?;
         }
         #[allow(unreachable_code)]
         Ok::<(), io::Error>(())

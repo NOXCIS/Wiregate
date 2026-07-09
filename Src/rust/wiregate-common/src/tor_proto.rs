@@ -34,7 +34,7 @@ pub fn escape_tor_password(pw: &str) -> String {
 /// stream has both read and write deadlines set to the same duration, mirroring
 /// `conn.SetDeadline(time.Now().Add(socketTimeout))` in the Go implementation.
 pub fn dial(host: &str, port: u16, timeout: Duration) -> std::io::Result<TcpStream> {
-    let mut last_err = std::io::Error::new(std::io::ErrorKind::Other, "no addresses resolved");
+    let mut last_err = std::io::Error::other("no addresses resolved");
     let addrs: Vec<SocketAddr> = (host, port).to_socket_addrs()?.collect();
     for addr in addrs {
         match TcpStream::connect_timeout(&addr, timeout) {
@@ -123,9 +123,12 @@ pub fn parse_cookiefile(reply: &str) -> Option<String> {
 pub fn cookie_authenticate(reader: &mut BufReader<&mut TcpStream>) -> Result<(), String> {
     write_cmd(reader.get_mut(), "PROTOCOLINFO 1")
         .map_err(|e| format!("PROTOCOLINFO write failed: {e}"))?;
-    let proto_reply = read_reply_lines(reader)
-        .map_err(|e| format!("PROTOCOLINFO read failed: {e}"))?;
-    if !proto_reply.lines().any(|l| l.trim_start().starts_with("250")) {
+    let proto_reply =
+        read_reply_lines(reader).map_err(|e| format!("PROTOCOLINFO read failed: {e}"))?;
+    if !proto_reply
+        .lines()
+        .any(|l| l.trim_start().starts_with("250"))
+    {
         return Err("PROTOCOLINFO failed".to_string());
     }
     let cookie_path = parse_cookiefile(&proto_reply).ok_or_else(|| {
@@ -146,9 +149,12 @@ pub fn cookie_authenticate(reader: &mut BufReader<&mut TcpStream>) -> Result<(),
 
     write_cmd(reader.get_mut(), &format!("AUTHENTICATE {hex}"))
         .map_err(|e| format!("AUTHENTICATE write failed: {e}"))?;
-    let auth_reply = read_reply_lines(reader)
-        .map_err(|e| format!("AUTHENTICATE read failed: {e}"))?;
-    if !auth_reply.lines().any(|l| l.trim_start().starts_with("250")) {
+    let auth_reply =
+        read_reply_lines(reader).map_err(|e| format!("AUTHENTICATE read failed: {e}"))?;
+    if !auth_reply
+        .lines()
+        .any(|l| l.trim_start().starts_with("250"))
+    {
         return Err("Tor cookie authentication failed".to_string());
     }
     Ok(())

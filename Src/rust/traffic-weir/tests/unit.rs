@@ -1,7 +1,9 @@
 // Pure-logic unit tests - port of Src/traffic_weir/tests/unit_test.go using
 // the production validators instead of the Go tests' inlined re-implementations.
 
-use traffic_weir::validators::{validate_protocol, validate_scheduler, AllowedIp, InterfaceName, PeerId};
+use traffic_weir::validators::{
+    validate_protocol, validate_scheduler, AllowedIp, InterfaceName, PeerId,
+};
 
 #[test]
 fn rate_validation_bounds() {
@@ -10,7 +12,13 @@ fn rate_validation_bounds() {
     // ValidateRate returns Ok for 0 (unlimited) and for positive rates up to
     // the current cap; negative or over-cap rates are rejected.
     traffic_weir::config::set_supports_64bit(false); // 32-bit cap = 4_194_303
-    for (rate, want_ok) in [(0i64, true), (1000, true), (4_194_303, true), (-1, false), (999_999_999, false)] {
+    for (rate, want_ok) in [
+        (0i64, true),
+        (1000, true),
+        (4_194_303, true),
+        (-1, false),
+        (999_999_999, false),
+    ] {
         let got = traffic_weir::scheduler::validate_rate(rate).is_ok();
         assert_eq!(got, want_ok, "rate={rate}");
     }
