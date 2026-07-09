@@ -197,8 +197,11 @@ async def InitTlsPipeServers():
     try:
         from ..Utilities.WgTcpTunnelManager import get_wgtcptunnel_manager
         
-        # Initialize the manager - this loads routes from database automatically
+        # Initialize the manager and load persisted routes on the uvicorn
+        # event loop (not inside asyncio.run()) so asyncpg connections stay
+        # on their owning loop.
         manager = get_wgtcptunnel_manager()
+        await manager.load_routes()
         status = manager.get_status()
         
         route_count = status.get('route_count', 0)

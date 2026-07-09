@@ -474,9 +474,9 @@ class WgTcpTunnelManager:
         self._db = None
         self._initialized = True
         logger.info("WgTcpTunnelManager initialized")
-        
-        # Load routes from database on init
-        self._load_routes_from_db()
+        # Routes are loaded asynchronously via load_routes() called from the
+        # FastAPI lifespan, so asyncpg connections stay on the uvicorn event
+        # loop instead of being re-entered through asyncio.run().
     
     def _get_db(self):
         """Get database manager (lazy initialization)"""
@@ -503,13 +503,19 @@ class WgTcpTunnelManager:
         except RuntimeError:
             return asyncio.run(coro)
     
-    def _load_routes_from_db(self):
+    async def load_routes(self):
         """Load persisted routes from database on startup.
+        
+        Must be called from the uvicorn event loop (e.g. FastAPI lifespan)
+        so asyncpg connections stay on their owning loop instead of being
+        re-entered through asyncio.run() in a thread pool.
         
         Groups routes by TCP port to enable shared server mode.
         """
         try:
-            db = self._get_db()
+            from ..DataBase.Accessors import get_db
+            self._db = await get_db()
+            db = self._db
             if db is None:
                 logger.debug("Database not available, skipping route loading")
                 return
@@ -519,7 +525,7 @@ class WgTcpTunnelManager:
                 method = db.get_all_wgtcptunnel_routes
                 import inspect
                 if inspect.iscoroutinefunction(method):
-                    routes = self._run_async(method())
+                    routes = await method()
                 else:
                     routes = method()
             

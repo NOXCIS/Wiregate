@@ -772,6 +772,14 @@ compose_wait_healthy() {
         waited=$((waited + 2))
     done
     echo -e "${RED}WireGate did not become healthy within ${timeout}s${NC}" >&2
+    # Dump the health endpoint response body so we can see WHY (503 vs 500, etc.)
+    echo "--- /api/health response ---" >&2
+    local health_body health_code
+    health_body=$(curl "${CURL_BASE_OPTS[@]}" -s -w '\n%{http_code}' \
+        "${TEST_APP_URL}/api/health" 2>/dev/null || echo "curl-failed")
+    health_code=$(echo "$health_body" | tail -1)
+    health_body=$(echo "$health_body" | sed '$d')
+    echo "  HTTP $health_code: $health_body" >&2
     echo "--- Recent wiregate service logs ---" >&2
     compose logs --tail 40 wiregate >&2 2>&1 || true
     return 1
