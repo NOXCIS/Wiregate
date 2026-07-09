@@ -14,6 +14,7 @@ stages:
   - build
   - test-unit
   - test-api
+  - post-security
   - benchmark
   - stress
   - report
@@ -704,6 +705,48 @@ test-api:ratelimit:
   script:
     - bash .gitlab/ci/run-ratelimit.sh
   allow_failure: false
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Post-Security: Penetration Testing (attack the live stack)
+# ══════════════════════════════════════════════════════════════════════════════
+#
+# Runs against the live production-like test stack AFTER the full API suite
+# has passed.  Every test fires a deliberate attack (SQLi, XSS, command
+# injection, path traversal, auth bypass, malformed payloads) and verifies
+# the server REJECTS it.  If ANY attack gets through (HTTP 200 +
+# status:true), the job fails — we have a real vulnerability.
+#
+# Depends on test-api:core to provide a validated, healthy stack.
+post-security:pentest:
+  stage: post-security
+  extends:
+    - .docker_shell
+    - .test_artifacts
+  resource_group: docker-ci-host
+  needs:
+    - job: test-api:core
+  rules: *mr_or_main_push
+  timeout: 20m
+  variables:
+    NO_LIFECYCLE: "1"      # attach to the stack test-api:core left running
+    WG_TEARDOWN: "0"       # don't tear down — let the orchestrator handle it
+    WG_SKIP_UNIT: "1"
+  before_script:
+    - sh .gitlab/ci/install-ci-deps.sh
+    - sh .gitlab/ci/fix-perms.sh workspace
+    - chmod +x scripts/tests/test_pentest.sh
+  script:
+    - export WG_TEST_RESULTS_DIR="${CI_PROJECT_DIR}/test-results/post-security"
+    - mkdir -p "$WG_TEST_RESULTS_DIR/logs"
+    - bash scripts/tests/test_pentest.sh
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths:
+      - test-results/post-security/**/*.json
+      - test-results/post-security/logs/**
+    reports:
+      junit: test-results/post-security/pentest-junit.xml
 
 # ── benchmark (performance measurement — runs on every push) ──
 benchmark:simple:
