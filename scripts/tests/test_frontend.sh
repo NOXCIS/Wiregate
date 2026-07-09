@@ -57,14 +57,20 @@ else
 fi
 echo "[FRONTEND] using package manager: $PM"
 
-# Install dependencies on demand (vitest + happy-dom + msw live in node_modules).
-if [ ! -d "$APP_DIR/node_modules" ]; then
-    echo "[FRONTEND] node_modules missing — installing dependencies..."
-    if ! ( cd "$APP_DIR" && "${INSTALL[@]}" ) >>"$API_LOG" 2>&1; then
-        test_skip "Frontend unit tests (vitest)" "dependency install failed; see test-results/logs/frontend.log"
-        finish_suite "Frontend Unit Tests"
-        exit $?
-    fi
+# Install/sync dependencies (vitest + happy-dom + msw + @vitest/coverage-v8 live
+# in node_modules).  We ALWAYS run the install — not just when node_modules is
+# absent — because CI caches node_modules across pipelines (cache key
+# frontend-<ref>), so a node_modules restored from before a new devDependency
+# was added (e.g. @vitest/coverage-v8) would otherwise never pick it up and
+# `vitest run --coverage` fails with "Cannot find dependency '@vitest/coverage-v8'".
+# --frozen-lockfile / npm ci keep it deterministic and are a fast no-op when the
+# tree already matches the lockfile; they still link any packages missing from a
+# stale node_modules.
+echo "[FRONTEND] syncing dependencies with lockfile (${PM})..."
+if ! ( cd "$APP_DIR" && "${INSTALL[@]}" ) >>"$API_LOG" 2>&1; then
+    test_skip "Frontend unit tests (vitest)" "dependency install failed; see test-results/logs/frontend.log"
+    finish_suite "Frontend Unit Tests"
+    exit $?
 fi
 
 # ── Run vitest with coverage (CI mode) ───────────────────────────────────────
