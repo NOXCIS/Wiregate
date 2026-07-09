@@ -13,8 +13,8 @@ cd "$ROOT_DIR"
 bash .gitlab/ci/prepare-env.sh || { echo "FAILED: prepare-env.sh" >&2; exit 1; }
 
 export WG_SKIP_UNIT=1
-export WG_RUN_STRESS=0
-export WG_RUN_MESH_STRESS=0
+export WG_RUN_STRESS=1
+export WG_RUN_MESH_STRESS=1
 export TEST_INFRA=1
 export COMPOSE_PROFILES=mesh
 export WG_TEARDOWN=1
