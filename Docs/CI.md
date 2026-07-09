@@ -214,9 +214,8 @@ and runs `scripts/tests/test_mesh_stress.sh` (default ~2–5 minutes at 20 nodes
 # Lint (same as lint:syntax job)
 bash .gitlab/ci/lint.sh
 
-# API simple mode (same as test-api:simple)
-bash .gitlab/ci/prepare-env.sh
-bash .gitlab/ci/run-api-tests.sh simple
+# Consolidated API suites (same as test-api:core — simple + scale + tunnels)
+bash .gitlab/ci/run-all-api.sh
 
 # Mesh stress (same as stress:mesh)
 bash .gitlab/ci/run-mesh-stress.sh
