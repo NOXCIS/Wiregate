@@ -29,9 +29,10 @@ is_valid_ip() {
     _addr=$1
     case "$_addr" in
         *:*)
-            # IPv6: 1-8 colon-separated hex groups, optional trailing ::
+            # IPv6: 1-8 colon-separated hex groups, optional trailing ::,
+            # optional CIDR prefix (e.g. /64).
             printf '%s' "$_addr" | grep -Eq \
-                '^[0-9a-fA-F:]{2,39}$' || return 1
+                '^[0-9a-fA-F:]{2,39}(/[0-9]{1,3})?$' || return 1
             # Blacklist a bare "::" (too permissive)
             [ "$_addr" = "::" ] && return 1
             ;;

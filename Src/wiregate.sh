@@ -1370,7 +1370,7 @@ start_core() {
         # Extract the IPv6 address from the configuration file. `|| true`: a
         # config without an IPv6 Address line makes grep exit non-zero, which
         # under pipefail would abort the whole interface-start loop.
-        ipv6_address=$(grep -E 'Address\s*=\s*.*,\s*([a-fA-F0-9:]+)' "$file" | sed -E 's/.*,\s*([a-fA-F0-9:]+)\/.*/\1/') || true
+        ipv6_address=$(grep -E 'Address\s*=\s*.*,\s*([a-fA-F0-9:]+/[0-9]+)' "$file" | sed -E 's/.*,\s*([a-fA-F0-9:]+/[0-9]+).*/\1/') || true
 
         # Bring the WireGuard interface up via the scoped helper which
         # validates the variant (wg|awg) and the interface name shape.
