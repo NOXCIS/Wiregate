@@ -58,7 +58,16 @@ if ! check_container; then
     exit $?
 fi
 if ! container_exec "command -v awg >/dev/null 2>&1 && command -v awg-quick >/dev/null 2>&1"; then
-    test_skip "All AWG tests" "awg / awg-quick binaries not present in container"
+    # The awg/awg-quick userspace binaries are baked into the production image
+    # from the external noxcis/awg-bins:latest layer (Dockerfile.nonroot).  Under
+    # CI they must always be present — a green-skip here would mask a broken
+    # upstream image, so fail loudly.  Preserve the local-dev skip.
+    if [ -n "${CI:-}" ]; then
+        test_fail "All AWG tests" \
+            "awg / awg-quick binaries absent in ${WIREGATE_CONTAINER} under CI (broken noxcis/awg-bins layer?)"
+    else
+        test_skip "All AWG tests" "awg / awg-quick binaries not present in container"
+    fi
     finish_suite "AmneziaWG Protocol E2E"
     exit $?
 fi

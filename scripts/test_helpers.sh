@@ -151,6 +151,12 @@ WG_COMPOSE_FILES=(-f "$WG_COMPOSE_FILE" -f "$WG_COMPOSE_TEST_FILE")
 if [ -n "${WG_COMPOSE_CI_FILE:-}" ] && [ -f "$ROOT_DIR/$WG_COMPOSE_CI_FILE" ]; then
     WG_COMPOSE_FILES+=(-f "$WG_COMPOSE_CI_FILE")
 fi
+# Optional extra overlay appended LAST so it wins on conflicting keys.  Used by
+# the dedicated rate-limit job to flip TESTING_MODE off (docker-compose.ratelimit.yml)
+# without disturbing the main stack that every other suite relies on.
+if [ -n "${WG_COMPOSE_EXTRA_FILE:-}" ] && [ -f "$ROOT_DIR/$WG_COMPOSE_EXTRA_FILE" ]; then
+    WG_COMPOSE_FILES+=(-f "$WG_COMPOSE_EXTRA_FILE")
+fi
 
 # WIREGATE_CONTAINER is the live dashboard container used for `docker exec`
 # filesystem/state checks.  It is the compose service container_name.

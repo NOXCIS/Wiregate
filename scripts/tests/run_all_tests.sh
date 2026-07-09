@@ -241,6 +241,7 @@ ORDERED_SUITES=(
     "test_iptables_scripts"
     "test_configs"
     "test_peers"
+    "test_ipv6"
     "test_peer_jobs"
     "test_peer_jobs_exec"
     "test_awg"

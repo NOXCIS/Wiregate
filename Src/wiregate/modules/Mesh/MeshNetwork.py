@@ -8,7 +8,7 @@ import ipaddress
 import os
 import uuid
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, Set
 from datetime import datetime
 
 logger = logging.getLogger('wiregate')

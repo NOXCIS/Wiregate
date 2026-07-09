@@ -137,6 +137,76 @@ lint:syntax:
   script:
     - bash .gitlab/ci/lint.sh
 
+# ── lint: Python static gate (ruff) ──────────────────────────────────────────
+# REQUIRED gate on a small, high-signal rule subset (syntax errors + undefined
+# names) that the tree already passes clean.  ruff runs in a pinned
+# python:3.13-slim container (the shell runner has docker but no pip).
+lint:ruff:
+  stage: lint
+  tags:
+    - docker
+  rules: *mr_or_main_push
+  timeout: 15m
+  before_script:
+    - sh .gitlab/ci/install-ci-deps.sh
+    - sh .gitlab/ci/docker-setup.sh
+    - chmod +x .gitlab/ci/lint-python.sh
+  script:
+    - bash .gitlab/ci/lint-python.sh
+
+# ── lint: Rust fmt / clippy (non-blocking — pre-existing backlog) ────────────
+# The Rust workspace is not currently maintained rustfmt-clean, and clippy has
+# not been run in CI before, so both surface a pre-existing backlog we can't
+# reasonably clear in this change.  Per policy they run as NON-BLOCKING signals
+# (allow_failure: true) so the backlog is visible without breaking the pipeline;
+# flip allow_failure off once the tree is clean.
+lint:rust-fmt:
+  stage: lint
+  tags:
+    - docker
+  resource_group: docker-ci-host
+  rules: *mr_or_main_push
+  timeout: 20m
+  allow_failure: true
+  cache:
+    key: "rust-${CI_COMMIT_REF_SLUG}"
+    paths:
+      - .cargo/
+      - .rustup/
+    policy: pull
+  before_script:
+    - sh .gitlab/ci/install-ci-deps.sh
+    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+    - export PATH="${CARGO_HOME}/bin:${PATH}"
+    - ( cd Src/rust && rustup show && rustup component add rustfmt )
+  script:
+    - export PATH="${CARGO_HOME}/bin:${PATH}"
+    - cd Src/rust && cargo fmt --all --check
+
+lint:rust-clippy:
+  stage: lint
+  tags:
+    - docker
+  resource_group: docker-ci-host
+  rules: *mr_or_main_push
+  timeout: 45m
+  allow_failure: true
+  cache:
+    key: "rust-${CI_COMMIT_REF_SLUG}"
+    paths:
+      - .cargo/
+      - .rustup/
+      - Src/rust/target/
+    policy: pull-push
+  before_script:
+    - sh .gitlab/ci/install-ci-deps.sh
+    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+    - export PATH="${CARGO_HOME}/bin:${PATH}"
+    - ( cd Src/rust && rustup show && rustup component add clippy )
+  script:
+    - export PATH="${CARGO_HOME}/bin:${PATH}"
+    - cd Src/rust && cargo clippy --workspace --all-targets -- -D warnings
+
 # ── build ────────────────────────────────────────────────────────────────────
 build:docker:
   stage: build
@@ -219,12 +289,54 @@ test-unit:frontend:
     - export WG_TEST_RESULTS_DIR="${CI_PROJECT_DIR}/test-results"
     - mkdir -p test-results/logs
     - bash scripts/tests/test_frontend.sh
+  coverage: '/Lines\s*:\s*([0-9.]+)%/'
   artifacts:
     when: always
     expire_in: 1 week
     paths:
       - test-results/api-tests-frontend.json
+      - test-results/frontend-junit.xml
+      - test-results/frontend-coverage.xml
+      - test-results/frontend-lcov.info
       - test-results/logs/frontend.log
+    reports:
+      junit: test-results/frontend-junit.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: test-results/frontend-coverage.xml
+
+# ── test-unit: Python pure-logic suite (pytest) ──────────────────────────────
+# Fast, no live stack — runs pytest in a pinned python:3.13-slim container
+# (shell runner has docker but no pip).  Emits JUnit + Cobertura for the GitLab
+# MR test/coverage tabs and a harness suite-JSON for report:aggregate.
+test-unit:python:
+  stage: test-unit
+  needs: []
+  tags:
+    - docker
+  rules: *mr_or_main_push
+  timeout: 20m
+  before_script:
+    - sh .gitlab/ci/install-ci-deps.sh
+    - sh .gitlab/ci/docker-setup.sh
+    - chmod +x scripts/tests/test_python_unit.sh
+  script:
+    - export WG_TEST_RESULTS_DIR="${CI_PROJECT_DIR}/test-results"
+    - mkdir -p test-results/logs
+    - bash scripts/tests/test_python_unit.sh
+  coverage: '/^TOTAL.+?([0-9.]+%)$/'
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths:
+      - test-results/api-tests-python.json
+      - test-results/python-junit.xml
+      - test-results/python-coverage.xml
+    reports:
+      junit: test-results/python-junit.xml
+      coverage_report:
+        coverage_format: cobertura
+        path: test-results/python-coverage.xml
 
 # ── test-unit: traffic-weir Rust crate (shell runner — Rust installed on host) ──
 test-unit:traffic-weir:
@@ -341,6 +453,27 @@ test-api:core:
     - bash .gitlab/ci/run-all-api.sh
   allow_failure: false
 
+# ── test-api: brute-force / 429 rate-limit (isolated TESTING_MODE=false stack) ─
+# The main test-api:core stack runs with TESTING_MODE=true (rate limiting off)
+# so its rapid API calls are not throttled.  This dedicated job brings up a
+# SEPARATE scale-mode stack with TESTING_MODE=false (docker-compose.ratelimit.yml)
+# and drives bad-credential requests from the non-loopback test-client sidecar
+# so RateLimitMiddleware actually enforces HTTP 429.  Isolated so it never
+# perturbs the other suites.
+test-api:ratelimit:
+  stage: test-api
+  extends:
+    - .docker_shell
+    - .test_artifacts
+  rules: *mr_or_main_push
+  timeout: 40m
+  needs:
+    - job: build:docker
+      optional: true
+  script:
+    - bash .gitlab/ci/run-ratelimit.sh
+  allow_failure: false
+
 # ── benchmark (performance measurement — runs on every push) ──
 benchmark:simple:
   stage: benchmark
@@ -438,6 +571,9 @@ report:aggregate:
     - job: test-unit:frontend
       optional: true
       artifacts: true
+    - job: test-unit:python
+      optional: true
+      artifacts: true
     - job: test-unit:traffic-weir
       optional: true
       artifacts: false
@@ -448,6 +584,9 @@ report:aggregate:
       optional: true
       artifacts: true
     - job: test-api:core
+      optional: true
+      artifacts: true
+    - job: test-api:ratelimit
       optional: true
       artifacts: true
     - job: benchmark:simple

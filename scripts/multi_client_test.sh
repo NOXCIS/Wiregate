@@ -105,9 +105,17 @@ TUNNELS=1
 if [ "$API_ONLY" = "1" ]; then
     TUNNELS=0
 elif ! client_running; then
-    echo -e "${YELLOW}Client sidecar (${WG_TEST_CLIENT}) not running — tunnel checks will skip.${NC}" >&2
-    echo "Start it with: docker compose -f docker-compose.yml -f docker-compose.test.yml up -d test-client" >&2
     TUNNELS=0
+    if [ -n "${CI:-}" ]; then
+        # The test-client sidecar is unconditional in docker-compose.test.yml (no
+        # profile gating), so under CI a missing client means the tunnel coverage
+        # would silently vanish — fail loudly instead of green-skipping.
+        test_fail "WireGuard client sidecar running (CI)" \
+            "${WG_TEST_CLIENT} not running under CI — multi-client tunnel checks would silently skip"
+    else
+        echo -e "${YELLOW}Client sidecar (${WG_TEST_CLIENT}) not running — tunnel checks will skip.${NC}" >&2
+        echo "Start it with: docker compose -f docker-compose.yml -f docker-compose.test.yml up -d test-client" >&2
+    fi
 fi
 
 # ensure_config_up NAME — bring the server interface up if it isn't already.

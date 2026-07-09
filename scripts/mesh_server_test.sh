@@ -145,7 +145,15 @@ echo "=== Cross-node mesh (node-b, profile: mesh) ==="
 if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^${WG_NODE_B_CONTAINER}$"; then
     # Wait for node-b to report healthy before running cross-node checks.
     if ! compose_wait_service_healthy "$WG_NODE_B_CONTAINER" 180; then
-        test_skip "Cross-node mesh end-to-end" "node-b not healthy within 180s"
+        # In CI node-b is always started (run-all-api.sh sets COMPOSE_PROFILES=mesh),
+        # so an unhealthy node-b is a real failure, not an environmental skip —
+        # fail loudly instead of going green.  Preserve the local-dev skip.
+        if [ -n "${CI:-}" ]; then
+            test_fail "Cross-node mesh end-to-end" \
+                "${WG_NODE_B_CONTAINER} did not become healthy within 180s under CI"
+        else
+            test_skip "Cross-node mesh end-to-end" "node-b not healthy within 180s"
+        fi
     else
         # node-b health.
         nb_code=$(curl "${CURL_BASE_OPTS[@]}" -o /dev/null -w '%{http_code}' \
@@ -190,6 +198,12 @@ if docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^${WG_NODE_B_CONTAINER
             test_skip "both nodes reachable on the compose backbone" "client sidecar not running"
         fi
     fi
+elif [ -n "${CI:-}" ]; then
+    # node-b is unconditionally started under CI via COMPOSE_PROFILES=mesh in
+    # .gitlab/ci/run-all-api.sh, so its absence means the mesh sidecar failed to
+    # come up — turn CI red rather than silently skipping cross-node coverage.
+    test_fail "Cross-node mesh end-to-end" \
+        "${WG_NODE_B_CONTAINER} not running under CI (expected via COMPOSE_PROFILES=mesh)"
 else
     test_skip "Cross-node mesh end-to-end" "node-b not running (enable with COMPOSE_PROFILES=mesh)"
 fi

@@ -1,0 +1,25 @@
+# =============================================================================
+# WireGate rate-limit test overlay
+# =============================================================================
+# Layered ON TOP of docker-compose.yml + docker-compose.test.yml for the
+# dedicated `test-api:ratelimit` job ONLY:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.test.yml \
+#                  -f docker-compose.ratelimit.yml up -d
+#
+# It flips TESTING_MODE off so RateLimitMiddleware actually enforces HTTP 429s
+# on the brute-force / auth path.  This is isolated to its own stack because
+# every other suite relies on rate limiting being disabled (TESTING_MODE=true
+# in docker-compose.test.yml) to avoid spurious throttling during the many
+# rapid API calls those suites make.
+#
+# The brute-force suite drives requests from the test-client sidecar (a
+# non-loopback compose IP) because the middleware also bypasses loopback and
+# the Docker-desktop bridge (127.0.0.1 / ::1 / 192.168.65.1).
+# =============================================================================
+
+services:
+  wiregate:
+    environment:
+      # Enable real rate limiting for this stack only.
+      TESTING_MODE: "false"
