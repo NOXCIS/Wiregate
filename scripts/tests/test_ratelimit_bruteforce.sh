@@ -6,11 +6,15 @@
 # Every other suite runs against a stack with TESTING_MODE=true, which makes
 # RateLimitMiddleware short-circuit (Src/wiregate/.../SecurityMiddleware.py).
 # This suite instead runs against a DEDICATED stack brought up with
-# docker-compose.ratelimit.yml (TESTING_MODE=false), and drives requests FROM
-# THE test-client SIDECAR (a non-loopback compose IP, 10.2.0.10) because the
-# middleware also bypasses loopback + the Docker-desktop bridge
-# (127.0.0.1 / ::1 / 192.168.65.1).  Only that combination exercises real
-# throttling, so this is the one suite that proves brute-force protection works.
+# docker-compose.ratelimit.yml (TESTING_MODE=false), and drives requests at the
+# wiregate container's INTERNAL private_network address (10.2.0.0/24) from the
+# CI host.  Reaching the container on its bridge IP makes the request arrive
+# from the docker bridge gateway (10.2.0.1) — a NON-loopback source that the
+# middleware does NOT bypass (it only exempts 127.0.0.1 / ::1 / 192.168.65.1,
+# see SecurityMiddleware.RateLimitMiddleware).  Only that combination exercises
+# real throttling, so this is the one suite that proves brute-force protection
+# works.  (The former approach shelled into the test-client sidecar, but the
+# minimal production image that sidecar reuses ships neither python3 nor curl.)
 #
 # It asserts, against the unauthenticated /api/authenticate brute-force path:
 #   1. HTTP 429 is returned once the per-IP threshold is exceeded,
@@ -20,8 +24,9 @@
 #   4. the limiter RECOVERS: after the window elapses, /api/authenticate no
 #      longer returns 429.
 #
-# Requests are issued with the container's own python3 (stdlib urllib) so no
-# curl/wget dependency in the sidecar is assumed.
+# Requests are issued with the host's curl (-k for the self-signed dashboard
+# cert), exactly like every other suite — no HTTP client is required inside the
+# sidecar.
 # =============================================================================
 set -uo pipefail
 
@@ -35,87 +40,57 @@ echo "Brute-force / 429 Rate-Limit Tests (real enforcement)"
 echo "=========================================="
 echo ""
 
-# Internal compose address of the dashboard as seen from the sidecar.
-RL_TARGET="${WG_RL_TARGET:-https://${WIREGATE_CONTAINER}:6060}"
+# ── Non-loopback source: hit the dashboard on its INTERNAL compose IP ─────────
+# Resolve the wiregate container's private_network (10.2.0.0/24) address so the
+# host reaches it over the docker bridge; the request then arrives from the
+# bridge gateway (10.2.0.1), a non-loopback source the rate limiter enforces.
+wg_internal_ip() {
+    docker inspect -f '{{range .NetworkSettings.Networks}}{{println .IPAddress}}{{end}}' \
+        "$WIREGATE_CONTAINER" 2>/dev/null | grep -E '^10\.2\.0\.' | head -n1
+}
+RL_IP="${WG_RL_IP:-$(wg_internal_ip)}"
+if [ -z "$RL_IP" ]; then
+    test_fail "Rate-limit brute-force suite" \
+        "could not resolve ${WIREGATE_CONTAINER} private_network (10.2.0.0/24) address for a non-loopback source"
+    finish_suite "Brute-force / 429 Rate-Limit"
+    exit $?
+fi
+# Internal compose address of the dashboard as reached from the host.
+RL_TARGET="${WG_RL_TARGET:-https://${RL_IP}:6060}"
 # Attempts to make before giving up looking for a 429 (threshold is 10/300s for
 # a fresh IP, or 20/300s after a recent session expiration — 25 covers both).
 RL_MAX_ATTEMPTS="${WG_RL_MAX_ATTEMPTS:-25}"
 # Cap for the recovery wait so a job never hangs indefinitely.
 RL_RECOVERY_MAX="${WG_RL_RECOVERY_MAX:-330}"
 
-# ── Preconditions: the client sidecar must be up ─────────────────────────────
-if ! client_running; then
-    if [ -n "${CI:-}" ]; then
-        test_fail "Rate-limit brute-force suite" \
-            "${WG_TEST_CLIENT} sidecar not running under CI — cannot source non-loopback requests"
-    else
-        test_skip "Rate-limit brute-force suite" "${WG_TEST_CLIENT} sidecar not running"
-    fi
-    finish_suite "Brute-force / 429 Rate-Limit"
-    exit $?
-fi
-if ! container_exec "command -v python3 >/dev/null 2>&1" && \
-   ! docker exec -u root "$WG_TEST_CLIENT" sh -c "command -v python3 >/dev/null 2>&1"; then
-    test_fail "Rate-limit brute-force suite" "python3 not available in ${WG_TEST_CLIENT} sidecar"
-    finish_suite "Brute-force / 429 Rate-Limit"
-    exit $?
-fi
-
-# ── Install a tiny stdlib HTTP client inside the sidecar ─────────────────────
-# Prints the HTTP status on line 1, then the raw body.  Ignores TLS validation
-# (self-signed dashboard cert), mirroring the host suites' `curl -k`.
-docker exec -i -u root "$WG_TEST_CLIENT" sh -c 'cat > /tmp/rlclient.py' <<'PY'
-import ssl, sys, urllib.request, urllib.error
-
-method = sys.argv[1]
-url = sys.argv[2]
-data = sys.argv[3].encode() if len(sys.argv) > 3 and sys.argv[3] else None
-
-ctx = ssl.create_default_context()
-ctx.check_hostname = False
-ctx.verify_mode = ssl.CERT_NONE
-
-req = urllib.request.Request(
-    url, data=data, headers={"Content-Type": "application/json"}, method=method
-)
-try:
-    resp = urllib.request.urlopen(req, context=ctx, timeout=15)
-    code = resp.status
-    body = resp.read().decode("utf-8", "replace")
-except urllib.error.HTTPError as exc:
-    code = exc.code
-    body = exc.read().decode("utf-8", "replace")
-except Exception as exc:  # connection refused / TLS / DNS
-    code = "000"
-    body = str(exc)
-
-print(code)
-sys.stdout.write(body)
-PY
-
-# rl_call METHOD URL [JSON] — run the sidecar client; sets RL_STATUS + RL_BODY.
+# rl_call METHOD URL [JSON] — issue the request from the host over the compose
+# bridge; sets RL_STATUS + RL_BODY.  -k accepts the self-signed dashboard cert,
+# mirroring every other suite's curl usage.
 RL_STATUS=""
 RL_BODY=""
 rl_call() {
     local method="$1" endpoint="$2" data="${3:-}"
-    local out
-    out=$(docker exec -u root "$WG_TEST_CLIENT" \
-        python3 /tmp/rlclient.py "$method" "${RL_TARGET}${endpoint}" "$data" 2>/dev/null || echo "000")
-    RL_STATUS=$(printf '%s' "$out" | head -n1)
-    RL_BODY=$(printf '%s' "$out" | sed '1d')
+    local body_file opts
+    body_file=$(mktemp)
+    opts=(-sS -k --connect-timeout 10 --max-time 60 -o "$body_file" -w '%{http_code}'
+          -X "$method" -H 'Content-Type: application/json')
+    [ -n "$data" ] && opts+=(--data "$data")
+    RL_STATUS=$(curl "${opts[@]}" "${RL_TARGET}${endpoint}" 2>>"$API_LOG" || echo "000")
+    RL_BODY=$(cat "$body_file" 2>/dev/null)
+    rm -f "$body_file"
     _log ""
-    _log "── sidecar ${method} ${endpoint}"
+    _log "── host ${method} ${endpoint} (src=bridge gw → ${RL_IP})"
     _log "  < HTTP ${RL_STATUS}"
     _log "  < body: ${RL_BODY:0:400}"
 }
 
-# ── Reachability from the sidecar (non-loopback path) ────────────────────────
+# ── Reachability over the compose bridge (non-loopback path) ─────────────────
 rl_call GET "/api/health"
 if [ "$RL_STATUS" = "200" ]; then
-    test_pass "Dashboard reachable from ${WG_TEST_CLIENT} sidecar (non-loopback)"
+    test_pass "Dashboard reachable on internal IP ${RL_IP} (non-loopback source)"
 else
-    test_fail "Dashboard reachable from ${WG_TEST_CLIENT} sidecar (non-loopback)" \
-        "GET /api/health from sidecar returned HTTP ${RL_STATUS}; body: ${RL_BODY:0:200}"
+    test_fail "Dashboard reachable on internal IP ${RL_IP} (non-loopback source)" \
+        "GET /api/health over the bridge returned HTTP ${RL_STATUS}; body: ${RL_BODY:0:200}"
     finish_suite "Brute-force / 429 Rate-Limit"
     exit $?
 fi
@@ -174,7 +149,7 @@ if [ "$RL_STATUS" = "200" ]; then
     current=$(json_field "current_requests" "$RL_BODY")
     if [ "$rl_state" = "active" ]; then
         if [ -n "$current" ] && [ "${current%.*}" -gt 0 ] 2>/dev/null; then
-            test_pass "/api/rate-limit-status reports current_requests=${current} for the sidecar IP"
+            test_pass "/api/rate-limit-status reports current_requests=${current} for the bridge source IP"
         else
             test_fail "/api/rate-limit-status reflects the throttled IP" \
                 "status active but current_requests='${current}'; body: ${RL_BODY:0:200}"

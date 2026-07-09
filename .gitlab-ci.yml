@@ -176,7 +176,7 @@ lint:rust-fmt:
     policy: pull
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
-    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | RUSTUP_INIT_SKIP_PATH_CHECK=yes sh -s -- -y --no-modify-path --default-toolchain stable
     - export PATH="${CARGO_HOME}/bin:${PATH}"
     - ( cd Src/rust && rustup show && rustup component add rustfmt )
   script:
@@ -200,7 +200,7 @@ lint:rust-clippy:
     policy: pull-push
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
-    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | RUSTUP_INIT_SKIP_PATH_CHECK=yes sh -s -- -y --no-modify-path --default-toolchain stable
     - export PATH="${CARGO_HOME}/bin:${PATH}"
     - ( cd Src/rust && rustup show && rustup component add clippy )
   script:
@@ -237,7 +237,7 @@ test-unit:rust:
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
     - sh .gitlab/ci/docker-setup.sh
-    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | RUSTUP_INIT_SKIP_PATH_CHECK=yes sh -s -- -y --no-modify-path --default-toolchain stable
     - export PATH="${CARGO_HOME}/bin:${PATH}"
     - chmod +x scripts/tests/test_rust.sh
   script:
@@ -359,7 +359,7 @@ test-unit:traffic-weir:
     RUSTUP_HOME: "${CI_PROJECT_DIR}/.rustup"
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
-    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | RUSTUP_INIT_SKIP_PATH_CHECK=yes sh -s -- -y --no-modify-path --default-toolchain stable
     - export PATH="${CARGO_HOME}/bin:${PATH}"
     - chmod +x scripts/tests/traffic_weir/*.sh
   script:
@@ -386,7 +386,7 @@ test-unit:traffic-weir-coverage:
     RUSTUP_HOME: "${CI_PROJECT_DIR}/.rustup"
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
-    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | RUSTUP_INIT_SKIP_PATH_CHECK=yes sh -s -- -y --no-modify-path --default-toolchain stable
     - export PATH="${CARGO_HOME}/bin:${PATH}"
     - cargo install cargo-llvm-cov 2>/dev/null || true
     - chmod +x scripts/tests/traffic_weir/*.sh
@@ -423,7 +423,7 @@ test-unit:traffic-weir-build:
     RUSTUP_HOME: "${CI_PROJECT_DIR}/.rustup"
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
-    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | RUSTUP_INIT_SKIP_PATH_CHECK=yes sh -s -- -y --no-modify-path --default-toolchain stable
     - export PATH="${CARGO_HOME}/bin:${PATH}"
     - chmod +x scripts/tests/traffic_weir/*.sh
   script:

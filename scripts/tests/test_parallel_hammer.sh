@@ -79,7 +79,7 @@ fi
 # Snapshot existing configs before the hammer so we can detect leakage.
 api GET "/api/getConfigurations"
 PRE_CONFIGS="$(printf '%s' "$HTTP_BODY" | grep -Eo '"Name"[[:space:]]*:[[:space:]]*"[^"]+"' | sed -E 's/.*:[[:space:]]*"//; s/"$//' | sort)"
-PRE_COUNT="$(echo "$PRE_CONFIGS" | grep -c . || echo 0)"
+PRE_COUNT="$(echo "$PRE_CONFIGS" | grep -c . || true)"
 echo "Pre-hammer config count: $PRE_COUNT"
 echo ""
 
@@ -203,12 +203,22 @@ for suite_base in "${PH_SUITE_ARRAY[@]}"; do
         skipped=$(echo "$raw_summary" | grep -Eo 'Skipped:[[:space:]]*[0-9]+' | grep -Eo '[0-9]+' || echo 0)
     fi
     # Fallback: count pass/fail markers directly from the log if summary parse fails.
+    # NOTE: `grep -c` already prints "0" and exits non-zero on no match, so a
+    # trailing `|| echo 0` would append a SECOND "0" — yielding a two-line value
+    # ("0\n0") that breaks the integer arithmetic below.  Use `|| true` to keep
+    # grep's single count line while neutralizing its exit code.
     if [ "${passed:-0}" -eq 0 ] && [ "${failed:-0}" -eq 0 ]; then
         raw_body=$(sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' "$runner_log" 2>/dev/null || cat "$runner_log")
-        passed=$(echo "$raw_body" | grep -cE '✓' 2>/dev/null || echo 0)
-        failed=$(echo "$raw_body" | grep -cE '✗' 2>/dev/null || echo 0)
-        skipped=$(echo "$raw_body" | grep -cE '⊘' 2>/dev/null || echo 0)
+        passed=$(echo "$raw_body" | grep -cE '✓' 2>/dev/null || true)
+        failed=$(echo "$raw_body" | grep -cE '✗' 2>/dev/null || true)
+        skipped=$(echo "$raw_body" | grep -cE '⊘' 2>/dev/null || true)
     fi
+
+    # Normalize to a single integer — guards the arithmetic below against empty
+    # or multi-line values from any of the parsing paths above.
+    passed=$(printf '%s' "${passed:-0}"  | grep -Eo '[0-9]+' | head -1); passed=${passed:-0}
+    failed=$(printf '%s' "${failed:-0}"  | grep -Eo '[0-9]+' | head -1); failed=${failed:-0}
+    skipped=$(printf '%s' "${skipped:-0}" | grep -Eo '[0-9]+' | head -1); skipped=${skipped:-0}
 
     PH_TOTAL_PASSED=$((PH_TOTAL_PASSED + passed))
     PH_TOTAL_FAILED=$((PH_TOTAL_FAILED + failed))
@@ -250,7 +260,7 @@ echo "--- Interference Detection ---"
 #    in another runner's API responses.
 api GET "/api/getConfigurations"
 POST_CONFIGS="$(printf '%s' "$HTTP_BODY" | grep -Eo '"Name"[[:space:]]*:[[:space:]]*"[^"]+"' | sed -E 's/.*:[[:space:]]*"//; s/"$//' | sort)"
-POST_COUNT="$(echo "$POST_CONFIGS" | grep -c . || echo 0)"
+POST_COUNT="$(echo "$POST_CONFIGS" | grep -c . || true)"
 
 # Expected config-name prefixes (the union of all suites we ran).
 KNOWN_PREFIXES=()
@@ -296,7 +306,7 @@ done <<< "$POST_CONFIGS"
 if [ -z "$LEAKED" ]; then
     test_pass "Config-name isolation (no cross-suite leakage)"
 else
-    leaked_count=$(echo "$LEAKED" | grep -c . || echo 0)
+    leaked_count=$(echo "$LEAKED" | grep -c . || true)
     if [ "$PH_STRICT_INTERFERENCE" = "1" ]; then
         test_fail "Config-name isolation (no cross-suite leakage)" \
             "${leaked_count} unexpected config(s): $(echo "$LEAKED" | tr '\n' ' ')"

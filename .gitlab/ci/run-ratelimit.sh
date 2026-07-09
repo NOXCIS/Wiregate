@@ -6,8 +6,8 @@
 # Brings up an ISOLATED stack with TESTING_MODE=false (docker-compose.ratelimit.yml
 # overlay) in scale mode (PostgreSQL + Redis, so /api/rate-limit-status is
 # Redis-backed), then runs scripts/tests/test_ratelimit_bruteforce.sh which
-# drives requests from the test-client sidecar (non-loopback) so the middleware
-# actually enforces 429s.
+# drives requests at the wiregate container's internal compose IP from the host
+# (a non-loopback source) so the middleware actually enforces 429s.
 #
 # This stack is separate from the main test-api:core stack precisely because
 # flipping TESTING_MODE off globally would trip throttling in every other suite.
@@ -35,9 +35,11 @@ source scripts/test_helpers.sh || { echo "FAILED: source test_helpers.sh" >&2; e
 cleanup() { compose_down; }
 trap cleanup EXIT
 
-# Only the services the suite needs: scale backends + dashboard + proxy + the
-# non-loopback client sidecar.  No infra/mesh sidecars required here.
-compose_up redis postgres wiregate dashboard-proxy test-client
+# Only the services the suite needs: scale backends + dashboard + proxy.  The
+# suite sources its non-loopback requests from the host over the compose bridge
+# (the wiregate container's internal 10.2.0.0/24 IP), so no client sidecar is
+# required here.
+compose_up redis postgres wiregate dashboard-proxy
 if ! compose_wait_healthy "$(compose_health_wait_seconds scale)"; then
     compose logs --tail 60 wiregate >&2 || true
     echo "FAILED: wiregate never became healthy (ratelimit stack)" >&2

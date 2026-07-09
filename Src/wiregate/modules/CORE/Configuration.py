@@ -1707,10 +1707,15 @@ class Configuration:
                 ipv6_address = None
                 for line in config_data.splitlines():
                     if line.strip().startswith("Address"):
-                        parts = line.split("=")[1].strip().split(", ")
+                        # Address entries are comma-separated and may or may not
+                        # carry a space after the comma (e.g. "v4/24,v6/64" or
+                        # "v4/24, v6/64"); split on the comma only and strip each
+                        # part so a dual-stack address is not treated as one blob.
+                        parts = line.split("=", 1)[1].strip().split(",")
                         for part in parts:
+                            part = part.strip()
                             if ":" in part:  # Check if the part looks like an IPv6 address
-                                ipv6_address = part.strip()
+                                ipv6_address = part
                                 break
                         if ipv6_address:
                             break
