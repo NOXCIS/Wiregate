@@ -257,7 +257,7 @@ dependency_scanning:
 # Scans the built wiregate:prod Docker image for OS and application CVEs.
 # Depends on build:docker — runs after the image exists.
 container_scanning:
-  stage: security
+  stage: post-security
   extends: .security_scan
   needs:
     - job: build:docker
