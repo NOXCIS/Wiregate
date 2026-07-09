@@ -89,7 +89,9 @@ load_env() {
         elif [ "${val#\'}" != "$val" ] && [ "${val%\'}" != "$val" ]; then
             val="${val#\'}"; val="${val%\'}"
         fi
-        export "$key=$val"
+        # Don't overwrite a variable already set in the environment
+        # (e.g. DASHBOARD_TYPE exported by the CI runner for scale mode).
+        [ -n "${!key+x}" ] || export "$key=$val"
     done < "$env_file"
 }
 load_env
