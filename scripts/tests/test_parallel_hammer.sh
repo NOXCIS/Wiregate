@@ -369,7 +369,9 @@ else
 fi
 
 # ── Post-hammer recovery: can we still create/delete? ────────────────────────
-ensure_session 2>/dev/null || authenticate 2>/dev/null || true
+if ! ensure_session 2>/dev/null && ! authenticate 2>/dev/null; then
+    test_fail "Post-hammer recovery auth" "could not authenticate — server may be crashed"
+fi
 recovery_cfg="PH_recover_$(date +%s | cut -c6-)"
 api POST "/api/addConfiguration" \
     "{\"ConfigurationName\":\"${recovery_cfg}\",\"Address\":\"10.200.0.1/24\",\"ListenPort\":62000,\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
