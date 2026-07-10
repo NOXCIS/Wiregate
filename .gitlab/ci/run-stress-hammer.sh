@@ -21,6 +21,7 @@ export WG_RUN_STRESS=1
 export WG_RUN_MESH_STRESS=1
 export WG_TEARDOWN=1
 export TEST_INFRA=1
+export COMPOSE_PROFILES="${COMPOSE_PROFILES:-mesh}"
 
 # ── Stress tunables (see scripts/tests/test_stress.sh) ───────────────────────
 # These are HEAVY (well above the canonical defaults) but BOUNDED so the run
