@@ -67,13 +67,29 @@ echo "Strict:      interference=${PH_STRICT_INTERFERENCE}"
 echo ""
 
 # ── Baseline health check ────────────────────────────────────────────────────
-api GET "/api/health"
-if [ "$HTTP_STATUS" = "200" ] && printf '%s' "$HTTP_BODY" | grep -q '"status"[[:space:]]*:[[:space:]]*"healthy"'; then
+# The async_load suite hammers the dashboard-proxy (socat) immediately before
+# this suite; allow a short recovery window before we treat HTTP 000 as fatal.
+_ph_health_ok=0
+for _ph_try in $(seq 1 30); do
+    api GET "/api/health"
+    if [ "$HTTP_STATUS" = "200" ] && printf '%s' "$HTTP_BODY" | grep -q '"status"[[:space:]]*:[[:space:]]*"healthy"'; then
+        _ph_health_ok=1
+        break
+    fi
+    sleep 2
+done
+if [ "$_ph_health_ok" -eq 1 ]; then
     test_pass "Baseline health (pre-hammer)"
 else
-    test_fail "Baseline health (pre-hammer)" "$(_ctx)"
-    finish_suite "Parallel Hammer"
-    exit 1
+    compose_ensure_test_sidecars 2>/dev/null || true
+    api GET "/api/health"
+    if [ "$HTTP_STATUS" = "200" ] && printf '%s' "$HTTP_BODY" | grep -q '"status"[[:space:]]*:[[:space:]]*"healthy"'; then
+        test_pass "Baseline health (pre-hammer, after sidecar refresh)"
+    else
+        test_fail "Baseline health (pre-hammer)" "$(_ctx)"
+        finish_suite "Parallel Hammer"
+        exit 1
+    fi
 fi
 
 # Snapshot existing configs before the hammer so we can detect leakage.

@@ -57,7 +57,9 @@ bench_ensure_stack() {
     local mode="$1"
     bench_set_mode "$mode"
     echo "=== Benchmark stack prep (mode=${mode}) ==="
-    if bench_image_stale; then
+    if [ -n "${CI:-}" ] && docker images -q wiregate:prod >/dev/null 2>&1; then
+        echo "CI: using pre-built wiregate:prod from build:docker"
+    elif bench_image_stale; then
         echo "Source newer than image — quick rebuild..."
         ( cd "$ROOT_DIR" && compose build wiregate )
     else
@@ -67,7 +69,7 @@ bench_ensure_stack() {
         compose_recreate_wiregate
     else
         # Match run_all_tests.sh: host health checks use the socat proxy on 6080.
-        compose_up redis postgres wiregate dashboard-proxy
+        compose_up redis postgres wiregate dashboard-proxy test-client
     fi
     compose up -d dashboard-proxy
     compose_wait_healthy "$(compose_health_wait_seconds "$mode")"

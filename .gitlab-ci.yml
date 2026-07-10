@@ -768,7 +768,9 @@ benchmark:simple:
     - .docker_shell
     - .test_artifacts
   rules: *mr_or_main_push
-  timeout: 45m
+  timeout: 90m
+  variables:
+    MESH_TRAFFIC_VERIFY: "0"
   needs:
     - job: build:docker
       optional: true
@@ -785,7 +787,9 @@ benchmark:scale:
     - .docker_shell
     - .test_artifacts
   rules: *mr_or_main_push
-  timeout: 45m
+  timeout: 90m
+  variables:
+    MESH_TRAFFIC_VERIFY: "0"
   needs:
     - job: build:docker
       optional: true

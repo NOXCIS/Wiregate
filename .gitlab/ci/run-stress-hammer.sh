@@ -51,4 +51,9 @@ export STRESS_TUNNEL_ROUNDS="${STRESS_TUNNEL_ROUNDS:-8}"   # wg-tcp-tunnel enabl
 export STRESS_TUNNEL_CONFIGS="${STRESS_TUNNEL_CONFIGS:-5}" # configs cycled per tunnel round
 export STRESS_CONCURRENCY="${STRESS_CONCURRENCY:-40}"      # parallelism: max in-flight curls per wave
 
+# Async benchmark runs immediately before parallel_hammer; keep it heavy enough to
+# measure throughput but below levels that wedge the socat dashboard-proxy on CI.
+export ASYNC_BENCH_CONCURRENCY="${ASYNC_BENCH_CONCURRENCY:-1,10,25,50,100}"
+export ASYNC_BENCH_REQUESTS="${ASYNC_BENCH_REQUESTS:-120}"
+
 bash scripts/tests/run_all_tests.sh

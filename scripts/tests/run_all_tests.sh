@@ -115,7 +115,7 @@ run_suite() {
     echo "=========================================="
     echo "Running $suite"
     echo "=========================================="
-    bash "$test_script"
+    env NO_LIFECYCLE=1 bash "$test_script"
     local rc=$?
     _ran+=("$suite")
     if [ "$rc" -ne 0 ]; then
@@ -287,6 +287,7 @@ run_mode_pass() {
             fi
         else
             compose_recreate_wiregate
+            compose_ensure_test_sidecars
         fi
         if ! compose_wait_healthy "$(compose_health_wait_seconds "$mode")"; then
             echo -e "${RED}Aborting: WireGate (${mode}) never became healthy.${NC}" >&2
@@ -318,9 +319,6 @@ run_mode_pass() {
     fi
     echo "Authenticated; session shared across suites for this mode."
     echo ""
-
-    # Stack is already up — tell child suites to skip lifecycle management.
-    export NO_LIFECYCLE=1
 
     local suite
     for suite in "${ORDERED_SUITES[@]}"; do

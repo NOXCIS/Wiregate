@@ -290,7 +290,11 @@ api() {
 
     [ -n "$data" ] && opts+=(--data "$data")
 
-    HTTP_STATUS=$(curl "${opts[@]}" "$url" 2>>"$API_LOG" || echo "000")
+    HTTP_STATUS=$(curl "${opts[@]}" "$url" 2>>"$API_LOG" || true)
+    HTTP_STATUS="${HTTP_STATUS//$'
+'/}"
+    [ -n "$HTTP_STATUS" ] || HTTP_STATUS="000"
+
     HTTP_HEADERS=$(cat "$hdr_file" 2>/dev/null || echo "")
     HTTP_BODY=$(cat "$body_file" 2>/dev/null || echo "")
 
@@ -309,7 +313,10 @@ api() {
                     ;;
             esac
             [ -n "$data" ] && opts+=(--data "$data")
-            HTTP_STATUS=$(curl "${opts[@]}" "$url" 2>>"$API_LOG" || echo "000")
+            HTTP_STATUS=$(curl "${opts[@]}" "$url" 2>>"$API_LOG" || true)
+            HTTP_STATUS="${HTTP_STATUS//$'
+'/}"
+            [ -n "$HTTP_STATUS" ] || HTTP_STATUS="000"
             HTTP_HEADERS=$(cat "$hdr_file" 2>/dev/null || echo "")
             HTTP_BODY=$(cat "$body_file" 2>/dev/null || echo "")
         fi
@@ -829,6 +836,18 @@ compose_wait_service_healthy() {
 compose_recreate_wiregate() {
     echo "=== Recreating wiregate (DASHBOARD_TYPE=${DASHBOARD_TYPE:-simple}) ==="
     compose up -d --force-recreate --no-deps wiregate
+}
+
+# compose_ensure_test_sidecars — keep API proxy + test fixtures running after a
+# wiregate-only recreate (mode switch) or heavy async benchmark (socat blip).
+compose_ensure_test_sidecars() {
+    local -a services=(dashboard-proxy)
+    if [ "${TEST_INFRA:-0}" = "1" ]; then
+        services+=(test-client mailpit ldap)
+    else
+        services+=(test-client)
+    fi
+    compose up -d "${services[@]}"
 }
 
 # compose_down — tear the whole stack down.  NOT called automatically by the
