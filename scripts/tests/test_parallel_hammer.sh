@@ -101,6 +101,7 @@ echo ""
 
 # ── Launch all runners in parallel ───────────────────────────────────────────
 PH_START="$(date +%s)"
+_ph_subnet_slot=0
 
 for suite_base in "${PH_SUITE_ARRAY[@]}"; do
     suite_base="${suite_base#test_}"  # strip test_ prefix if present
@@ -119,6 +120,9 @@ for suite_base in "${PH_SUITE_ARRAY[@]}"; do
     runner_csrf="$runner_dir/csrf_token.txt"
     runner_log="${WG_TEST_RESULTS_DIR}/logs/parallel_hammer_${suite_base}.log"
     RUNNER_LOG["$suite_base"]="$runner_log"
+
+    _ph_subnet_slot=$(( _ph_subnet_slot + 1 ))
+    _runner_subnet_octet=$(( 40 + _ph_subnet_slot ))
 
     # Pre-authenticate so each runner starts with a valid session.
     # Without this, 13 runners all calling /api/authenticate simultaneously
@@ -141,6 +145,7 @@ for suite_base in "${PH_SUITE_ARRAY[@]}"; do
         export CURL_INSECURE="${CURL_INSECURE:-1}"
         export WIREGATE_CONTAINER="${WIREGATE_CONTAINER:-wiregate}"
         export WG_TEST_CLIENT="${WG_TEST_CLIENT:-wiregate-test-client}"
+        export WG_TEST_SUBNET_OCTET="${_runner_subnet_octet}"
         export NO_LIFECYCLE=1  # stack already up
 
         exec bash "$test_script" > "$runner_log" 2>&1

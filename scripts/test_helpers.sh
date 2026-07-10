@@ -863,7 +863,15 @@ compose_down() {
 # callers can construct e.g. "10.${octet}.0.1/24".
 test_random_subnet_octet() {
     local max="${1:-254}"
-    # BASHPID differs per parallel subshell; avoids $(date +%s) collisions in PH runners.
+    # Parallel hammer assigns WG_TEST_SUBNET_OCTET per runner so 10.x.0.0/24 never collides.
+    if [ -n "${WG_TEST_SUBNET_OCTET:-}" ]; then
+        local octet="$WG_TEST_SUBNET_OCTET"
+        [ "$octet" -lt 1 ] && octet=1
+        [ "$octet" -gt "$max" ] && octet="$max"
+        echo "$octet"
+        return
+    fi
+    # BASHPID differs per parallel subshell; avoids $(date +%s) collisions in sequential runs.
     echo $(( 1 + ( (RANDOM + BASHPID) % max ) ))
 }
 
@@ -885,6 +893,10 @@ test_pick_free_listen_port() {
 # already used by an existing configuration (uses last HTTP_BODY from getConfigurations).
 test_pick_free_ipv4_subnet() {
     local min="${1:-1}" max="${2:-254}" used attempt octet addr
+    if [ -n "${WG_TEST_SUBNET_OCTET:-}" ]; then
+        printf '10.%s.0.1/24' "$WG_TEST_SUBNET_OCTET"
+        return 0
+    fi
     used="$(printf '%s' "${HTTP_BODY:-}" | grep -oE '"Address"[[:space:]]*:[[:space:]]*"[^"]+"'         | sed -E 's/.*"([^"]+)"/\1/' | cut -d, -f1 | tr -d ' ' || true)"
     for attempt in $(seq 1 80); do
         octet=$(( min + ( (RANDOM + BASHPID + attempt) % (max - min + 1) ) ))
