@@ -81,13 +81,13 @@ default:
 # The shell executor runs jobs directly on the docker-ci host, so `docker
 # compose` and its bind-mounts resolve against a real host checkout.  No
 # `image:` — that is a Docker-executor concept and is ignored here.
-# resource_group serializes all heavy jobs on the single self-hosted host so
-# only ONE Rust/Docker build runs at a time — the 38G disk cannot hold several
-# concurrent Rust target dirs, which was exhausting disk mid-pipeline.
+# resource_group serializes heavy jobs per physical runner (CI_RUNNER_ID) so
+# compose/Rust builds do not collide on one host, while docker-ci and docker-ci-01
+# can each run one heavy job in parallel.
 .docker_shell:
   tags:
     - docker
-  resource_group: docker-ci-host
+  resource_group: docker-ci-host-$CI_RUNNER_ID
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
     - sh .gitlab/ci/fix-perms.sh workspace
@@ -132,10 +132,10 @@ default:
 # toolchain (python, rust, node) so the host doesn't need them installed.
 #
 # ── Security: lightweight shared base (docker only, no compose stack) ─────────
+# No resource_group — scans can run on either host while a compose job runs on the other.
 .security_scan:
   tags:
     - docker
-  resource_group: docker-ci-host
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
     - sh .gitlab/ci/fix-perms.sh workspace
@@ -418,7 +418,7 @@ lint:rust-fmt:
   stage: lint
   tags:
     - docker
-  resource_group: docker-ci-host
+  resource_group: docker-ci-host-$CI_RUNNER_ID
   rules: *mr_or_main_push
   timeout: 20m
   cache:
@@ -440,7 +440,7 @@ lint:rust-clippy:
   stage: lint
   tags:
     - docker
-  resource_group: docker-ci-host
+  resource_group: docker-ci-host-$CI_RUNNER_ID
   rules: *mr_or_main_push
   timeout: 45m
   cache:
@@ -476,7 +476,7 @@ test-unit:rust:
   needs: []
   tags:
     - docker
-  resource_group: docker-ci-host
+  resource_group: docker-ci-host-$CI_RUNNER_ID
   rules: *mr_or_main_push
   timeout: 45m
   cache:
@@ -596,7 +596,7 @@ test-unit:traffic-weir:
   needs: []
   tags:
     - docker
-  resource_group: docker-ci-host
+  resource_group: docker-ci-host-$CI_RUNNER_ID
   rules: *mr_or_main_push
   timeout: 30m
   cache:
@@ -623,7 +623,7 @@ test-unit:traffic-weir-coverage:
   needs: []
   tags:
     - docker
-  resource_group: docker-ci-host
+  resource_group: docker-ci-host-$CI_RUNNER_ID
   rules: *mr_or_main_push
   timeout: 30m
   cache:
@@ -660,7 +660,7 @@ test-unit:traffic-weir-build:
   needs: []
   tags:
     - docker
-  resource_group: docker-ci-host
+  resource_group: docker-ci-host-$CI_RUNNER_ID
   rules: *mr_or_main_push
   timeout: 30m
   cache:
@@ -742,7 +742,7 @@ post-security:pentest:
   extends:
     - .docker_shell
     - .test_artifacts
-  resource_group: docker-ci-host
+  resource_group: docker-ci-host-$CI_RUNNER_ID
   needs:
     - job: test-api:core
   rules: *mr_or_main_push
@@ -803,9 +803,8 @@ benchmark:scale:
 # ── stress (every MR / main / oxidized push) ─────────────────────────────────
 # stress:hammer runs the full stress suite in BOTH simple and scale modes
 # (run-stress-hammer.sh loops WG_DASHBOARD_MODES with a compose recreate between
-# them), so it can run for many hours at default tunables; resource_group
-# serializes compose jobs on the shared runner so only one heavy job uses the
-# host at a time.
+# them), so it can run for many hours at default tunables; per-runner
+# resource_group serializes compose jobs on each host (ports/volumes/disk).
 stress:hammer:
   stage: stress
   extends:
