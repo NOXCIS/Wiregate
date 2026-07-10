@@ -335,6 +335,14 @@ run_mode_pass() {
     fi
 
     if [ "${WG_RUN_MESH_STRESS:-0}" = "1" ]; then
+        # Ensure mesh node-b is healthy before running cross-node stress
+        # tests.  compose_up does a best-effort wait but node-b can take
+        # several minutes on the first compose bring-up.
+        if [[ "${COMPOSE_PROFILES:-}" == *mesh* ]] && [ -n "${WG_NODE_B_CONTAINER:-}" ]; then
+            echo "Waiting for mesh node-b (${WG_NODE_B_CONTAINER}) before mesh stress..."
+            compose_wait_service_healthy "$WG_NODE_B_CONTAINER" 300 || \
+                echo -e "${YELLOW}node-b not healthy — mesh cross-node tests may skip${NC}" >&2
+        fi
         run_suite "test_mesh_stress" mode_ran mode_failed
     else
         echo "WG_RUN_MESH_STRESS!=1 — skipping mesh stress suite (set WG_RUN_MESH_STRESS=1 to enable)."

@@ -104,6 +104,17 @@ for suite_base in "${PH_SUITE_ARRAY[@]}"; do
     runner_log="${WG_TEST_RESULTS_DIR}/logs/parallel_hammer_${suite_base}.log"
     RUNNER_LOG["$suite_base"]="$runner_log"
 
+    # Pre-authenticate so each runner starts with a valid session.
+    # Without this, 13 runners all calling /api/authenticate simultaneously
+    # triggers rate-limiting and transient auth failures (exit 1).
+    (
+        export COOKIE_FILE="$runner_cookie"
+        export CSRF_TOKEN_FILE="$runner_csrf"
+        if ! authenticate 2>/dev/null; then
+            echo "WARNING: pre-auth failed for $suite_base — runner may fail"
+        fi
+    )
+
     # Fire the suite in a background subshell with its own isolated session.
     (
         export COOKIE_FILE="$runner_cookie"

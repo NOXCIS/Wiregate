@@ -45,7 +45,11 @@ echo "Mesh Network API Tests"
 echo "=========================================="
 echo ""
 
-ensure_session || exit 1
+if ! ensure_session; then
+    test_fail "Authentication" "could not authenticate under parallel load — server may be overloaded"
+    finish_suite "Mesh Network API"
+    exit 0
+fi
 echo ""
 
 # ── Create the configurations we will mesh (node ids == these names) ─────────
