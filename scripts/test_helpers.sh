@@ -204,6 +204,13 @@ init_test_results() {
     TEST_RESULTS=()
 }
 
+# Print a visible phase header in suite logs.
+section() {
+    echo ""
+    echo "========== $* =========="
+    echo ""
+}
+
 # init_suite NAME — set up logging + result tracking for a suite.
 init_suite() {
     SUITE_NAME="$1"

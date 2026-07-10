@@ -745,16 +745,9 @@ post-security:pentest:
   resource_group: docker-ci-host-$CI_RUNNER_ID
   needs:
     - job: test-api:core
+      optional: true
   rules: *mr_or_main_push
   timeout: 20m
-  variables:
-    NO_LIFECYCLE: "1"      # attach to the stack test-api:core left running
-    WG_TEARDOWN: "0"       # don't tear down — let the orchestrator handle it
-    WG_SKIP_UNIT: "1"
-  before_script:
-    - sh .gitlab/ci/install-ci-deps.sh
-    - sh .gitlab/ci/fix-perms.sh workspace
-    - chmod +x scripts/tests/test_pentest.sh
   script:
     - export WG_TEST_RESULTS_DIR="${CI_PROJECT_DIR}/test-results/post-security"
     - mkdir -p "$WG_TEST_RESULTS_DIR/logs"
