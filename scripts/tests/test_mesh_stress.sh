@@ -204,6 +204,7 @@ _run_jobs() {
     : > "$outdir/auth_retry"
     : > "$outdir/conn_retry"
     : > "$outdir/fail_retry"
+    : > "$outdir/recovery.log"
     while IFS="$TAB" read -r m path body; do
         [ -n "$m" ] || continue
         i=$((i + 1))
@@ -242,8 +243,8 @@ _run_jobs() {
     done
 
     if [ -s "$outdir/auth_retry" ]; then
-        wait_for_dashboard "auth retry" 6 5 || true
-        refresh_session 2>/dev/null || true
+        wait_for_dashboard "auth retry" 6 5 >>"$outdir/recovery.log" 2>&1 || true
+        refresh_session >>"$outdir/recovery.log" 2>&1 || true
         csrf="$(get_csrf_token)"
         i=0
         while IFS="$TAB" read -r m path body; do
@@ -277,8 +278,8 @@ _run_jobs() {
     fi
 
     if [ -s "$outdir/conn_retry" ]; then
-        wait_for_dashboard "connection retry" 8 5 || true
-        refresh_session 2>/dev/null || true
+        wait_for_dashboard "connection retry" 8 5 >>"$outdir/recovery.log" 2>&1 || true
+        refresh_session >>"$outdir/recovery.log" 2>&1 || true
         csrf="$(get_csrf_token)"
         i=0
         while IFS="$TAB" read -r m path body; do
@@ -310,7 +311,7 @@ _run_jobs() {
 
     if [ -s "$outdir/fail_retry" ]; then
         sleep "$MESH_SETTLE_SEC"
-        refresh_session 2>/dev/null || true
+        refresh_session >>"$outdir/recovery.log" 2>&1 || true
         csrf="$(get_csrf_token)"
         i=0
         while IFS="$TAB" read -r m path body; do
@@ -340,7 +341,7 @@ _run_jobs() {
         done
     fi
 
-    echo "$ok"
+    printf '%s' "$ok" > "$outdir/ok.count"
 }
 
 parallel_jobs() {
@@ -351,7 +352,9 @@ parallel_jobs() {
     cp "$jobfile" "$tmpd/cur"
     while :; do
         rate_reserve "$(grep -c . "$tmpd/cur" 2>/dev/null || echo 0)"
-        r="$(_run_jobs "$tmpd/cur" "$mode" "$tmpd")"
+        _run_jobs "$tmpd/cur" "$mode" "$tmpd"
+        r="$(tr -d '[:space:]' < "$tmpd/ok.count" 2>/dev/null || echo 0)"
+        case "$r" in ''|*[!0-9]*) r=0 ;; esac
         ok=$((ok + r))
         if [ ! -s "$tmpd/retry" ] || [ "$attempt" -ge "$max" ]; then
             break
