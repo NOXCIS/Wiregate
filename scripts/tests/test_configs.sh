@@ -30,7 +30,11 @@ echo "Configuration API Tests"
 echo "=========================================="
 echo ""
 
-ensure_session || exit 1
+if ! ensure_session; then
+    test_fail "Authentication" "could not authenticate under parallel load — server may be overloaded"
+    finish_suite "Configuration API"
+    exit $?
+fi
 echo ""
 
 # ── List configurations ──────────────────────────────────────────────────────
@@ -54,23 +58,27 @@ elif ! container_exec "[ -d /etc/wireguard ]"; then
     test_skip "Add configuration" "/etc/wireguard not available in container"
 else
     config_name="TC_$(date +%s | cut -c6-)"
-    random_octet=$(test_random_subnet_octet)
-    config_address="10.${random_octet}.0.1/24"
-    random_port=$(( 51820 + (RANDOM % 1000) ))
+    # Dedicated high port range + live collision check: parallel hammer runs this
+    # suite alongside peers/backups/etc. that share 51820+ and 10.x.0.1/24.
+    api GET "/api/getConfigurations" >/dev/null
+    config_address="$(test_pick_free_ipv4_subnet 64 250)"
+    random_port="$(test_pick_free_listen_port 62900 63099)"
 
     api POST "/api/addConfiguration" \
         "{\"ConfigurationName\":\"${config_name}\",\"Address\":\"${config_address}\",\"ListenPort\":${random_port},\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
     if assert_ok "Add configuration"; then
         sleep 1
+        file_poll_max="${WG_CONFIG_FILE_POLL_ATTEMPTS:-5}"
+        [ -n "${NO_LIFECYCLE:-}" ] && file_poll_max="${WG_CONFIG_FILE_POLL_ATTEMPTS:-15}"
         file_ok=0
-        for _ in 1 2 3 4 5; do
+        for _ in $(seq 1 "$file_poll_max"); do
             if config_file_exists "$config_name"; then file_ok=1; break; fi
             sleep 1
         done
         if [ "$file_ok" = "1" ]; then
             test_pass "Config file created in container"
         else
-            test_fail "Config file created in container" "/etc/wireguard/${config_name}.conf missing after 5s"
+            test_fail "Config file created in container" "/etc/wireguard/${config_name}.conf missing after ${file_poll_max}s"
         fi
 
         content=$(config_file_content "$config_name")

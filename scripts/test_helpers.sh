@@ -867,6 +867,37 @@ test_random_subnet_octet() {
     echo $(( 1 + ( (RANDOM + BASHPID) % max ) ))
 }
 
+# test_pick_free_listen_port MIN MAX — return the first UDP port in [MIN,MAX] not
+# already assigned to a configuration (queries the live API via last HTTP_BODY).
+test_pick_free_listen_port() {
+    local min="$1" max="$2" used candidate
+    used="$(printf '%s' "${HTTP_BODY:-}" | grep -oE '"ListenPort"[[:space:]]*:[[:space:]]*[0-9]+' | grep -oE '[0-9]+$' || true)"
+    for candidate in $(seq "$min" "$max"); do
+        if ! printf '%s\n' "$used" | grep -qx "$candidate"; then
+            printf '%s' "$candidate"
+            return 0
+        fi
+    done
+    printf '%s' "$(( min + (BASHPID % (max - min + 1)) ))"
+}
+
+# test_pick_free_ipv4_subnet [OCTET_MIN] [OCTET_MAX] — pick 10.OCTET.0.1/24 not
+# already used by an existing configuration (uses last HTTP_BODY from getConfigurations).
+test_pick_free_ipv4_subnet() {
+    local min="${1:-1}" max="${2:-254}" used attempt octet addr
+    used="$(printf '%s' "${HTTP_BODY:-}" | grep -oE '"Address"[[:space:]]*:[[:space:]]*"[^"]+"'         | sed -E 's/.*"([^"]+)"/\1/' | cut -d, -f1 | tr -d ' ' || true)"
+    for attempt in $(seq 1 80); do
+        octet=$(( min + ( (RANDOM + BASHPID + attempt) % (max - min + 1) ) ))
+        addr="10.${octet}.0.1/24"
+        if ! printf '%s\n' "$used" | grep -qxF "$addr"; then
+            printf '%s' "$addr"
+            return 0
+        fi
+    done
+    addr="10.$((200 + BASHPID % 54)).$((1 + RANDOM % 253)).1/24"
+    printf '%s' "$addr"
+}
+
 # ── WireGuard client sidecar helpers (docker exec into wiregate-test-client) ──
 client_running() {
     docker ps --format '{{.Names}}' 2>/dev/null | grep -q "^${WG_TEST_CLIENT}$"
