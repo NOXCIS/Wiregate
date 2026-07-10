@@ -303,45 +303,43 @@ codeql:
   cache:
     key: "codeql-${CI_COMMIT_REF_SLUG}"
     paths:
-      - .codeql-cache/
+      - .codeql/
   script:
+    # Download CodeQL CLI bundle (avoid ghcr.io auth issues)
+    - |
+      CODEQL_HOME="${CI_PROJECT_DIR}/.codeql"
+      if [ ! -f "${CODEQL_HOME}/codeql/codeql" ]; then
+        echo "=== Downloading CodeQL CLI bundle ==="
+        curl -sSfL -o /tmp/codeql-bundle.tar.gz \
+          "https://github.com/github/codeql-action/releases/latest/download/codeql-bundle-linux64.tar.gz"
+        mkdir -p "${CODEQL_HOME}"
+        tar xzf /tmp/codeql-bundle.tar.gz -C "${CODEQL_HOME}"
+        rm -f /tmp/codeql-bundle.tar.gz
+      fi
+      export PATH="${CODEQL_HOME}/codeql:${PATH}"
     # Python analysis
     - |
       echo "=== CodeQL: Python ==="
-      docker run --rm \
-        -v "${CI_PROJECT_DIR}:/src" -w /src \
-        ghcr.io/github/codeql-action/codeql:latest \
-        database create codeql-python-db \
+      codeql database create codeql-python-db \
         --language=python \
         --source-root=Src/wiregate \
         || true
-      docker run --rm \
-        -v "${CI_PROJECT_DIR}:/src" -w /src \
-        ghcr.io/github/codeql-action/codeql:latest \
-        database analyze codeql-python-db \
+      codeql database analyze codeql-python-db \
         --format=sarif-latest \
         --output=codeql-python.sarif \
-        --download \
         javascript-code-scanning.qls \
         || true
     # JavaScript analysis
     - |
       if [ -d Src/static/app ]; then
         echo "=== CodeQL: JavaScript ==="
-        docker run --rm \
-          -v "${CI_PROJECT_DIR}:/src" -w /src \
-          ghcr.io/github/codeql-action/codeql:latest \
-          database create codeql-js-db \
+        codeql database create codeql-js-db \
           --language=javascript \
           --source-root=Src/static/app \
           || true
-        docker run --rm \
-          -v "${CI_PROJECT_DIR}:/src" -w /src \
-          ghcr.io/github/codeql-action/codeql:latest \
-          database analyze codeql-js-db \
+        codeql database analyze codeql-js-db \
           --format=sarif-latest \
           --output=codeql-js.sarif \
-          --download \
           javascript-code-scanning.qls \
           || true
       fi
