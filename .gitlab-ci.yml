@@ -210,17 +210,20 @@ dependency_scanning:
   allow_failure: true
   timeout: 30m
   script:
-    # Python (pip-audit + pipenv)
+    # Python (pip-audit) — requirements-dev.txt is the only Python deps file
     - |
-      if [ -f Src/wiregate/requirements.txt ]; then
+      REQ_FILE="Src/wiregate/tests/requirements-dev.txt"
+      if [ -f "$REQ_FILE" ]; then
         echo "=== Python dependency scan (pip-audit) ==="
         docker run --rm \
           -v "${CI_PROJECT_DIR}:/src" -w /src \
-          python:3.13-slim sh -c '
+          python:3.13-slim sh -c "
             pip install --quiet pip-audit \
-            && pip-audit -r /src/Src/wiregate/requirements.txt --format json \
-              > /src/pip-audit.json 2>/dev/null || true
-          ' || true
+            && pip-audit -r /src/$REQ_FILE --format json \
+              -o /src/pip-audit.json
+          " || echo "WARNING: pip-audit failed (non-blocking)"
+      else
+        echo "=== Python dependency scan skipped (no $REQ_FILE) ==="
       fi
     # Rust (cargo-audit)
     - |
@@ -229,10 +232,10 @@ dependency_scanning:
         docker run --rm \
           -v "${CI_PROJECT_DIR}:/src" -w /src/Src/rust \
           -e CARGO_HOME=/src/.cargo \
-          rust:latest sh -c '
-            cargo install cargo-audit --quiet 2>/dev/null || true \
-            && cargo audit --json > /src/cargo-audit.json 2>/dev/null || true
-          ' || true
+          rust:latest sh -c "
+            cargo install cargo-audit --quiet 2>/dev/null || true
+            cargo audit --json > /src/cargo-audit.json
+          " || echo "WARNING: cargo-audit failed (non-blocking)"
       fi
     # JavaScript (npm audit)
     - |
@@ -240,10 +243,10 @@ dependency_scanning:
         echo "=== JavaScript dependency scan (npm audit) ==="
         docker run --rm \
           -v "${CI_PROJECT_DIR}:/src" -w /src/Src/static/app \
-          node:20-slim sh -c '
-            npm install --quiet --package-lock-only 2>/dev/null || true \
-            && npm audit --json > /src/npm-audit.json 2>/dev/null || true
-          ' || true
+          node:20-slim sh -c "
+            npm install --quiet --package-lock-only 2>/dev/null || true
+            npm audit --json > /src/npm-audit.json 2>/dev/null
+          " || echo "WARNING: npm audit failed (non-blocking)"
       fi
   artifacts:
     when: always
@@ -266,17 +269,21 @@ container_scanning:
   allow_failure: true
   timeout: 20m
   script:
-    - >
-      docker run --rm
-      -v /var/run/docker.sock:/var/run/docker.sock
-      -v "${CI_PROJECT_DIR}:/out"
-      aquasec/trivy:latest image
-      --format json
-      --output /out/trivy.json
-      --severity CRITICAL,HIGH,MEDIUM
-      --ignore-unfixed
-      wiregate:prod
-      || true
+    - |
+      if ! docker image inspect wiregate:prod >/dev/null 2>&1; then
+        echo "WARNING: wiregate:prod image not found — build:docker may have been skipped"
+        exit 0
+      fi
+      docker run --rm \
+        -v /var/run/docker.sock:/var/run/docker.sock \
+        -v "${CI_PROJECT_DIR}:/out" \
+        aquasec/trivy:latest image \
+        --format json \
+        --output /out/trivy.json \
+        --severity CRITICAL,HIGH,MEDIUM \
+        --ignore-unfixed \
+        wiregate:prod \
+        || echo "WARNING: Trivy scan failed (non-blocking)"
   artifacts:
     when: always
     expire_in: 1 week
