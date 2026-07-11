@@ -75,10 +75,12 @@ def StringToBoolean(value: str):
             ("yes", "true", "t", "1", 1))
 
 def ValidateIPAddressesWithRange(ips: str) -> bool:
+    if RegexMatch(r'[;|&`$<>\n\r]', ips):
+        return False
     s = ips.replace(" ", "").split(",")
     for ip in s:
         try:
-            ipaddress.ip_network(ip)
+            ipaddress.ip_network(ip, strict=False)
         except ValueError:
             return False
     return True

