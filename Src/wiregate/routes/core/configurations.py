@@ -28,7 +28,8 @@ from ...modules.DataBase.Accessors import get_db
 from ...modules.Config import wgd_config_path
 from ...modules.Utilities import (
     GenerateWireguardPrivateKey,
-    get_backup_paths, RegexMatch
+    get_backup_paths, RegexMatch,
+    ValidateIPAddressesWithRange,
 )
 from ...modules.Security.RouteDependencies import require_authentication
 
@@ -140,6 +141,13 @@ async def add_configuration(
                 status=False,
                 message="Please provide all required parameters."
             )
+
+    if not ValidateIPAddressesWithRange(str(config_data.get("Address", ""))):
+        return StandardResponse(
+            status=False,
+            message="Invalid Address: must be valid IPv4/IPv6 CIDR notation",
+            data="Address",
+        )
     
     # Generate private key if not provided or empty
     private_key_value = config_data.get("PrivateKey", "")
