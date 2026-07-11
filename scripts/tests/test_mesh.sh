@@ -59,9 +59,14 @@ created=()
 for idx in A B C; do
     case $idx in A) name=$NODE_A; oct=71;; B) name=$NODE_B; oct=72;; C) name=$NODE_C; oct=73;; esac
     api POST "/api/addConfiguration" \
-        "{\"ConfigurationName\":\"${name}\",\"Address\":\"10.${oct}.0.1/24\",\"ListenPort\":$(( 53100 + RANDOM % 300 )),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
+        "{\"ConfigurationName\":\"${name}\",\"Address\":\"10.${oct}.0.0/24\",\"ListenPort\":$(( 53100 + oct )),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
     [ "$HTTP_STATUS" = "200" ] && [ "$(json_status)" = "true" ] && created+=("$name")
 done
+# Node ids for mesh ops must be configs that actually registered (not always NODE_A/B).
+MESH_A=""; MESH_B=""; MESH_C=""
+if [ ${#created[@]} -ge 1 ]; then MESH_A="${created[0]}"; fi
+if [ ${#created[@]} -ge 2 ]; then MESH_B="${created[1]}"; fi
+if [ ${#created[@]} -ge 3 ]; then MESH_C="${created[2]}"; fi
 cleanup_configs() { for c in "${created[@]}"; do api POST "/api/deleteConfiguration" "{\"Name\":\"${c}\"}" >/dev/null; done; }
 trap cleanup_configs EXIT
 
@@ -78,7 +83,7 @@ assert_ok "List mesh networks"
 # ── Create a mesh from two configs ───────────────────────────────────────────
 mesh_id=""
 if [ ${#created[@]} -ge 2 ]; then
-    api POST "/api/mesh/create" "{\"configurations\":[\"${NODE_A}\",\"${NODE_B}\"],\"name\":\"TestMesh_${ts}\"}"
+    api POST "/api/mesh/create" "{\"configurations\":[\"${MESH_A}\",\"${MESH_B}\"],\"name\":\"TestMesh_${ts}\"}"
     if assert_ok "Create mesh network"; then
         mesh_id=$(json_field "id")   # top-level data.id (first "id" in body)
         if [ -n "$mesh_id" ]; then
@@ -89,12 +94,12 @@ if [ ${#created[@]} -ge 2 ]; then
         fi
     fi
 else
-    test_skip "Create mesh network" "need at least 2 configurations"
+    test_fail "Create mesh network" "need at least 2 configurations (created ${#created[@]}/3: ${created[*]:-none})"
 fi
 
 # ── Reject mesh with a single config ─────────────────────────────────────────
-if [ ${#created[@]} -ge 1 ]; then
-    api POST "/api/mesh/create" "{\"configurations\":[\"${NODE_A}\"],\"name\":\"InvalidMesh_${ts}\"}"
+if [ -n "$MESH_A" ]; then
+    api POST "/api/mesh/create" "{\"configurations\":[\"${MESH_A}\"],\"name\":\"InvalidMesh_${ts}\"}"
     if [ "$HTTP_STATUS" = "200" ]; then
         assert_status_false "Create mesh with insufficient configurations rejected"
     else
@@ -109,17 +114,17 @@ if [ -n "$mesh_id" ]; then
     api GET "/api/mesh/${mesh_id}"
     if assert_ok "Get mesh network details"; then
         assert_field_present "Mesh details include nodes" "nodes"
-        assert_body_contains "Mesh details include node ${NODE_A}" "$NODE_A"
+        assert_body_contains "Mesh details include node ${MESH_A}" "$MESH_A"
     fi
 
     # ── Add a single connection ──────────────────────────────────────────────
     api POST "/api/mesh/${mesh_id}/connection" \
-        "{\"node_a_id\":\"${NODE_A}\",\"node_b_id\":\"${NODE_B}\",\"generate_preshared_key\":true}"
+        "{\"node_a_id\":\"${MESH_A}\",\"node_b_id\":\"${MESH_B}\",\"generate_preshared_key\":true}"
     assert_ok "Add connection to mesh"
 
     # ── Add bulk connections ─────────────────────────────────────────────────
     api POST "/api/mesh/${mesh_id}/connections/bulk" \
-        "{\"connections\":[{\"node_a_id\":\"${NODE_A}\",\"node_b_id\":\"${NODE_B}\"}],\"generate_preshared_keys\":true}"
+        "{\"connections\":[{\"node_a_id\":\"${MESH_A}\",\"node_b_id\":\"${MESH_B}\"}],\"generate_preshared_keys\":true}"
     assert_ok "Add bulk connections (full mesh)"
 
     # ── Preview ──────────────────────────────────────────────────────────────
@@ -131,7 +136,7 @@ if [ -n "$mesh_id" ]; then
     assert_well_formed "Apply mesh (preview mode)"
 
     # ── Remove the connection ────────────────────────────────────────────────
-    api DELETE "/api/mesh/${mesh_id}/connection?node_a_id=${NODE_A}&node_b_id=${NODE_B}"
+    api DELETE "/api/mesh/${mesh_id}/connection?node_a_id=${MESH_A}&node_b_id=${MESH_B}"
     assert_ok "Remove connection from mesh"
 
     # ── Upload external config (placeholder keys) ────────────────────────────
@@ -167,8 +172,8 @@ EOF
     rm -f "$tmpc"
 
     # ── Add a third config as a node, then remove it ─────────────────────────
-    if [ ${#created[@]} -ge 3 ]; then
-        api POST "/api/mesh/${mesh_id}/node" "{\"configuration\":\"${NODE_C}\"}"
+    if [ -n "$MESH_C" ]; then
+        api POST "/api/mesh/${mesh_id}/node" "{\"configuration\":\"${MESH_C}\"}"
         if [ "$HTTP_STATUS" = "200" ] && { [ "$(json_status)" = "true" ] || body_contains "already exists"; }; then
             test_pass "Add node to mesh"
         else
@@ -186,8 +191,8 @@ EOF
     assert_ok "Suggest IP address"
 
     # ── Remove the third node ────────────────────────────────────────────────
-    if [ ${#created[@]} -ge 3 ]; then
-        api DELETE "/api/mesh/${mesh_id}/node/${NODE_C}"
+    if [ -n "$MESH_C" ]; then
+        api DELETE "/api/mesh/${mesh_id}/node/${MESH_C}"
         assert_ok "Remove node from mesh"
     else
         test_skip "Remove node from mesh" "no node added"
