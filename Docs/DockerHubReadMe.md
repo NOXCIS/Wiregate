@@ -102,7 +102,7 @@ ufw allow 8000/tcp
 | `WGD_USER` | Dashboard username | `admin` | Any username |
 | `WGD_PASS` | Dashboard password | `admin` | Strong password |
 | `WGD_REMOTE_ENDPOINT` | Remote endpoint IP | `0.0.0.0` | `192.168.1.100` |
-| `WGD_REMOTE_ENDPOINT_PORT` | Remote endpoint port | `80` | `443`, `8080` |
+| `WGD_REMOTE_ENDPOINT_PORT` | Dashboard HTTPS listen port (container-side) | `6060` | `443`, `8080` |
 | `WGD_PEER_ENDPOINT_ALLOWED_IP` | Allowed IP range | `0.0.0.0/0` | `192.168.0.0/16` |
 | `WGD_KEEP_ALIVE` | Keep-alive interval (seconds) | `21` | `15`, `30` |
 | `WGD_MTU` | Maximum Transmission Unit | `1420` | `1280`, `1500` |
@@ -425,7 +425,7 @@ WGD_AUTH_REQ=true
 WGD_USER=admin
 WGD_PASS=your_secure_password_here
 WGD_REMOTE_ENDPOINT=192.168.0.4
-WGD_REMOTE_ENDPOINT_PORT=80
+WGD_REMOTE_ENDPOINT_PORT=6060
 WGD_PEER_ENDPOINT_ALLOWED_IP=0.0.0.0/0, ::/0
 WGD_KEEP_ALIVE=21
 WGD_MTU=1420

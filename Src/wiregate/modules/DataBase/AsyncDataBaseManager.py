@@ -38,7 +38,9 @@ AsyncSQLiteDatabaseManager = SQLiteDatabaseManager
 
 class AsyncDatabaseManager:
     """Async PostgreSQL primary database with Redis cache layer and connection pooling"""
-    
+
+    dialect = 'postgresql'
+
     def __init__(self, postgres_config=None, redis_config=None):
         """Initialize async PostgreSQL and Redis connections with pooling"""
         # Use provided config or fallback to environment variables

@@ -38,4 +38,6 @@ fi
 resolved=$(resolve_and_verify_prefix "$target" "/etc/wireguard") || exit 1
 
 /bin/chown wiregate:wiregate "$resolved"
-/bin/chmod 664 "$resolved"
+# Mode 600 prevents "world accessible" warnings from awg-quick
+# while still allowing the wiregate user to read/write its own config.
+/bin/chmod 600 "$resolved"

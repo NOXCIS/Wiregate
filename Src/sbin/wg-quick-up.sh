@@ -102,6 +102,11 @@ if printf '%s' "$err_output" | grep -qiE \
     [ -z "$mtu" ] && mtu=1420
 
     if [ "$variant" = "awg" ]; then
+        # Try loading the kernel module (sudoers already grants modprobe
+        # for amneziawg).  This may have already been done at startup by
+        # wiregate.sh, but re-attempt here in case wg-quick-up.sh is called
+        # independently (e.g. health-check repair or manual recovery).
+        sudo /sbin/modprobe amneziawg 2>/dev/null || true
         if ! ip link add dev "$iface" type amneziawg 2>/dev/null; then
             if command -v /usr/bin/amneziawg-go >/dev/null 2>&1; then
                 printf '%s: kernel amneziawg unavailable, starting amneziawg-go userspace\n' \
@@ -133,7 +138,23 @@ if printf '%s' "$err_output" | grep -qiE \
     setconf_file="/tmp/wg-setconf-${iface}.$$"
     trap 'rm -f "$setconf_file"' EXIT INT HUP TERM
     write_setconf_file "$setconf_file"
-    if ! "$WG_CMD" setconf "$iface" "$setconf_file"; then
+    setconf_ok=0
+    if "$WG_CMD" setconf "$iface" "$setconf_file"; then
+        setconf_ok=1
+    elif [ "$variant" = "awg" ]; then
+        # awg setconf (especially v1.0.20210914) may segfault when the
+        # config contains tagged CPS blobs (I1–I5).  Retry once with
+        # those lines stripped so Jc/S/H obfuscation is preserved.
+        printf '%s: %s setconf failed, retrying without I1-I5 CPS parameters\n' \
+            "$(basename "$0")" "$WG_CMD" >&2
+        awk '!/^[[:space:]]*I[1-5][[:space:]]*=/' "$setconf_file" \
+            > "${setconf_file}.stripped"
+        if "$WG_CMD" setconf "$iface" "${setconf_file}.stripped"; then
+            setconf_ok=1
+        fi
+        rm -f "${setconf_file}.stripped"
+    fi
+    if [ "$setconf_ok" -eq 0 ]; then
         printf '%s: %s setconf failed after direct setup\n' "$(basename "$0")" "$WG_CMD" >&2
         exit 1
     fi

@@ -178,7 +178,7 @@ Core WireGate configuration options.
 | `WGD_USER` | Admin username | `admin` | No |
 | `WGD_PASS` | Admin password | `admin` | Yes (change!) |
 | `WGD_REMOTE_ENDPOINT` | Public IP or domain for peer configs | - | **Yes** |
-| `WGD_REMOTE_ENDPOINT_PORT` | Port shown in peer configurations | `80` | No |
+| `WGD_REMOTE_ENDPOINT_PORT` | Dashboard HTTPS listen port (container-side); must match the published container port in compose/k8s | `6060` | No |
 | `WGD_PEER_ENDPOINT_ALLOWED_IP` | Allowed IPs for peers | `0.0.0.0/0, ::/0` | No |
 | `WGD_KEEP_ALIVE` | Persistent keepalive interval | `21` | No |
 | `WGD_MTU` | Interface MTU | `1420` | No |
@@ -213,7 +213,7 @@ environment:
   - WGD_USER=admin
   - WGD_PASS=super_secure_password
   - WGD_REMOTE_ENDPOINT=vpn.example.com
-  - WGD_REMOTE_ENDPOINT_PORT=443
+  - WGD_REMOTE_ENDPOINT_PORT=6060
   - WGD_PEER_ENDPOINT_ALLOWED_IP=0.0.0.0/0, ::/0
   - WGD_KEEP_ALIVE=25
   - WGD_MTU=1400
@@ -365,7 +365,7 @@ environment:
   - WGD_USER=admin
   - WGD_PASS=very_secure_password_here
   - WGD_REMOTE_ENDPOINT=vpn.example.com
-  - WGD_REMOTE_ENDPOINT_PORT=443
+  - WGD_REMOTE_ENDPOINT_PORT=6060
   - WGD_DNS=10.2.0.100
   - WGD_IPTABLES_DNS=10.2.0.100
   - WGD_MTU=1400

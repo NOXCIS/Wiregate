@@ -119,22 +119,24 @@ class APIKeyManager:
         has_legacy_schema = False
         
         if table_exists:
-            # Check for legacy schema (has 'Key' column instead of 'KeyId')
+            # Check for legacy schema (has 'Key' column instead of 'KeyId').
+            # PRAGMA only works on SQLite; PostgreSQL uses information_schema.
+            # Branch on the manager dialect instead of failing a query first,
+            # which logged a spurious ERROR on every scale-mode startup.
             try:
-                rows = await manager.execute_query("PRAGMA table_info(DashboardAPIKeys)")
-                if rows:
-                    column_names = [row.get('name', '') for row in rows]
-                    has_legacy_schema = 'Key' in column_names and 'KeyId' not in column_names
-            except Exception:
-                # PRAGMA only works on SQLite; for PostgreSQL check information_schema
-                try:
+                if getattr(manager, 'dialect', 'sqlite') == 'sqlite':
+                    rows = await manager.execute_query("PRAGMA table_info(DashboardAPIKeys)")
+                    if rows:
+                        column_names = [row.get('name', '') for row in rows]
+                        has_legacy_schema = 'Key' in column_names and 'KeyId' not in column_names
+                else:
                     rows = await manager.execute_query(
                         "SELECT column_name FROM information_schema.columns "
                         "WHERE table_name = 'dashboardapikeys' AND column_name = 'key'"
                     )
                     has_legacy_schema = len(rows) > 0
-                except Exception as e:
-                    logger.warning(f"Failed to check schema version: {e}")
+            except Exception as e:
+                logger.warning(f"Failed to check schema version: {e}")
         
         if not table_exists:
             logger.info("[APIKeyManager] Creating DashboardAPIKeys table with hashed key schema")

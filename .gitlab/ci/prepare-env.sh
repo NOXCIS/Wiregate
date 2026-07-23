@@ -18,7 +18,7 @@ if [ ! -f .env ]; then
     # Faster, deterministic test stack (matches docker-compose.test.yml overrides).
     sed -i 's/^WGD_TOR_PROXY=.*/WGD_TOR_PROXY=false/' .env
     sed -i 's/^DASHBOARD_TYPE=.*/DASHBOARD_TYPE=simple/' .env
-    # example.env.txt sets WGD_REMOTE_ENDPOINT_PORT=80; Settings also uses it as app_port.
+    # Pin the dashboard listen port (app_port) to the compose-published 6060.
     sed -i 's/^WGD_REMOTE_ENDPOINT_PORT=.*/WGD_REMOTE_ENDPOINT_PORT=6060/' .env
 fi
 

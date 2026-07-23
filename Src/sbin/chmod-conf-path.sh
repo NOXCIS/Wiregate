@@ -1,7 +1,10 @@
 #!/bin/sh
 set -euo pipefail
-# Recursively chmod 755 the WireGuard configuration directory.  Replaces
-# `sudo chmod -R 755 ${WGD_CONF_PATH}/` in wiregate.sh::run_pre_install_setup.
+# Apply safe permissions to the WireGuard configuration directory:
+#   755 on directories, 600 on *.conf files, 644 on other files.
+# Prevents "world accessible" warnings from wg-quick / awg-quick.
+# Replaces `sudo chmod -R 755 ${WGD_CONF_PATH}/` in
+# wiregate.sh::run_pre_install_setup.
 #
 # The target is validated against an absolute-path whitelist so the
 # sudoers grant cannot be repurposed.  Default target is /etc/wireguard;
@@ -31,4 +34,10 @@ fi
 
 resolved=$(resolve_and_verify_prefix "$target" "/etc/wireguard") || exit 1
 
-/bin/chmod -R 755 "$resolved"
+# Set directories to 755 so they are traversable, and config files
+# (private keys, preshared keys, CPS parameters) to 600 so wg-quick
+# / awg-quick do not emit "world accessible" warnings or reject the
+# config.  Other files (if any) get 644.
+find "$resolved" -type d -exec /bin/chmod 755 {} + 2>/dev/null || true
+find "$resolved" -type f -name '*.conf' -exec /bin/chmod 600 {} + 2>/dev/null || true
+find "$resolved" -type f ! -name '*.conf' -exec /bin/chmod 644 {} + 2>/dev/null || true

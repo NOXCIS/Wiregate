@@ -100,7 +100,10 @@ services:
       ports:
         - "443:443/tcp"              # WG TCP Tunnel (stealth VPN over HTTPS port)
         - "4430-4433:4430-4433/udp"  # UDP Interface Listen Ports For Zones
-        - "6060:6060/tcp"            # WireGate Dashboard
+        # WireGate Dashboard (HTTPS, even on port 80). The container-side port
+        # must match WGD_REMOTE_ENDPOINT_PORT (default 6060); change both
+        # together if you remap it (e.g. "80:80/tcp" with WGD_REMOTE_ENDPOINT_PORT=80).
+        - "6060:6060/tcp"
       sysctls:
         - net.ipv4.ip_forward=1
         - net.ipv4.conf.all.src_valid_mark=1

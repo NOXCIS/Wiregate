@@ -143,6 +143,18 @@ mkdir wiregate && cd wiregate
 mkdir -p configs/adguard configs/dnscrypt configs/tor configs/logs configs/master-key configs/ssl
 ```
 
+> **Non-root image:** the container runs as `wiregate` (UID/GID **1001**) and
+> rewrites files inside the bind-mounted `configs/` directories. Hand them to
+> that user before first start:
+>
+> ```bash
+> sudo chown -R 1001:1001 configs/ && chmod -R u+rwX configs/
+> ```
+>
+> If you skip this, startup logs `Permission denied` errors (dnscrypt `sed`
+> tempfile, Tor config publish) and the entrypoint prints a warning naming the
+> unwritable paths.
+
 ### 2. Create docker-compose.yml
 
 ```yaml
@@ -302,6 +314,8 @@ For production deployments with PostgreSQL and Redis.
 ```bash
 mkdir wiregate && cd wiregate
 mkdir -p configs/{adguard,dnscrypt,tor,logs,master-key,ssl,postgres,redis}
+# Non-root image: bind mounts must be writable by the container user (UID 1001)
+sudo chown -R 1001:1001 configs/ && chmod -R u+rwX configs/
 ```
 
 ### 2. Create .env file
@@ -344,7 +358,7 @@ WGD_AUTH_REQ=true
 WGD_USER=admin
 WGD_PASS=your_admin_password_here
 WGD_REMOTE_ENDPOINT=your-server-ip
-WGD_REMOTE_ENDPOINT_PORT=443
+WGD_REMOTE_ENDPOINT_PORT=6060
 WGD_PEER_ENDPOINT_ALLOWED_IP=0.0.0.0/0, ::/0
 WGD_KEEP_ALIVE=21
 WGD_MTU=1420

@@ -72,7 +72,9 @@ stop_service() {
 if [ "$EUID" != "0" ]; then
     printf "[WIREGATE] Fixing permissions for non-root user...\n"
     sudo /WireGate/sbin/fix-permissions.sh
-    sudo /WireGate/sbin/init-tor-dirs.sh
+    # Tor is secondary to the dashboard: a failed dir setup (e.g. unwritable
+    # host bind mounts) must not abort startup under `set -e`.
+    sudo /WireGate/sbin/init-tor-dirs.sh || true
     # wg-quick rewrites /etc/wireguard/*.conf as root:root mode 0600 on
     # `wg-quick save`. Reclaim each conf for the wiregate user.
     if [ -d /etc/wireguard ]; then

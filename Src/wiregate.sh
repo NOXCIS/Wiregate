@@ -333,6 +333,8 @@ equals='============================================================'
 log_dir="./log"
 export WGD_IPTABLES_DNS=1.1.1.1
 WGD_TOR_PROXY="${WGD_TOR_PROXY:-false}"
+# Dashboard listen port (HTTPS); the Python entrypoint reads the same env var.
+WGD_REMOTE_ENDPOINT_PORT="${WGD_REMOTE_ENDPOINT_PORT:-6060}"
 
 
 # Default configuration paths and settings
@@ -989,12 +991,13 @@ _checkWireguard(){
 	fi
 }
 check_dashboard_status(){
-  # Use netstat to find listening ports (works in Docker containers that don't have ps)
-  # Check for WireGate Dashboard on port 6060
-  if netstat -tulpn 2>/dev/null | grep -q ":6060 "; then
+  # Use netstat to find listening ports (works in Docker containers that don't have ps).
+  # The dashboard listens on WGD_REMOTE_ENDPOINT_PORT (default 6060); the trailing
+  # space in the pattern keeps the port match exact.
+  if netstat -tulpn 2>/dev/null | grep -q ":${WGD_REMOTE_ENDPOINT_PORT} "; then
       return 0
   fi
-  
+
   return 1
 }
 
@@ -1023,7 +1026,7 @@ dashboard_start() {
     echo "$wiregate_pid" > "$PID_FILE"
     CHILD_PIDS+=("$wiregate_pid")
     echo "[WIREGATE] Started HTTPS server (PID: $wiregate_pid)"
-    echo "[WIREGATE] Access via: https://your-domain:6060"
+    echo "[WIREGATE] Access via: https://your-domain:${WGD_REMOTE_ENDPOINT_PORT}"
 }
 dashboard_stop () {
     printf "%s\n" "$equals"  
@@ -1644,6 +1647,20 @@ run_pre_install_setup(){
         echo "[TRAFFIC] WARNING: Failed to load sch_hfsc module, Kernel may not support it"
     fi
 
+    # Load amneziawg kernel module when AMNEZIA_WG is enabled.  The sudoers
+    # entry already grants modprobe for amneziawg.  If the module is not
+    # available on the host, warn but continue — wg-quick-up.sh will fall
+    # back to amneziawg-go userspace when needed.  Loading the module early
+    # avoids the "kernel unavailable" path and its associated segfault risk.
+    if [[ "$AMNEZIA_WG" == "true" ]]; then
+        sudo /sbin/modprobe amneziawg || true
+        if lsmod | grep -q amneziawg; then
+            echo "[WIREGATE] amneziawg kernel module loaded successfully"
+        else
+            echo "[WIREGATE] WARNING: amneziawg kernel module not available, will use userspace fallback"
+        fi
+    fi
+
 
    # Loop over each .sh file in the directory and its subdirectories.
    # find/grep/sed go through audit_shell so we have an audit trail
@@ -1690,14 +1707,16 @@ run_pre_start_setup() {
     printf "[WIREGATE] %s Dashboard Starting\n" "$heavy_checkmark"
     printf "%s\n" "$equals"
     sleep 3
-    make_torrc
-    make_dns_torrc
-    # Publishing the torrc to /etc/tor can fail (e.g. permissions, verify step)
-    # without justifying killing the already-running dashboard.
-    publish_tor_configs || true
-    if [[ "${TESTING_MODE:-}" == "true" ]]; then
+    if [[ "$WGD_TOR_PROXY" != "true" ]]; then
+        echo "[WIREGATE] WGD_TOR_PROXY=$WGD_TOR_PROXY — skipping Tor/Vanguards setup (set WGD_TOR_PROXY=true to enable)"
+    elif [[ "${TESTING_MODE:-}" == "true" ]]; then
         echo "[WIREGATE] TESTING_MODE=true — skipping Tor/Vanguards startup (set TESTING_MODE=false to enable)"
     else
+        make_torrc
+        make_dns_torrc
+        # Publishing the torrc to /etc/tor can fail (e.g. permissions, verify step)
+        # without justifying killing the already-running dashboard.
+        publish_tor_configs || true
         run_tor_flux &
         init_tor_vanguards
     fi

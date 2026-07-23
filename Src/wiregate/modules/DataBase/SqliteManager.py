@@ -63,11 +63,13 @@ class SQLiteDatabaseManager:
     """
     Async SQLite database manager for simple deployments
     Uses aiosqlite for thread-safe async operations
-    
+
     All methods are async to ensure thread-safe access when used from async contexts.
     See Docs/ARCHITECTURE.md for database architecture documentation.
     """
-    
+
+    dialect = 'sqlite'
+
     def __init__(self, db_path=None):
         """Initialize SQLite connection (async initialization required)"""
         if db_path is None:

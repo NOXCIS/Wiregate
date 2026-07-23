@@ -26,17 +26,29 @@ logger = logging.getLogger('wiregate')
 # ---------------------------------------------------------------------------
 
 class NoOpAsyncManager:
-    """Stub returned when the real database manager cannot be created."""
+    """Stub returned when the real database manager cannot be created.
 
-    async def __getattr__(self, name):
+    ``__getattr__`` must stay synchronous and return *async* callables: with
+    ``async def __getattr__`` plain attribute access hands back an unawaited
+    coroutine, so ``await manager.method(...)`` fails with
+    ``TypeError: 'coroutine' object is not callable`` (or, if the coroutine is
+    awaited first, the sync lambda result gets awaited and fails with
+    ``object list can't be used in 'await' expression``).
+    """
+
+    # Stub queries return empty rows, so probing with the SQLite syntax is a
+    # harmless no-op for dialect-dependent callers.
+    dialect = 'sqlite'
+
+    def __getattr__(self, name):
         if name in ('get_all_records', 'get_restricted_peers', 'get_peers',
                      'execute_query', 'get_all_keys', 'get_table_keys',
                      'search_records', 'dump_table', 'get_all_tlspipe_routes',
                      'get_all_wgtcptunnel_routes', 'import_sql_statements'):
-            return lambda *args, **kwargs: []
+            return _noop_returns_list
         if name in ('search_peer', 'get_peer', 'get_record',
                     'get_tlspipe_route', 'get_wgtcptunnel_route'):
-            return lambda *args, **kwargs: None
+            return _noop_returns_none
         if name in ('insert_peer', 'update_peer', 'delete_peer',
                     'create_database', 'drop_database', 'migrate_database',
                     'insert_record', 'update_record', 'delete_record',
@@ -47,16 +59,38 @@ class NoOpAsyncManager:
                     'record_brute_force_attempt', 'clear_brute_force_attempts',
                     '_ensure_brute_force_table', '_ensure_tlspipe_routes_table',
                     '_ensure_wgtcptunnel_routes_table'):
-            return lambda *args, **kwargs: True
+            return _noop_returns_true
         if name == 'cleanup_expired_brute_force':
-            return lambda *args, **kwargs: 0
+            return _noop_returns_zero
         if name == 'get_brute_force_attempts':
-            return lambda *args, **kwargs: {
-                'attempts': 0, 'locked_until': None, 'last_attempt': None,
-            }
+            return _noop_brute_force_attempts
         if name == 'delete_keys':
-            return lambda *args, **kwargs: len(args[0]) if args else 0
-        return lambda *args, **kwargs: None
+            return _noop_delete_keys
+        return _noop_returns_none
+
+
+async def _noop_returns_list(*args, **kwargs):
+    return []
+
+
+async def _noop_returns_none(*args, **kwargs):
+    return None
+
+
+async def _noop_returns_true(*args, **kwargs):
+    return True
+
+
+async def _noop_returns_zero(*args, **kwargs):
+    return 0
+
+
+async def _noop_brute_force_attempts(*args, **kwargs):
+    return {'attempts': 0, 'locked_until': None, 'last_attempt': None}
+
+
+async def _noop_delete_keys(*args, **kwargs):
+    return len(args[0]) if args else 0
 
 
 # ---------------------------------------------------------------------------

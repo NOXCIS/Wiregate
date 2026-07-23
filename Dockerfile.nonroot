@@ -55,7 +55,7 @@ COPY --from=utils_extractor \
     /usr/lib/
 
 # Create system files and directories in single operations
-# Include wiregate user (UID 1000) for non-root operation
+# Include wiregate user (UID 1001) for non-root operation
 RUN /bin/echo "root:x:0:0:root:/root:/bin/sh" > /etc/passwd && \
     /bin/echo "root:x:0:" > /etc/group && \
     /bin/echo "root:*:0:0:99999:7:::" > /etc/shadow && \

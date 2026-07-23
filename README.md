@@ -270,7 +270,7 @@ See [Test Harness Guide](Docs/TEST_RIG.md) for suite details, environment variab
 | `WGD_USER` | Dashboard admin username | `admin` |
 | `WGD_PASS` | Dashboard admin password | `admin` |
 | `WGD_REMOTE_ENDPOINT` | Public IP/domain for peer configs | Required |
-| `WGD_REMOTE_ENDPOINT_PORT` | Dashboard port shown in configs | `443` |
+| `WGD_REMOTE_ENDPOINT_PORT` | Dashboard HTTPS listen port (container-side) | `6060` |
 | `WGD_DNS` | DNS server for peers | `1.1.1.1` |
 | `WGD_PORT_RANGE_STARTPORT` | Starting port for WireGuard interfaces | `4430` |
 | `TZ` | Timezone | `UTC` |

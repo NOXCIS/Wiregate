@@ -53,7 +53,7 @@ async def cleanup_orphaned_configurations(existing_config_files: set):
                             keys_to_delete.append(key)
                     
                     if keys_to_delete:
-                        redis_manager.delete_keys(keys_to_delete)
+                        await redis_manager.delete_keys(keys_to_delete)
                         logger.info(f"Cleaned up {len(keys_to_delete)} database entries for orphaned config: {config_name}")
                 
                 except Exception as e:

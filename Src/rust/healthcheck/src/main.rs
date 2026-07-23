@@ -165,6 +165,19 @@ fn check_dashboard() -> HealthCheckResult {
         };
     }
 
+    // The non-root image serves the dashboard as HTTPS on port 80, so a failed
+    // cleartext probe on :80 may mean TLS rather than a dead dashboard.
+    let https_on_http_url = format!("https://127.0.0.1:{DASHBOARD_HTTP_PORT}/");
+    let (ok, msg) = check_http(&https_on_http_url, HTTP_TIMEOUT, true);
+    if ok {
+        return HealthCheckResult {
+            service: "Dashboard (HTTPS)".to_string(),
+            status: "healthy".to_string(),
+            message: format!("{msg} (port {DASHBOARD_HTTP_PORT})"),
+            healthy: true,
+        };
+    }
+
     let https_url = format!("https://127.0.0.1:{DASHBOARD_HTTPS_PORT}/");
     let (ok, msg) = check_http(&https_url, HTTP_TIMEOUT, true);
     if ok {

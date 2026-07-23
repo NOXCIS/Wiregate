@@ -170,7 +170,7 @@ data:
   DASHBOARD_TYPE: "scale"
   AMNEZIA_WG: "true"
   WGD_REMOTE_ENDPOINT: "vpn.example.com"
-  WGD_REMOTE_ENDPOINT_PORT: "443"
+  WGD_REMOTE_ENDPOINT_PORT: "6060"
   WGD_DNS: "1.1.1.1"
   TZ: "UTC"
 ```
