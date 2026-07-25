@@ -909,18 +909,36 @@ test_random_subnet_octet() {
     echo $(( 1 + ( (RANDOM + BASHPID) % max ) ))
 }
 
+# Ports claimed by this test process. Must be a file (not a shell variable):
+# suites call $(test_pick_free_listen_port …) which runs in a subshell, so
+# in-memory mutations would be discarded. $$ is the suite PID when helpers
+# are sourced, so each parallel hammer runner gets its own claim file.
+WG_TEST_PORT_CLAIM_FILE="${WG_TEST_PORT_CLAIM_FILE:-/tmp/wg_claimed_listen_ports.$$}"
+
 # test_pick_free_listen_port MIN MAX — return the first UDP port in [MIN,MAX] not
-# already assigned to a configuration (queries the live API via last HTTP_BODY).
+# already assigned to a configuration (queries the live API via last HTTP_BODY)
+# and not already claimed by this shell.
+#
+# getConfigurations returns snake_case "listen_port":"4430"; detail endpoints
+# return PascalCase "ListenPort":51820. Match both, with optional quotes.
 test_pick_free_listen_port() {
     local min="$1" max="$2" used candidate
-    used="$(printf '%s' "${HTTP_BODY:-}" | grep -oE '"ListenPort"[[:space:]]*:[[:space:]]*[0-9]+' | grep -oE '[0-9]+$' || true)"
+    used="$(printf '%s' "${HTTP_BODY:-}" \
+        | grep -oE '"(ListenPort|listen_port)"[[:space:]]*:[[:space:]]*"?[0-9]+"?' \
+        | grep -oE '[0-9]+' || true)"
+    if [ -f "$WG_TEST_PORT_CLAIM_FILE" ]; then
+        used="$(printf '%s\n%s\n' "$used" "$(cat "$WG_TEST_PORT_CLAIM_FILE" 2>/dev/null || true)")"
+    fi
     for candidate in $(seq "$min" "$max"); do
         if ! printf '%s\n' "$used" | grep -qx "$candidate"; then
+            printf '%s\n' "$candidate" >> "$WG_TEST_PORT_CLAIM_FILE"
             printf '%s' "$candidate"
             return 0
         fi
     done
-    printf '%s' "$(( min + (BASHPID % (max - min + 1)) ))"
+    candidate=$(( min + (BASHPID % (max - min + 1)) ))
+    printf '%s\n' "$candidate" >> "$WG_TEST_PORT_CLAIM_FILE"
+    printf '%s' "$candidate"
 }
 
 # test_pick_free_ipv4_subnet [OCTET_MIN] [OCTET_MAX] — pick 10.OCTET.0.1/24 not
@@ -931,7 +949,10 @@ test_pick_free_ipv4_subnet() {
         printf '10.%s.0.1/24' "$WG_TEST_SUBNET_OCTET"
         return 0
     fi
-    used="$(printf '%s' "${HTTP_BODY:-}" | grep -oE '"Address"[[:space:]]*:[[:space:]]*"[^"]+"'         | sed -E 's/.*"([^"]+)"/\1/' | cut -d, -f1 | tr -d ' ' || true)"
+    # getConfigurations uses "address"; detail payloads use "Address".
+    used="$(printf '%s' "${HTTP_BODY:-}" \
+        | grep -oE '"(Address|address)"[[:space:]]*:[[:space:]]*"[^"]+"' \
+        | sed -E 's/.*"([^"]+)"/\1/' | cut -d, -f1 | tr -d ' ' || true)"
     for attempt in $(seq 1 80); do
         octet=$(( min + ( (RANDOM + BASHPID + attempt) % (max - min + 1) ) ))
         addr="10.${octet}.0.1/24"
