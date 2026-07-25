@@ -64,9 +64,14 @@ if [ -n "$test_config_name" ]; then
         # The delete endpoint matches on JobID, and save does not return the
         # generated id, so we supply our own short JobID (<=10 chars, which
         # saveJob preserves) and reuse it for deletion — the correct API usage.
-        job_id="tj$(date +%s | cut -c7-)"
+        #
+        # Condition must NOT be true yet: non-weekly jobs that fire are
+        # auto-deleted by the 15s scheduler (see PeerJobs.runJob). A
+        # total_data eq 0 job on a fresh peer races with that cleanup and
+        # flakes under parallel hammer with "Job not found" on delete.
+        job_id="tj$(printf '%04x%04x' $((BASHPID % 65536)) $((RANDOM % 65536)))"
         api POST "/api/savePeerScheduleJob/" \
-            "{\"Job\":{\"JobID\":\"${job_id}\",\"Configuration\":\"${test_config_name}\",\"Peer\":\"${job_peer_id}\",\"Field\":\"total_data\",\"Action\":\"allow\",\"Operator\":\"eq\",\"Value\":\"0\"}}"
+            "{\"Job\":{\"JobID\":\"${job_id}\",\"Configuration\":\"${test_config_name}\",\"Peer\":\"${job_peer_id}\",\"Field\":\"date\",\"Action\":\"restrict\",\"Operator\":\"lgt\",\"Value\":\"2099-12-31 23:59:59\"}}"
         assert_ok "Save peer schedule job"
 
         api GET "/api/getPeerScheduleJobLogs/${test_config_name}"
