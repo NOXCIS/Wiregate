@@ -850,6 +850,40 @@ compose_ensure_test_sidecars() {
     compose up -d "${services[@]}"
 }
 
+# compose_capture_debug_logs TAG — snapshot container logs and process state
+# for post-mortem debugging.  Writes under ${WG_TEST_RESULTS_DIR}/logs/.
+compose_capture_debug_logs() {
+    local tag="${1:-unknown}"
+    local dir="${WG_TEST_RESULTS_DIR}/logs"
+    mkdir -p "$dir"
+
+    # WireGate application logs (uvicorn, wiregate.sh, tor, etc.)
+    compose logs --tail 300 wiregate > "${dir}/compose_wiregate_${tag}.log" 2>&1 || true
+
+    # dashboard-proxy (socat TLS terminator — the thing that gives TLS EOF)
+    compose logs --tail 100 dashboard-proxy > "${dir}/compose_dashboard_proxy_${tag}.log" 2>&1 || true
+
+    # Backing services — if Postgres/Redis die, the API dies too
+    compose logs --tail 50 postgres > "${dir}/compose_postgres_${tag}.log" 2>&1 || true
+    compose logs --tail 50 redis > "${dir}/compose_redis_${tag}.log" 2>&1 || true
+
+    # Process liveness inside the wiregate container
+    if check_container; then
+        {
+            echo "=== ps aux ==="
+            docker exec "$WIREGATE_CONTAINER" ps aux 2>/dev/null || echo "(ps failed)"
+            echo ""
+            echo "=== dashboard.pid ==="
+            docker exec "$WIREGATE_CONTAINER" cat /WireGate/dashboard.pid 2>/dev/null || echo "(no pid file)"
+            echo ""
+            echo "=== ss -tlnp ==="
+            docker exec "$WIREGATE_CONTAINER" sh -c "ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null" || echo "(netstat failed)"
+        } >> "${dir}/compose_process_state_${tag}.log" 2>&1
+    fi
+
+    echo "[captured debug logs with tag=${tag}]" >&2
+}
+
 # compose_down — tear the whole stack down.  NOT called automatically by the
 # runner (the stack is left up by default); invoke explicitly or via the
 # WG_TEARDOWN=1 convenience hook in a suite's cleanup.

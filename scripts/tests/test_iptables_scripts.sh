@@ -20,8 +20,9 @@ echo ""
 # ── Create a minimal config with no hook scripts ─────────────────────────────
 test_config_name="TI_$(date +%s | cut -c6-)"
 random_octet=$(test_random_subnet_octet)
+api GET "/api/getConfigurations" >/dev/null
 api POST "/api/addConfiguration" \
-    "{\"ConfigurationName\":\"${test_config_name}\",\"Address\":\"10.${random_octet}.0.1/24\",\"ListenPort\":$(( 53000 + (RANDOM % 1000) )),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
+    "{\"ConfigurationName\":\"${test_config_name}\",\"Address\":\"10.${random_octet}.0.1/24\",\"ListenPort\":$(test_pick_free_listen_port 63100 63199),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
 if ! assert_ok "Create test config for iptables"; then
     finish_suite "IPTables Script API"
     exit $?

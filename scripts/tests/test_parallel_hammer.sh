@@ -66,6 +66,13 @@ echo "Max fail:    ${PH_MAX_FAILURE_RATE} (fraction)"
 echo "Strict:      interference=${PH_STRICT_INTERFERENCE}"
 echo ""
 
+# ── Proactive sidecar settle ─────────────────────────────────────────────────
+# async_load (the suite immediately before us) hammers the dashboard-proxy
+# (socat) and can leave it wedged.  Refresh sidecars now so the baseline
+# health probe below starts from a clean state.
+compose_ensure_test_sidecars 2>/dev/null || true
+sleep 3
+
 # ── Baseline health check ────────────────────────────────────────────────────
 # The async_load suite hammers the dashboard-proxy (socat) immediately before
 # this suite; allow a short recovery window before we treat HTTP 000 as fatal.
@@ -86,6 +93,7 @@ else
     if [ "$HTTP_STATUS" = "200" ] && printf '%s' "$HTTP_BODY" | grep -q '"status"[[:space:]]*:[[:space:]]*"healthy"'; then
         test_pass "Baseline health (pre-hammer, after sidecar refresh)"
     else
+        compose_capture_debug_logs "pre_hammer_health" 2>/dev/null || true
         test_fail "Baseline health (pre-hammer)" "$(_ctx)"
         finish_suite "Parallel Hammer"
         exit 1
@@ -99,9 +107,16 @@ PRE_COUNT="$(echo "$PRE_CONFIGS" | grep -c . || true)"
 echo "Pre-hammer config count: $PRE_COUNT"
 echo ""
 
-# ── Launch all runners in parallel ───────────────────────────────────────────
+# ── Pass 1: Prepare metadata and pre-auth all suites sequentially ────────────
+# Pre-authenticate every suite *before* any background runner is launched so
+# the later suites never compete with already-running hammer load against a
+# single uvicorn worker.  If the API cannot handle even sequential pre-auths
+# there is no point launching load.
 PH_START="$(date +%s)"
 _ph_subnet_slot=0
+
+# Indexed arrays carrying suite metadata from pass 1 into pass 2.
+declare -a _ph_suite_bases _ph_runner_cookies _ph_runner_csrfs _ph_runner_logs _ph_runner_subnets _ph_runner_scripts
 
 for suite_base in "${PH_SUITE_ARRAY[@]}"; do
     suite_base="${suite_base#test_}"  # strip test_ prefix if present
@@ -124,16 +139,61 @@ for suite_base in "${PH_SUITE_ARRAY[@]}"; do
     _ph_subnet_slot=$(( _ph_subnet_slot + 1 ))
     _runner_subnet_octet=$(( 40 + _ph_subnet_slot ))
 
-    # Pre-authenticate so each runner starts with a valid session.
-    # Without this, 13 runners all calling /api/authenticate simultaneously
-    # triggers rate-limiting and transient auth failures (exit 1).
-    (
-        export COOKIE_FILE="$runner_cookie"
-        export CSRF_TOKEN_FILE="$runner_csrf"
-        if ! authenticate 2>/dev/null; then
-            echo "WARNING: pre-auth failed for $suite_base — runner may fail"
+    # Pre-authenticate with one retry + sidecar refresh.  No background
+    # runners exist yet, so the API is quiet and every pre-auth should
+    # succeed cleanly unless the API itself is broken.
+    preauth_ok=0
+    for _ph_pa_attempt in 1 2; do
+        (
+            export COOKIE_FILE="$runner_cookie"
+            export CSRF_TOKEN_FILE="$runner_csrf"
+            authenticate 2>/dev/null
+        ) && { preauth_ok=1; break; }
+
+        if [ "$_ph_pa_attempt" -eq 1 ]; then
+            echo "Pre-auth attempt 1 failed for $suite_base — refreshing sidecars and retrying..." >&2
+            sleep 2
+            compose_ensure_test_sidecars 2>/dev/null || true
+            sleep 2
         fi
-    )
+    done
+
+    if [ "$preauth_ok" -ne 1 ]; then
+        compose_capture_debug_logs "pre_auth_${suite_base}" 2>/dev/null || true
+        test_fail "Pre-auth ${suite_base}" "pre-auth failed after retry — API may be unreachable"
+        finish_suite "Parallel Hammer"
+        exit 1
+    fi
+
+    # Store metadata for pass 2.
+    _ph_suite_bases+=("$suite_base")
+    _ph_runner_cookies+=("$runner_cookie")
+    _ph_runner_csrfs+=("$runner_csrf")
+    _ph_runner_logs+=("$runner_log")
+    _ph_runner_subnets+=("$_runner_subnet_octet")
+    _ph_runner_scripts+=("$test_script")
+done
+
+# Re-check health after all pre-auths complete.
+echo "All suites pre-authenticated (${#_ph_suite_bases[@]}).  Re-checking baseline health..."
+api GET "/api/health"
+if [ "$HTTP_STATUS" = "200" ] && printf '%s' "$HTTP_BODY" | grep -q '"status"[[:space:]]*:[[:space:]]*"healthy"'; then
+    test_pass "Baseline health (post-pre-auth)"
+else
+    compose_capture_debug_logs "post_preauth_health" 2>/dev/null || true
+    test_fail "Baseline health (post-pre-auth)" "$(_ctx)"
+    finish_suite "Parallel Hammer"
+    exit 1
+fi
+
+# ── Pass 2: Launch all suites in parallel ────────────────────────────────────
+for _ph_idx in "${!_ph_suite_bases[@]}"; do
+    suite_base="${_ph_suite_bases[$_ph_idx]}"
+    runner_cookie="${_ph_runner_cookies[$_ph_idx]}"
+    runner_csrf="${_ph_runner_csrfs[$_ph_idx]}"
+    runner_log="${_ph_runner_logs[$_ph_idx]}"
+    _runner_subnet_octet="${_ph_runner_subnets[$_ph_idx]}"
+    test_script="${_ph_runner_scripts[$_ph_idx]}"
 
     # Fire the suite in a background subshell with its own isolated session.
     (
@@ -397,11 +457,13 @@ api GET "/api/health"
 if [ "$HTTP_STATUS" = "200" ] && printf '%s' "$HTTP_BODY" | grep -q '"status"[[:space:]]*:[[:space:]]*"healthy"'; then
     test_pass "Post-hammer health endpoint"
 else
+    compose_capture_debug_logs "post_hammer_health" 2>/dev/null || true
     test_fail "Post-hammer health endpoint" "$(_ctx)"
 fi
 
 # ── Post-hammer recovery: can we still create/delete? ────────────────────────
 if ! ensure_session 2>/dev/null && ! authenticate 2>/dev/null; then
+    compose_capture_debug_logs "post_hammer_recovery" 2>/dev/null || true
     test_fail "Post-hammer recovery auth" "could not authenticate — server may be crashed"
 fi
 recovery_cfg="PH_recover_$(date +%s | cut -c6-)"
@@ -436,6 +498,7 @@ echo ""
 
 # Exit 0 only if everything passed.
 if [ "${#PH_FAILED_SUITES[@]}" -gt 0 ] || [ "${#PH_TIMED_OUT_SUITES[@]}" -gt 0 ]; then
+    compose_capture_debug_logs "ph_failed_suites" 2>/dev/null || true
     finish_suite "Parallel Hammer"
     exit 1
 fi

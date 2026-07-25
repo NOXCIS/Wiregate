@@ -19,7 +19,8 @@ echo ""
 test_config_name="TB_$(date +%s | cut -c6-)"
 ts_suffix=$(( $(date +%s) % 255 ))
 test_address="10.0.${ts_suffix}.1/24"
-test_port=$(( 51820 + (ts_suffix % 100) ))
+api GET "/api/getConfigurations" >/dev/null
+test_port="$(test_pick_free_listen_port 63800 63899)"
 
 echo "Creating test configuration: $test_config_name"
 api POST "/api/addConfiguration" \

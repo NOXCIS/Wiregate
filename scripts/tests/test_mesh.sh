@@ -56,10 +56,11 @@ echo ""
 ts=$(date +%s | cut -c6-)
 NODE_A="MA${ts}"; NODE_B="MB${ts}"; NODE_C="MC${ts}"
 created=()
+api GET "/api/getConfigurations" >/dev/null
 for idx in A B C; do
     case $idx in A) name=$NODE_A; oct=71;; B) name=$NODE_B; oct=72;; C) name=$NODE_C; oct=73;; esac
     api POST "/api/addConfiguration" \
-        "{\"ConfigurationName\":\"${name}\",\"Address\":\"10.${oct}.0.0/24\",\"ListenPort\":$(( 53100 + oct )),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
+        "{\"ConfigurationName\":\"${name}\",\"Address\":\"10.${oct}.0.0/24\",\"ListenPort\":$(test_pick_free_listen_port 63900 63999),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
     [ "$HTTP_STATUS" = "200" ] && [ "$(json_status)" = "true" ] && created+=("$name")
 done
 # Node ids for mesh ops must be configs that actually registered (not always NODE_A/B).

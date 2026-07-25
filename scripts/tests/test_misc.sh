@@ -25,8 +25,9 @@ echo ""
 created_config=0
 test_config_name="TM_$(date +%s | cut -c6-)"
 random_octet=$(test_random_subnet_octet)
+api GET "/api/getConfigurations" >/dev/null
 api POST "/api/addConfiguration" \
-    "{\"ConfigurationName\":\"${test_config_name}\",\"Address\":\"10.${random_octet}.0.1/24\",\"ListenPort\":$(( 53600 + (RANDOM % 400) )),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
+    "{\"ConfigurationName\":\"${test_config_name}\",\"Address\":\"10.${random_octet}.0.1/24\",\"ListenPort\":$(test_pick_free_listen_port 63500 63599),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
 if [ "$HTTP_STATUS" = "200" ] && [ "$(json_status)" = "true" ]; then
     created_config=1
     sleep 1

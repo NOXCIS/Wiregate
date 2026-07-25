@@ -30,8 +30,9 @@ created_config=0
 attempt=0
 while [ "$attempt" -lt 8 ]; do
     random_octet=$(( 100 + (RANDOM % 140) ))
+    api GET "/api/getConfigurations" >/dev/null
     api POST "/api/addConfiguration" \
-        "{\"ConfigurationName\":\"${test_config_name}\",\"Address\":\"10.${random_octet}.0.1/24\",\"ListenPort\":$(( 53600 + (RANDOM % 700) )),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
+        "{\"ConfigurationName\":\"${test_config_name}\",\"Address\":\"10.${random_octet}.0.1/24\",\"ListenPort\":$(test_pick_free_listen_port 63600 63699),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
     if [ "$HTTP_STATUS" = "200" ] && [ "$(json_status)" = "true" ]; then
         created_config=1
         break

@@ -29,7 +29,8 @@ make_config() {
         name="EXEC_${prefix}_$(date +%s | cut -c6-)"
         # Avoid docker bridge (10.2.0.0/24) and default zone LANs when picking test nets.
         octet=$(( 100 + (RANDOM % 140) ))
-        port=$(( 53000 + (RANDOM % 900) ))
+        api GET "/api/getConfigurations" >/dev/null
+        port="$(test_pick_free_listen_port 63400 63499)"
         api POST "/api/addConfiguration" \
             "{\"ConfigurationName\":\"${name}\",\"Address\":\"10.${octet}.0.1/24\",\"ListenPort\":${port},\"PrivateKey\":\"\",\"Protocol\":\"wg\"}" >/dev/null
         if [ "$HTTP_STATUS" = "200" ] && [ "$(json_status)" = "true" ]; then

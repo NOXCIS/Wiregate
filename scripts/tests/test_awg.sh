@@ -75,7 +75,8 @@ fi
 # ── Create an isolated AWG configuration ─────────────────────────────────────
 cfg="TAWG_$(date +%s | cut -c6-)"
 octet=$(test_random_subnet_octet)
-port=$(( 54100 + (RANDOM % 600) ))
+api GET "/api/getConfigurations" >/dev/null
+port="$(test_pick_free_listen_port 64000 64099)"
 created=0
 cleanup() {
     [ "$created" = "1" ] || return 0

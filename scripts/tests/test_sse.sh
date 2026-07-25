@@ -32,8 +32,9 @@ created=0
 attempt=0
 while [ "$attempt" -lt 8 ]; do
     octet=$(( 100 + (RANDOM % 140) ))
+    api GET "/api/getConfigurations" >/dev/null
     api POST "/api/addConfiguration" \
-        "{\"ConfigurationName\":\"${cfg}\",\"Address\":\"10.${octet}.0.1/24\",\"ListenPort\":$(( 54800 + (RANDOM % 600) )),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
+        "{\"ConfigurationName\":\"${cfg}\",\"Address\":\"10.${octet}.0.1/24\",\"ListenPort\":$(test_pick_free_listen_port 63700 63799),\"PrivateKey\":\"\",\"Protocol\":\"wg\"}"
     if [ "$HTTP_STATUS" = "200" ] && [ "$(json_status)" = "true" ]; then
         created=1
         break
