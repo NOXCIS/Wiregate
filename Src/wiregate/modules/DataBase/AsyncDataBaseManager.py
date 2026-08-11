@@ -966,7 +966,9 @@ class AsyncDatabaseManager:
                                       wireguard_port: int, use_websocket: bool = False,
                                       max_connections: int = None, max_queue_size: int = None,
                                       use_tls: bool = False, tls_cert_path: str = None,
-                                      tls_key_path: str = None, tls_ca_path: str = None) -> bool:
+                                      tls_key_path: str = None, tls_ca_path: str = None,
+                                      thread_count: int = None, cpu_affinity: str = None,
+                                      bind_address: str = "0.0.0.0") -> bool:
         """Save or update a wg-tcp-tunnel route."""
         try:
             await self._ensure_wgtcptunnel_routes_table()
@@ -976,7 +978,8 @@ class AsyncDatabaseManager:
                                    1 if use_websocket else 0,
                                    max_connections, max_queue_size,
                                    1 if use_tls else 0,
-                                   tls_cert_path, tls_key_path, tls_ca_path)
+                                   tls_cert_path, tls_key_path, tls_ca_path,
+                                   bind_address)
                 logger.debug(f"Saved wg-tcp-tunnel route for {config_name}")
                 return True
         except Exception as e:
@@ -1016,4 +1019,84 @@ class AsyncDatabaseManager:
         except Exception as e:
             logger.error(f"Failed to delete wg-tcp-tunnel route: {e}")
             return False
+
+    # =========================================================================
+    # Cloudflare Tunnel Routes Table Methods
+    # =========================================================================
+
+    async def _ensure_cloudflare_tunnels_table(self) -> bool:
+        """Ensure cloudflare_tunnels table exists for Cloudflare tunnel persistence."""
+        try:
+            async with self.pg_pool.acquire() as conn:
+                row = await conn.fetchrow(ddl.TABLE_EXISTS_SQL, ddl.CLOUDFLARE_TUNNELS_TABLE_NAME)
+                exists = row[0]
+                if not exists:
+                    await conn.execute(ddl.CLOUDFLARE_TUNNELS_CREATE_SQL)
+                    logger.info("Created cloudflare_tunnels table")
+                else:
+                    # Add columns if they don't exist (migration for existing tables)
+                    for column, col_type in ddl.CLOUDFLARE_TUNNELS_MIGRATIONS:
+                        try:
+                            await conn.execute(f"ALTER TABLE cloudflare_tunnels ADD COLUMN IF NOT EXISTS {column} {col_type}")
+                        except Exception:
+                            pass
+                return True
+        except Exception as e:
+            logger.error(f"Failed to ensure cloudflare_tunnels table: {e}")
+            return False
+
+    async def save_cloudflare_tunnel(self, config_name: str, tunnel_id: str = None,
+                                     tunnel_name: str = None, zone: str = None,
+                                     hostname: str = None, service_port: int = None,
+                                     token_enc: str = None, managed: str = 'api',
+                                     service_token_id: str = None,
+                                     status: str = 'pending') -> bool:
+        """Save or update a Cloudflare tunnel route."""
+        try:
+            await self._ensure_cloudflare_tunnels_table()
+            async with self.pg_pool.acquire() as conn:
+                await conn.execute(ddl.CLOUDFLARE_TUNNELS_UPSERT_SQL,
+                                   config_name, tunnel_id, tunnel_name, zone,
+                                   hostname, service_port, token_enc, managed,
+                                   service_token_id, status)
+                logger.debug(f"Saved Cloudflare tunnel route for {config_name}")
+                return True
+        except Exception as e:
+            logger.error(f"Failed to save Cloudflare tunnel route: {e}")
+            return False
+
+    async def get_cloudflare_tunnel(self, config_name: str) -> dict | None:
+        """Get a Cloudflare tunnel route by config name."""
+        try:
+            await self._ensure_cloudflare_tunnels_table()
+            async with self.pg_pool.acquire() as conn:
+                row = await conn.fetchrow(ddl.CLOUDFLARE_TUNNELS_GET_SQL, config_name)
+                return dict(row) if row else None
+        except Exception as e:
+            logger.error(f"Failed to get Cloudflare tunnel route: {e}")
+            return None
+
+    async def get_all_cloudflare_tunnels(self) -> list:
+        """Get all enabled Cloudflare tunnel routes."""
+        try:
+            await self._ensure_cloudflare_tunnels_table()
+            async with self.pg_pool.acquire() as conn:
+                rows = await conn.fetch(ddl.CLOUDFLARE_TUNNELS_GET_ALL_SQL)
+                return [dict(row) for row in rows]
+        except Exception as e:
+            logger.error(f"Failed to get all Cloudflare tunnel routes: {e}")
+            return []
+
+    async def delete_cloudflare_tunnel(self, config_name: str) -> bool:
+        """Delete a Cloudflare tunnel route."""
+        try:
+            await self._ensure_cloudflare_tunnels_table()
+            async with self.pg_pool.acquire() as conn:
+                await conn.execute(ddl.CLOUDFLARE_TUNNELS_DELETE_SQL, config_name)
+                logger.debug(f"Deleted Cloudflare tunnel route for {config_name}")
+                return True
+        except Exception as e:
+            logger.error(f"Failed to delete Cloudflare tunnel route: {e}")
+            return False
+
 

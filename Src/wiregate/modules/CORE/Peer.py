@@ -346,6 +346,37 @@ PersistentKeepalive = {str(self.keepalive)}
                 # the client must send a 2-byte UDP port identifier at connection start.
                 peerConfiguration += f"WgTcpTunnelUdpPort = {route.wireguard_port}\n"
                 
+                # Cloudflare Zero Trust mapping (if the config is exposed via a
+                # managed cloudflare tunnel). The relay script
+                # (scripts/client/cloudflare-relay.sh) parses these keys to dial
+                # the Cloudflare hostname natively (WSS) or via cloudflared.
+                try:
+                    from ..Utilities.CloudflareTunnelManager import get_cloudflare_manager
+                    cf_manager = get_cloudflare_manager()
+                    cf_route = cf_manager.get_route(self.configuration.Name)
+                    if cf_route:
+                        cf_hostname = cf_route.get('hostname')
+                        if cf_hostname:
+                            peerConfiguration += f"WgTcpTunnelCloudflareHostname = {cf_hostname}\n"
+                            peerConfiguration += f"WgTcpTunnelCloudflarePort = 443\n"
+                        # Service-token auth: the token ID is emitted so the
+                        # relay/third-party tooling can reference the Access app.
+                        # The matching SECRET is a client-side credential — the
+                        # manager never stores it, so it can only reach the
+                        # client via env (CF_SERVICE_TOKEN_SECRET); it is emitted
+                        # here only if the route ever carries it (canonical key
+                        # set parity with the relay script).
+                        if cf_route.get('service_token_id'):
+                            peerConfiguration += f"WgTcpTunnelCloudflareServiceTokenId = {cf_route['service_token_id']}\n"
+                        if cf_route.get('service_token_secret'):
+                            peerConfiguration += f"WgTcpTunnelCloudflareServiceTokenSecret = {cf_route['service_token_secret']}\n"
+                except ImportError:
+                    # CloudflareTunnelManager not available (older installs), skip
+                    pass
+                except Exception as e:
+                    logger = logging.getLogger('wiregate')
+                    logger.debug(f"Error adding Cloudflare tunnel config to peer: {e}")
+                
                 # Get server status to check for WebSocket, TLS, and other settings
                 server = manager.get_server(self.configuration.Name)
                 if server:

@@ -344,6 +344,34 @@ cp /etc/letsencrypt/live/vpn.example.com/privkey.pem ./configs/ssl/key.pem
 
 ---
 
+## Cloudflare Zero Trust Tunnel Settings
+
+Optional integration that fronts wg-tcp-tunnel (UDP-over-TCP) servers with a
+Cloudflare Tunnel so peers can reach the VPN when UDP is blocked. Full setup,
+token scopes, and security notes: [`Docs/CLOUDFLARE_ZERO_TRUST.md`](CLOUDFLARE_ZERO_TRUST.md).
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `CF_API_TOKEN` | API token with Cloudflare Tunnel:Edit (account) + DNS:Edit (zone) — required for API-managed tunnels | unset |
+| `CF_ACCOUNT_ID` | Cloudflare account id | unset |
+| `CF_ZONE_ID` | Zone (domain) public hostnames are created under | unset |
+| `CF_TUNNEL_TOKEN` | Token of a pre-provisioned remote-managed tunnel (token-only mode) | unset |
+| `CF_ENC_KEY` | Master key for at-rest encryption of dashboard-stored secrets (API token / tunnel tokens); any string, long + random recommended | unset |
+
+```yaml
+environment:
+  - CF_API_TOKEN=your_scoped_token
+  - CF_ACCOUNT_ID=your_account_id
+  - CF_ZONE_ID=example.com
+  - CF_ENC_KEY=long-random-string-for-secret-encryption
+```
+
+Note: the Cloudflare API token is never stored in the database and never
+returned by any endpoint. Tunnel tokens are stored Fernet-encrypted
+(`cloudflare_tunnels.token_enc`) with a key derived from `CF_ENC_KEY`.
+
+---
+
 ## Example Configurations
 
 ### Minimal Standalone

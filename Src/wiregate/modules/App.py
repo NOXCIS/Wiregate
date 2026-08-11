@@ -115,7 +115,7 @@ from .Security import (
 )
 
 # Import core modules
-from .Core import InitWireguardConfigurationsList, InitRateLimits, InitTlsPipeServers, StopAllTlsPipeServers
+from .Core import InitWireguardConfigurationsList, InitRateLimits, InitTlsPipeServers, StopAllTlsPipeServers, InitCloudflareTunnels, StopCloudflared
 from .Config import wgd_app_prefix as APP_PREFIX
 from .Config import DASHBOARD_MODE
 from .DataBase import check_and_migrate_sqlite_databases
@@ -193,6 +193,9 @@ async def lifespan(app: FastAPI):
         
         # Auto-start TLS pipe servers for configurations with TLS-enabled peers
         await InitTlsPipeServers()
+
+        # Auto-start Cloudflare tunnels (cloudflared) for configured routes
+        await InitCloudflareTunnels()
         
         # Start background threads
         await startThreads()
@@ -224,6 +227,13 @@ async def lifespan(app: FastAPI):
             logger.info("✓ TLS pipe servers stopped")
         except Exception as e:
             logger.error(f"Error stopping TLS pipe servers: {e}")
+
+        # Stop managed cloudflared (Cloudflare tunnels)
+        try:
+            await StopCloudflared()
+            logger.info("✓ Cloudflare tunnels stopped")
+        except Exception as e:
+            logger.error(f"Error stopping Cloudflare tunnels: {e}")
         
         # Close async database connections
         try:

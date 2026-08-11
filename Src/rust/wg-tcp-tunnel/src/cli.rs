@@ -7,10 +7,81 @@
 //! level flag, matching the C++ binary's behaviour.
 
 use std::env;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::str::FromStr;
 
 use clap::{ArgAction, Parser, ValueEnum};
+
+/// TCP destination endpoint that accepts a DNS hostname or IP literal.
+///
+/// The C++ binary resolved DNS at parse time; the Rust side keeps the literal
+/// host so TLS SNI and the WebSocket `Host` header can target it even after
+/// resolution (required for Cloudflare Zero Trust `tcp://` ingress, which
+/// routes on the hostname). IPv6 bracket form (`[::1]:443`) is supported.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TcpEndpoint {
+    /// Literal host string as typed on the command line (hostname or IP).
+    pub host: String,
+    pub port: u16,
+}
+
+impl FromStr for TcpEndpoint {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if let Some(rest) = s.strip_prefix('[') {
+            let end = rest
+                .find(']')
+                .ok_or_else(|| format!("invalid endpoint (missing ']'): {s}"))?;
+            let host = rest[..end].to_string();
+            let port_part = rest[end + 1..]
+                .strip_prefix(':')
+                .ok_or_else(|| format!("invalid endpoint (missing port): {s}"))?;
+            let port: u16 = port_part
+                .parse()
+                .map_err(|_| format!("invalid port: {port_part}"))?;
+            if host.is_empty() {
+                return Err(format!("invalid endpoint (empty host): {s}"));
+            }
+            return Ok(Self { host, port });
+        }
+        let idx = s
+            .rfind(':')
+            .ok_or_else(|| format!("invalid endpoint (missing port): {s}"))?;
+        let host = s[..idx].to_string();
+        let port: u16 = s[idx + 1..]
+            .parse()
+            .map_err(|_| format!("invalid port: {}", &s[idx + 1..]))?;
+        if host.is_empty() {
+            return Err(format!("invalid endpoint (empty host): {s}"));
+        }
+        Ok(Self { host, port })
+    }
+}
+
+impl TcpEndpoint {
+    /// Resolve the host to concrete addresses. Hostnames go through the
+    /// system resolver; IP literals are returned as-is.
+    pub async fn resolve(&self) -> std::io::Result<Vec<SocketAddr>> {
+        match self.host.parse::<IpAddr>() {
+            Ok(ip) => Ok(vec![SocketAddr::new(ip, self.port)]),
+            Err(_) => {
+                let mut addrs = Vec::new();
+                let resolved = tokio::net::lookup_host((self.host.as_str(), self.port)).await?;
+                for addr in resolved {
+                    addrs.push(addr);
+                }
+                if addrs.is_empty() {
+                    return Err(std::io::Error::other(format!(
+                        "no addresses resolved for {}",
+                        self.host
+                    )));
+                }
+                Ok(addrs)
+            }
+        }
+    }
+}
 
 /// Default per-source TCP connection cap in the udp2tcp client pool.
 pub const DEFAULT_MAX_CONNECTIONS: usize = 100;
@@ -58,9 +129,11 @@ pub struct Cli {
     #[arg(short = 'U', long = "src-udp")]
     pub src_udp: Option<SocketAddr>,
 
-    /// Destination TCP address and port (client mode target).
+    /// Destination TCP address and port (client mode target). A DNS hostname
+    /// is resolved at connection time; the literal host is preserved for TLS
+    /// SNI and the WebSocket Host header.
     #[arg(short = 't', long = "dst-tcp")]
-    pub dst_tcp: Option<SocketAddr>,
+    pub dst_tcp: Option<TcpEndpoint>,
 
     /// Enable TCP keep-alive on the peer socket; optional argument is the
     /// idle time in seconds (default 120). Use `--tcp-keep-alive=0` or omit
@@ -225,6 +298,31 @@ pub fn env_truthy(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tcp_endpoint_parses_hostname() {
+        let ep: TcpEndpoint = "wg.example.com:443".parse().unwrap();
+        assert_eq!(ep.host, "wg.example.com");
+        assert_eq!(ep.port, 443);
+    }
+
+    #[test]
+    fn tcp_endpoint_parses_ip_and_ipv6() {
+        let ep: TcpEndpoint = "1.2.3.4:51820".parse().unwrap();
+        assert_eq!(ep.host, "1.2.3.4");
+        assert_eq!(ep.port, 51820);
+
+        let ep6: TcpEndpoint = "[2001:db8::1]:443".parse().unwrap();
+        assert_eq!(ep6.host, "2001:db8::1");
+        assert_eq!(ep6.port, 443);
+    }
+
+    #[test]
+    fn tcp_endpoint_rejects_missing_port() {
+        assert!("hostname".parse::<TcpEndpoint>().is_err());
+        assert!("1.2.3.4".parse::<TcpEndpoint>().is_err());
+        assert!("host:notaport".parse::<TcpEndpoint>().is_err());
+    }
 
     #[test]
     fn extract_dst_tcp_hostname_long_eq() {

@@ -31,7 +31,7 @@ use tokio_tungstenite::WebSocketStream;
 use tracing::{debug, info, trace, warn};
 
 use crate::cli::{
-    Cli, CONNECTION_IDLE_TIMEOUT_SECS, DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_QUEUE_SIZE,
+    Cli, TcpEndpoint, CONNECTION_IDLE_TIMEOUT_SECS, DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_QUEUE_SIZE,
 };
 use crate::frame::{self, routing_id_bytes, Header, HEADER_LEN};
 use crate::socket::{optimize_tcp_socket, optimize_tcp_stream, optimize_udp_socket};
@@ -51,7 +51,8 @@ pub struct QueuedPacket {
 #[derive(Clone, Debug)]
 pub struct Udp2TcpConfig {
     pub src_udp: SocketAddr,
-    pub dst_tcp: SocketAddr,
+    pub dst_host: String,
+    pub dst_port: u16,
     pub dst_hostname: Option<String>,
     pub transport: Transport,
     pub tcp_keep_alive: Option<u32>,
@@ -70,6 +71,7 @@ impl Udp2TcpConfig {
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--src-udp required"))?;
         let dst_tcp = cli
             .dst_tcp
+            .clone()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "--dst-tcp required"))?;
 
         let transport = Transport::from_cli(cli);
@@ -87,12 +89,16 @@ impl Udp2TcpConfig {
             .map(|s| crate::cli::env_truthy(&s))
             .unwrap_or(false);
 
-        let ws_uri = build_ws_uri(cli, dst_hostname.as_deref(), dst_tcp)?;
+        // Prefer the literal host as typed on the command line (recovered from
+        // argv) so TLS SNI / the WebSocket Host header survive DNS resolution.
+        let hostname = dst_hostname.or_else(|| Some(dst_tcp.host.clone()));
+        let ws_uri = build_ws_uri(cli, hostname.as_deref(), dst_tcp.port)?;
 
         Ok(Self {
             src_udp,
-            dst_tcp,
-            dst_hostname,
+            dst_host: dst_tcp.host,
+            dst_port: dst_tcp.port,
+            dst_hostname: hostname,
             transport,
             tcp_keep_alive: cli.tcp_keep_alive,
             max_connections,
@@ -105,11 +111,11 @@ impl Udp2TcpConfig {
     }
 }
 
-fn build_ws_uri(cli: &Cli, hostname: Option<&str>, dst_tcp: SocketAddr) -> io::Result<http::Uri> {
+fn build_ws_uri(cli: &Cli, hostname: Option<&str>, port: u16) -> io::Result<http::Uri> {
     let scheme = if cli.tls { "wss" } else { "ws" };
     let authority = match hostname {
-        Some(h) => format!("{}:{}", h, dst_tcp.port()),
-        None => dst_tcp.to_string(),
+        Some(h) => format!("{}:{}", h, port),
+        None => format!("{port}"),
     };
     format!("{scheme}://{authority}/")
         .parse()
@@ -125,7 +131,7 @@ pub async fn run(cfg: Udp2TcpConfig, cli: Arc<Cli>) -> io::Result<()> {
     let _ = optimize_udp_socket(&udp);
     info!(
         listen = %cfg.src_udp,
-        target = %cfg.dst_tcp,
+        target = %cfg.dst_host,
         transport = %cfg.transport,
         max_conn = cfg.max_connections,
         "udp2tcp started"
@@ -152,9 +158,10 @@ pub async fn run(cfg: Udp2TcpConfig, cli: Arc<Cli>) -> io::Result<()> {
     // Optional warmup.
     if cfg.warmup {
         let src = cfg.src_udp;
-        let dst = cfg.dst_tcp;
+        let host = cfg.dst_host.clone();
+        let port = cfg.dst_port;
         tokio::spawn(async move {
-            if let Err(e) = warmup_task(src, dst).await {
+            if let Err(e) = warmup_task(src, &host, port).await {
                 debug!("warmup: {e}");
             }
         });
@@ -287,10 +294,16 @@ async fn cleanup_task(conns: Arc<Mutex<HashMap<SocketAddr, ConnHandle>>>) {
     }
 }
 
-async fn warmup_task(src_udp: SocketAddr, dst_tcp: SocketAddr) -> io::Result<()> {
+async fn warmup_task(src_udp: SocketAddr, dst_host: &str, dst_port: u16) -> io::Result<()> {
     // Match the C++ warmup: 3 dummy packets at 200 ms intervals then rest.
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let bind = udp_bind_address_for(&dst_tcp);
+    let mut addrs = TcpEndpoint {
+        host: dst_host.to_string(),
+        port: dst_port,
+    }
+    .resolve()
+    .await?;
+    let bind = udp_bind_address_for(&addrs.remove(0));
     for i in 1..=3 {
         match UdpSocket::bind(bind).await {
             Ok(s) => {
@@ -314,16 +327,30 @@ fn udp_bind_address_for(dest: &SocketAddr) -> SocketAddr {
 }
 
 /// Open a fresh TCP socket to the server, honour the socket-tuning knobs, and
-/// return the connected stream.
+/// return the connected stream. DNS hostnames are resolved per connection so
+/// failover across resolved addresses works without reconfiguring.
 async fn connect_tcp(cfg: &Udp2TcpConfig) -> io::Result<TcpStream> {
-    let socket = match cfg.dst_tcp.ip() {
-        IpAddr::V4(_) => TcpSocket::new_v4()?,
-        IpAddr::V6(_) => TcpSocket::new_v6()?,
+    let endpoint = TcpEndpoint {
+        host: cfg.dst_host.clone(),
+        port: cfg.dst_port,
     };
-    optimize_tcp_socket(&socket, cfg.tcp_keep_alive);
-    let stream = socket.connect(cfg.dst_tcp).await?;
-    optimize_tcp_stream(&stream, cfg.tcp_keep_alive);
-    Ok(stream)
+    let addrs = endpoint.resolve().await?;
+    let mut last_err: Option<io::Error> = None;
+    for addr in addrs {
+        let socket = match addr.ip() {
+            IpAddr::V4(_) => TcpSocket::new_v4()?,
+            IpAddr::V6(_) => TcpSocket::new_v6()?,
+        };
+        optimize_tcp_socket(&socket, cfg.tcp_keep_alive);
+        match socket.connect(addr).await {
+            Ok(stream) => {
+                optimize_tcp_stream(&stream, cfg.tcp_keep_alive);
+                return Ok(stream);
+            }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| io::Error::other("no addresses to connect to")))
 }
 
 async fn run_source_connection(
@@ -335,7 +362,7 @@ async fn run_source_connection(
     activity: Arc<std::sync::Mutex<Instant>>,
 ) -> io::Result<()> {
     let stream = connect_tcp(&cfg).await?;
-    info!(source = %source, dst = %cfg.dst_tcp, "tcp dial ok");
+    info!(source = %source, dst = %cfg.dst_host, "tcp dial ok");
 
     match cfg.transport {
         Transport::Raw => run_bytes_conn(stream, source, &cfg, &udp, &mut rx, &activity).await,
@@ -415,13 +442,7 @@ where
     let udp_to_tcp = async move {
         while let Some(pkt) = rx.recv().await {
             trace!(source = %pkt.source, len = pkt.data.len(), "udp->tcp");
-            frame::write_frame(
-                &mut writer,
-                pkt.source.port(),
-                cfg.dst_tcp.port(),
-                &pkt.data,
-            )
-            .await?;
+            frame::write_frame(&mut writer, pkt.source.port(), cfg.dst_port, &pkt.data).await?;
         }
         Ok::<(), io::Error>(())
     };
@@ -458,25 +479,35 @@ where
     let activity_r = activity.clone();
 
     let ws_to_udp = async move {
+        // The WebSocket messages are a byte STREAM, not one frame per
+        // message: a proxy edge (e.g. Cloudflare tcp:// ingress) re-chunks
+        // the origin's writes into arbitrary-size binary messages, so a
+        // frame may arrive split across messages (or several may arrive
+        // merged). Buffer and decode as many complete frames as possible.
+        let mut decoder = frame::FrameDecoder::new();
         while let Some(msg) = ws_stream.next().await {
             let msg = msg.map_err(|e| io::Error::other(format!("ws recv: {e}")))?;
             let data = match ws::message_into_binary(msg)? {
                 Some(b) => b,
                 None => continue,
             };
-            let (hdr, payload) = match frame::decode_frame(&data) {
-                Ok(v) => v,
-                Err(e) => {
-                    warn!(source = %source_for_reader, "decode ws frame: {e}");
-                    continue;
-                }
-            };
-            if hdr.is_control() {
+            if let Err(e) = decoder.push(&data) {
+                warn!(source = %source_for_reader, "ws frame buffer overflow: {e}");
                 continue;
             }
-            *activity_r.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
-            if let Err(e) = udp_for_reader.send_to(payload, source_for_reader).await {
-                warn!(source = %source_for_reader, "udp send_to: {e}");
+            while let Some(dg) = decoder.try_next() {
+                if dg.is_control() {
+                    trace!(source = %source_for_reader, "ws control");
+                    continue;
+                }
+                *activity_r.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
+                if let Err(e) = udp_for_reader.send_to(&dg.payload, source_for_reader).await {
+                    warn!(source = %source_for_reader, "udp send_to: {e}");
+                }
+            }
+            let dropped = decoder.take_dropped();
+            if dropped > 0 {
+                warn!(source = %source_for_reader, dropped, "ws stream resync: discarded misaligned bytes");
             }
         }
         Ok::<(), io::Error>(())
@@ -484,7 +515,7 @@ where
 
     let udp_to_ws = async move {
         while let Some(pkt) = rx.recv().await {
-            let framed = frame::encode_frame(pkt.source.port(), cfg.dst_tcp.port(), &pkt.data)?;
+            let framed = frame::encode_frame(pkt.source.port(), cfg.dst_port, &pkt.data)?;
             ws_sink
                 .send(Message::binary(framed))
                 .await

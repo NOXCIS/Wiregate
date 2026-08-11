@@ -265,6 +265,26 @@ class Settings:
     )
 
     # ====================================================================
+    # Cloudflare Zero Trust (optional — see Docs/CLOUDFLARE_ZERO_TRUST.md)
+    # ====================================================================
+
+    cf_api_token: str = field(
+        default_factory=lambda: _str_env("CF_API_TOKEN", "")
+    )
+    cf_account_id: str = field(
+        default_factory=lambda: _str_env("CF_ACCOUNT_ID", "")
+    )
+    cf_zone_id: str = field(
+        default_factory=lambda: _str_env("CF_ZONE_ID", "")
+    )
+    cf_tunnel_token: str = field(
+        default_factory=lambda: _str_env("CF_TUNNEL_TOKEN", "")
+    )
+    cf_enc_key: str = field(
+        default_factory=lambda: _str_env("CF_ENC_KEY", "")
+    )
+
+    # ====================================================================
     # Deployment / testing
     # ====================================================================
 

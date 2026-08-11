@@ -22,6 +22,7 @@ Project: [gitlab.com/Noxcis/Wiregate](https://gitlab.com/Noxcis/Wiregate)
 | **benchmark** | `benchmark:simple` | `bash scripts/benchmark/run_all_benchmarks.sh simple` | Every MR / push (`allow_failure: true`, ~2 min) |
 | **stress** | `stress:hammer` | `WG_RUN_STRESS=1 WG_SKIP_UNIT=1 bash scripts/tests/run_all_tests.sh` | **Manual only** (multi-hour at default tunables) |
 | **stress** | `stress:mesh` | `COMPOSE_PROFILES=mesh bash .gitlab/ci/run-mesh-stress.sh` | **Manual only** |
+| **test-api** | `test-api:cloudflare` | `WG_CF_E2E=1 bash scripts/tests/run_suite.sh cloudflare_tunnel` against a simple-mode stack | **Manual only** (requires masked `CF_API_TOKEN` / `CF_ACCOUNT_ID` / `CF_ZONE_ID` CI variables; `allow_failure`) |
 | **report** | `report:aggregate` | `bash .gitlab/ci/generate-report.sh` | Every MR / push (`when: always`, runs last) |
 
 Only **stress** jobs (`stress:hammer`, `stress:mesh`) are manual; all other jobs run on every MR / push to `main` or `oxidized`.
@@ -142,6 +143,15 @@ Optional overrides (set in GitLab **Settings → CI/CD → Variables**):
 | `WG_HEALTH_WAIT` | Slow runners; increase health poll timeout (seconds) |
 | `WG_RUST_TC` | Set `0` to skip traffic-weir linux-tc tests on minimal runners |
 | `STRESS_*` / `MESH_*` | Tune hammer/mesh jobs when triggering manually |
+| `CF_API_TOKEN` (masked) | Run the manual `test-api:cloudflare` job (Cloudflare Tunnel:Edit + DNS:Edit, zone-scoped) |
+| `CF_ACCOUNT_ID` / `CF_ZONE_ID` (masked) | Required by `test-api:cloudflare` |
+| `CF_ENC_KEY` (masked) | At-rest encryption master key for dashboard-stored CF secrets |
+
+The Cloudflare suite skips itself when `WG_CF_E2E` is unset, so pipelines
+without the `CF_*` variables are unaffected. When the manual
+`test-api:cloudflare` job runs with the variables set, it writes them into
+the stack's `.env` before `compose_up` (the container reads its environment
+from `./.env` via `env_file`); `printf` keeps the values out of the job log.
 
 ---
 

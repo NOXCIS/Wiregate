@@ -23,6 +23,8 @@ from .CORE.Bootstrap import (
     InitRateLimits,
     InitTlsPipeServers,
     StopAllTlsPipeServers,
+    InitCloudflareTunnels,
+    StopCloudflared,
 )
 from .CORE.TrafficMonitor import WireGuardTrafficMonitor, TRAFFIC_MONITOR
 
@@ -43,6 +45,8 @@ __all__ = [
     "InitRateLimits",
     "InitTlsPipeServers",
     "StopAllTlsPipeServers",
+    "InitCloudflareTunnels",
+    "StopCloudflared",
     "WireGuardTrafficMonitor",
     "TRAFFIC_MONITOR",
 ]

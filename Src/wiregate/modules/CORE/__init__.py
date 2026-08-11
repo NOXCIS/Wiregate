@@ -9,6 +9,8 @@ from .Bootstrap import (
     InitRateLimits,
     InitTlsPipeServers,
     StopAllTlsPipeServers,
+    InitCloudflareTunnels,
+    StopCloudflared,
 )
 from .TrafficMonitor import WireGuardTrafficMonitor, TRAFFIC_MONITOR
 from ..Config.DashboardConfig import DashboardConfig
@@ -24,6 +26,8 @@ __all__ = [
     "InitRateLimits",
     "InitTlsPipeServers",
     "StopAllTlsPipeServers",
+    "InitCloudflareTunnels",
+    "StopCloudflared",
     "WireGuardTrafficMonitor",
     "TRAFFIC_MONITOR",
 ]

@@ -141,20 +141,31 @@ fn install_default_crypto_provider() {
 
 fn resolve_server_name(
     dst_hostname: Option<&str>,
-    dst_tcp: Option<&std::net::SocketAddr>,
+    dst_tcp: Option<&crate::cli::TcpEndpoint>,
 ) -> io::Result<ServerName<'static>> {
     if let Some(host) = dst_hostname {
-        if let Ok(name) = ServerName::try_from(host.to_string()) {
+        if let Some(name) = server_name_from_host(host) {
             return Ok(name);
         }
     }
-    if let Some(addr) = dst_tcp {
-        return Ok(ServerName::IpAddress(addr.ip().into()));
+    if let Some(endpoint) = dst_tcp {
+        if let Some(name) = server_name_from_host(&endpoint.host) {
+            return Ok(name);
+        }
     }
     Err(io::Error::new(
         io::ErrorKind::InvalidInput,
         "no destination hostname/address available for TLS SNI",
     ))
+}
+
+/// Build a rustls `ServerName` from a literal host string, which may be a DNS
+/// name (SNI) or an IP literal (IP-address verification).
+fn server_name_from_host(host: &str) -> Option<ServerName<'static>> {
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return Some(ServerName::IpAddress(ip.into()));
+    }
+    ServerName::try_from(host.to_string()).ok()
 }
 
 fn load_certs(path: &str) -> io::Result<Vec<CertificateDer<'static>>> {
@@ -315,13 +326,16 @@ const ALL_SIG_SCHEMES: &[SignatureScheme] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use crate::cli::TcpEndpoint;
 
     #[test]
     fn resolve_server_name_prefers_hostname() {
         let name = resolve_server_name(
             Some("example.com"),
-            Some(&SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 443)),
+            Some(&TcpEndpoint {
+                host: "1.2.3.4".to_string(),
+                port: 443,
+            }),
         )
         .unwrap();
         match name {
@@ -331,11 +345,27 @@ mod tests {
     }
 
     #[test]
-    fn resolve_server_name_falls_back_to_ip() {
-        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10)), 443);
-        let name = resolve_server_name(None, Some(&addr)).unwrap();
+    fn resolve_server_name_falls_back_to_endpoint_ip() {
+        let ep = TcpEndpoint {
+            host: "203.0.113.10".to_string(),
+            port: 443,
+        };
+        let name = resolve_server_name(None, Some(&ep)).unwrap();
         match name {
             ServerName::IpAddress(_) => {}
+            other => panic!("unexpected SNI: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn resolve_server_name_uses_endpoint_hostname_when_no_argv_recovery() {
+        let ep = TcpEndpoint {
+            host: "vpn.example.com".to_string(),
+            port: 443,
+        };
+        let name = resolve_server_name(None, Some(&ep)).unwrap();
+        match name {
+            ServerName::DnsName(_) => {}
             other => panic!("unexpected SNI: {other:?}"),
         }
     }

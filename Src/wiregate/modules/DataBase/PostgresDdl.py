@@ -176,6 +176,7 @@ WGTCPTUNNEL_ROUTES_SCHEMA: Dict[str, str] = {
     "tls_cert_path": "VARCHAR",
     "tls_key_path": "VARCHAR",
     "tls_ca_path": "VARCHAR",
+    "bind_address": "VARCHAR DEFAULT '0.0.0.0'",
     "enabled": "INTEGER DEFAULT 1",
     "created_at": "TIMESTAMP DEFAULT CURRENT_TIMESTAMP",
     "updated_at": "TIMESTAMP DEFAULT CURRENT_TIMESTAMP",
@@ -193,6 +194,7 @@ CREATE TABLE IF NOT EXISTS wgtcptunnel_routes (
     tls_cert_path VARCHAR,
     tls_key_path VARCHAR,
     tls_ca_path VARCHAR,
+    bind_address VARCHAR DEFAULT '0.0.0.0',
     enabled INTEGER DEFAULT 1,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -202,8 +204,8 @@ CREATE TABLE IF NOT EXISTS wgtcptunnel_routes (
 WGTCPTUNNEL_ROUTES_UPSERT_SQL = """
 INSERT INTO wgtcptunnel_routes
 (config_name, tcp_port, wireguard_port, use_websocket, max_connections, max_queue_size,
- use_tls, tls_cert_path, tls_key_path, tls_ca_path, enabled, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1, CURRENT_TIMESTAMP)
+ use_tls, tls_cert_path, tls_key_path, tls_ca_path, bind_address, enabled, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 1, CURRENT_TIMESTAMP)
 ON CONFLICT (config_name) DO UPDATE SET
     tcp_port = EXCLUDED.tcp_port,
     wireguard_port = EXCLUDED.wireguard_port,
@@ -214,19 +216,20 @@ ON CONFLICT (config_name) DO UPDATE SET
     tls_cert_path = EXCLUDED.tls_cert_path,
     tls_key_path = EXCLUDED.tls_key_path,
     tls_ca_path = EXCLUDED.tls_ca_path,
+    bind_address = EXCLUDED.bind_address,
     enabled = 1,
     updated_at = CURRENT_TIMESTAMP
 """
 
 WGTCPTUNNEL_ROUTES_GET_SQL = """
 SELECT config_name, tcp_port, wireguard_port, use_websocket, max_connections, max_queue_size,
-       use_tls, tls_cert_path, tls_key_path, tls_ca_path, enabled
+       use_tls, tls_cert_path, tls_key_path, tls_ca_path, bind_address, enabled
 FROM wgtcptunnel_routes WHERE config_name = $1
 """
 
 WGTCPTUNNEL_ROUTES_GET_ALL_SQL = """
 SELECT config_name, tcp_port, wireguard_port, use_websocket, max_connections, max_queue_size,
-       use_tls, tls_cert_path, tls_key_path, tls_ca_path, enabled
+       use_tls, tls_cert_path, tls_key_path, tls_ca_path, bind_address, enabled
 FROM wgtcptunnel_routes WHERE enabled = 1
 """
 
@@ -239,6 +242,100 @@ WGTCPTUNNEL_TLS_MIGRATIONS = [
     ("tls_cert_path", "VARCHAR"),
     ("tls_key_path", "VARCHAR"),
     ("tls_ca_path", "VARCHAR"),
+    ("bind_address", "VARCHAR DEFAULT '0.0.0.0'"),
+]
+
+
+# =========================================================================
+# cloudflare_tunnels table
+#
+# Maps a wg-tcp-tunnel route (by config_name) to a Cloudflare Zero Trust
+# tunnel public hostname. `token_enc` holds the tunnel token encrypted at
+# rest (Fernet, key from CF_ENC_KEY) — never the Cloudflare API token, which
+# lives only in .env. `managed` is 'api' (dashboard provisions the tunnel via
+# the Cloudflare API) or 'token' (operator pre-provisioned a remote-managed
+# tunnel and only pasted the token).
+# =========================================================================
+
+CLOUDFLARE_TUNNELS_TABLE_NAME = "cloudflare_tunnels"
+
+CLOUDFLARE_TUNNELS_SCHEMA: Dict[str, str] = {
+    "config_name": "VARCHAR PRIMARY KEY",
+    "tunnel_id": "VARCHAR",
+    "tunnel_name": "VARCHAR",
+    "zone": "VARCHAR",
+    "hostname": "VARCHAR NOT NULL",
+    "service_port": "INTEGER NOT NULL",
+    "token_enc": "TEXT",
+    "managed": "VARCHAR DEFAULT 'api'",
+    "service_token_id": "VARCHAR",
+    "status": "VARCHAR DEFAULT 'pending'",
+    "enabled": "INTEGER DEFAULT 1",
+    "created_at": "TIMESTAMP DEFAULT CURRENT_TIMESTAMP",
+    "updated_at": "TIMESTAMP DEFAULT CURRENT_TIMESTAMP",
+}
+
+CLOUDFLARE_TUNNELS_CREATE_SQL = """
+CREATE TABLE IF NOT EXISTS cloudflare_tunnels (
+    config_name VARCHAR PRIMARY KEY,
+    tunnel_id VARCHAR,
+    tunnel_name VARCHAR,
+    zone VARCHAR,
+    hostname VARCHAR NOT NULL,
+    service_port INTEGER NOT NULL,
+    token_enc TEXT,
+    managed VARCHAR DEFAULT 'api',
+    service_token_id VARCHAR,
+    status VARCHAR DEFAULT 'pending',
+    enabled INTEGER DEFAULT 1,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+)
+"""
+
+CLOUDFLARE_TUNNELS_UPSERT_SQL = """
+INSERT INTO cloudflare_tunnels
+(config_name, tunnel_id, tunnel_name, zone, hostname, service_port, token_enc,
+ managed, service_token_id, status, enabled, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1, CURRENT_TIMESTAMP)
+ON CONFLICT (config_name) DO UPDATE SET
+    tunnel_id = EXCLUDED.tunnel_id,
+    tunnel_name = EXCLUDED.tunnel_name,
+    zone = EXCLUDED.zone,
+    hostname = EXCLUDED.hostname,
+    service_port = EXCLUDED.service_port,
+    token_enc = EXCLUDED.token_enc,
+    managed = EXCLUDED.managed,
+    service_token_id = EXCLUDED.service_token_id,
+    status = EXCLUDED.status,
+    enabled = 1,
+    updated_at = CURRENT_TIMESTAMP
+"""
+
+CLOUDFLARE_TUNNELS_GET_SQL = """
+SELECT config_name, tunnel_id, tunnel_name, zone, hostname, service_port,
+       token_enc, managed, service_token_id, status, enabled
+FROM cloudflare_tunnels WHERE config_name = $1
+"""
+
+CLOUDFLARE_TUNNELS_GET_ALL_SQL = """
+SELECT config_name, tunnel_id, tunnel_name, zone, hostname, service_port,
+       token_enc, managed, service_token_id, status, enabled
+FROM cloudflare_tunnels WHERE enabled = 1
+"""
+
+CLOUDFLARE_TUNNELS_DELETE_SQL = """
+DELETE FROM cloudflare_tunnels WHERE config_name = $1
+"""
+
+CLOUDFLARE_TUNNELS_MIGRATIONS = [
+    ("tunnel_id", "VARCHAR"),
+    ("tunnel_name", "VARCHAR"),
+    ("zone", "VARCHAR"),
+    ("token_enc", "TEXT"),
+    ("managed", "VARCHAR DEFAULT 'api'"),
+    ("service_token_id", "VARCHAR"),
+    ("status", "VARCHAR DEFAULT 'pending'"),
 ]
 
 

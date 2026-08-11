@@ -21,6 +21,7 @@
 
 use std::io;
 
+use bytes::{Buf, Bytes, BytesMut};
 use crc::{Crc, CRC_16_ARC};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -173,11 +174,13 @@ pub fn encode_frame(src_port: u16, dst_port: u16, payload: &[u8]) -> io::Result<
     Ok(out)
 }
 
-/// Decode a complete framed packet from a buffer. Returns
+/// Decode a complete framed packet from a single buffer. Returns
 /// `(header, payload_range)` where `payload_range` is a sub-slice of `buf`.
 ///
-/// Used by the WebSocket paths where every binary message is a complete
-/// packet.
+/// This is the one-shot form: `buf` must hold exactly one complete frame.
+/// Transport paths that must cope with arbitrary byte chunking (WebSocket
+/// messages re-chunked by a proxy edge) should use [`FrameDecoder`], which
+/// treats the input as a byte stream and reassembles split frames.
 pub fn decode_frame(buf: &[u8]) -> io::Result<(Header, &[u8])> {
     if buf.len() < HEADER_LEN {
         return Err(io::Error::new(
@@ -206,6 +209,145 @@ pub fn decode_frame(buf: &[u8]) -> io::Result<(Header, &[u8])> {
         ));
     }
     Ok((hdr, &buf[HEADER_LEN..expected_total]))
+}
+
+/// One reassembled UDP-over-TCP datagram from a [`FrameDecoder`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Datagram {
+    pub src_port: u16,
+    pub dst_port: u16,
+    pub payload: Bytes,
+}
+
+impl Datagram {
+    /// A control / keep-alive frame carries `length == 0` and no payload.
+    pub fn is_control(&self) -> bool {
+        self.payload.is_empty()
+    }
+}
+
+/// Cap on bytes buffered between incoming chunks. One maximum-size datagram
+/// is `HEADER_LEN + u16::MAX == 65543` bytes and the WebSocket layer allows
+/// at most 128 KiB per message, so a healthy stream never needs more than
+/// ~192 KiB here; 256 KiB bounds adversarial growth while leaving headroom.
+pub const MAX_DECODER_BUFFER: usize = 256 * 1024;
+
+/// Incremental frame decoder for transports where the incoming bytes are not
+/// aligned to frame boundaries (e.g. WebSocket messages re-chunked by a
+/// Cloudflare `tcp://` ingress).
+///
+/// Feed chunks with [`push`](FrameDecoder::push), then drain with
+/// [`try_next`](FrameDecoder::try_next) until it returns `None`; leftover
+/// bytes are retained for the next chunk. A frame split across any number of
+/// chunks (including header-only chunks and `length == 0` control frames) is
+/// reassembled before it is returned.
+///
+/// The buffer is bounded by [`MAX_DECODER_BUFFER`]; `push` returns
+/// `Err(io::ErrorKind::Other)` (after resetting the buffer) if a chunk would
+/// exceed it. A header whose CRC does not validate means the stream is
+/// misaligned (mirroring the raw-TCP path's drop-a-byte resync): the decoder
+/// discards one byte and re-scans, counting discarded bytes so the caller
+/// can log them via [`take_dropped`](FrameDecoder::take_dropped).
+pub struct FrameDecoder {
+    buf: BytesMut,
+    /// Bytes discarded by misalignment resync since the last
+    /// [`take_dropped`](FrameDecoder::take_dropped).
+    dropped: u64,
+}
+
+impl FrameDecoder {
+    pub fn new() -> Self {
+        Self {
+            buf: BytesMut::new(),
+            dropped: 0,
+        }
+    }
+
+    /// Number of bytes currently buffered (not yet consumed by
+    /// [`try_next`](FrameDecoder::try_next)).
+    pub fn buffered(&self) -> usize {
+        self.buf.len()
+    }
+
+    /// Append a chunk of stream bytes. Returns `Err(io::ErrorKind::Other)`
+    /// (and resets the buffer to empty) if the buffered size would exceed
+    /// [`MAX_DECODER_BUFFER`].
+    pub fn push(&mut self, data: &[u8]) -> io::Result<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        if self.buf.len() + data.len() > MAX_DECODER_BUFFER {
+            self.buf.clear();
+            self.dropped = 0;
+            return Err(io::Error::other(format!(
+                "ws stream buffer exceeded {MAX_DECODER_BUFFER} bytes; dropped buffered data"
+            )));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(())
+    }
+
+    /// Attempt to decode one complete datagram from the buffered stream.
+    ///
+    /// - `Some(datagram)`: a frame was reassembled and consumed; call again
+    ///   to drain further frames from the same chunk.
+    /// - `None`: not enough data for a complete frame yet (or only an
+    ///   unterminated stream of bytes that failed header validation and were
+    ///   discarded via resync); wait for the next chunk.
+    ///
+    /// Never panics on arbitrary input.
+    pub fn try_next(&mut self) -> Option<Datagram> {
+        loop {
+            if self.buf.len() < HEADER_LEN {
+                return None;
+            }
+            let mut hdr_buf = [0u8; HEADER_LEN];
+            hdr_buf.copy_from_slice(&self.buf[..HEADER_LEN]);
+            let hdr = Header::from_bytes(&hdr_buf);
+            if !hdr.is_valid() {
+                // Misaligned stream (e.g. a chunk that began mid-frame).
+                // Mirror the raw-TCP path: resync by dropping one byte.
+                self.buf.advance(1);
+                self.dropped += 1;
+                continue;
+            }
+            let total = HEADER_LEN + hdr.length as usize;
+            if self.buf.len() < total {
+                // Frame split across chunks: wait for more data.
+                return None;
+            }
+            let mut frame = self.buf.split_to(total).freeze();
+            let _hdr_bytes = frame.split_to(HEADER_LEN);
+            return Some(Datagram {
+                src_port: hdr.src_port,
+                dst_port: hdr.dst_port,
+                payload: frame,
+            });
+        }
+    }
+
+    /// Total bytes discarded by misalignment resync since the last call.
+    /// The caller should log a warning if this is non-zero.
+    pub fn take_dropped(&mut self) -> u64 {
+        std::mem::take(&mut self.dropped)
+    }
+
+    /// Consume exactly 2 buffered bytes as a big-endian routing identifier
+    /// (the routing-mode preamble). Returns `None` if fewer than 2 bytes are
+    /// available; the bytes are left in the buffer in that case.
+    pub fn take_routing_id(&mut self) -> Option<u16> {
+        if self.buf.len() < 2 {
+            return None;
+        }
+        let b = self.buf.split_to(2);
+        Some(u16::from_be_bytes([b[0], b[1]]))
+    }
+}
+
+impl Default for FrameDecoder {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// Encode a 2-byte big-endian routing identifier (UDP port) for the
@@ -288,6 +430,157 @@ mod tests {
         // the two bytes as a big-endian u16.
         assert_eq!(routing_id_bytes(0x1234), [0x12, 0x34]);
         assert_eq!(routing_id_from_bytes([0x12, 0x34]), 0x1234);
+    }
+
+    #[test]
+    fn decoder_one_complete_frame_in_one_message() {
+        let mut d = FrameDecoder::new();
+        let payload = vec![0xAAu8; 100];
+        let msg = encode_frame(1234, 51820, &payload).unwrap();
+        d.push(&msg).unwrap();
+        let dg = d.try_next().expect("one datagram");
+        assert_eq!(dg.src_port, 1234);
+        assert_eq!(dg.dst_port, 51820);
+        assert_eq!(&dg.payload[..], payload.as_slice());
+        assert!(!dg.is_control());
+        assert!(d.try_next().is_none());
+        assert_eq!(d.buffered(), 0);
+        assert_eq!(d.take_dropped(), 0);
+    }
+
+    #[test]
+    fn decoder_frame_split_across_three_messages() {
+        let mut d = FrameDecoder::new();
+        let payload = vec![0x5Au8; 200];
+        let msg = encode_frame(1111, 2222, &payload).unwrap();
+
+        // Message 1: header only.
+        d.push(&msg[..HEADER_LEN]).unwrap();
+        assert!(d.try_next().is_none());
+
+        // Message 2: first payload chunk.
+        let mid = HEADER_LEN + 50;
+        d.push(&msg[HEADER_LEN..mid]).unwrap();
+        assert!(d.try_next().is_none());
+
+        // Message 3: rest of the payload.
+        d.push(&msg[mid..]).unwrap();
+        let dg = d.try_next().expect("reassembled across messages");
+        assert_eq!(dg.src_port, 1111);
+        assert_eq!(dg.dst_port, 2222);
+        assert_eq!(&dg.payload[..], payload.as_slice());
+        assert!(d.try_next().is_none());
+        assert_eq!(d.buffered(), 0);
+        assert_eq!(d.take_dropped(), 0);
+    }
+
+    #[test]
+    fn decoder_two_frames_in_one_message() {
+        let mut d = FrameDecoder::new();
+        let p1 = b"first frame".to_vec();
+        let p2 = b"second frame payload".to_vec();
+        let mut msg = encode_frame(1, 2, &p1).unwrap();
+        msg.extend_from_slice(&encode_frame(3, 4, &p2).unwrap());
+        d.push(&msg).unwrap();
+
+        let a = d.try_next().expect("first datagram");
+        let b = d.try_next().expect("second datagram");
+        assert_eq!(a.src_port, 1);
+        assert_eq!(a.dst_port, 2);
+        assert_eq!(&a.payload[..], p1.as_slice());
+        assert_eq!(b.src_port, 3);
+        assert_eq!(b.dst_port, 4);
+        assert_eq!(&b.payload[..], p2.as_slice());
+        assert!(d.try_next().is_none());
+        assert_eq!(d.buffered(), 0);
+    }
+
+    #[test]
+    fn decoder_control_frame_split_across_messages() {
+        let mut d = FrameDecoder::new();
+        let ctrl = encode_frame(0, 0, b"").unwrap(); // 8 bytes, length == 0
+
+        // Split the 8-byte control frame across messages.
+        d.push(&ctrl[..3]).unwrap();
+        assert!(d.try_next().is_none());
+        d.push(&ctrl[3..]).unwrap();
+
+        let dg = d.try_next().expect("control frame reassembled");
+        assert!(dg.is_control());
+        assert!(dg.payload.is_empty());
+        assert_eq!(d.buffered(), 0);
+    }
+
+    #[test]
+    fn decoder_truncated_and_garbage_input_is_bounded() {
+        let mut d = FrameDecoder::new();
+
+        // A valid header whose payload arrives split must wait between
+        // chunks, never panic, and keep the buffer below the frame size.
+        let payload = vec![0u8; 4096];
+        let msg = encode_frame(7, 8, &payload).unwrap();
+        d.push(&msg[..HEADER_LEN + 100]).unwrap();
+        assert!(d.try_next().is_none());
+        assert!(d.buffered() < msg.len());
+        d.push(&msg[HEADER_LEN + 100..]).unwrap();
+        let dg = d.try_next().expect("frame completed after split");
+        assert_eq!(&dg.payload[..], payload.as_slice());
+
+        // Flood of pseudo-random garbage chunks: resync discards it one byte
+        // at a time, so the buffer never grows and nothing panics.
+        for i in 0..4096u32 {
+            let g: Vec<u8> = (0..512u32)
+                .map(|j| ((i.wrapping_mul(31)).wrapping_add(j)) as u8)
+                .collect();
+            d.push(&g).unwrap();
+            while let Some(dg) = d.try_next() {
+                let _ = dg;
+            }
+            assert!(d.buffered() <= MAX_DECODER_BUFFER);
+        }
+        assert!(d.take_dropped() > 0, "garbage must be discarded via resync");
+
+        // Overflow with a pending partial frame resets the buffer.
+        d.push(&msg[..HEADER_LEN + 100]).unwrap(); // pending partial frame
+        let over_cap = vec![0u8; MAX_DECODER_BUFFER]; // would push past the cap
+        let err = d.push(&over_cap).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+        assert_eq!(d.buffered(), 0);
+
+        // The decoder remains fully usable after the flood and the reset.
+        let msg = encode_frame(9, 10, b"still alive").unwrap();
+        d.push(&msg).unwrap();
+        let dg = d.try_next().expect("clean frame after garbage flood");
+        assert_eq!(&dg.payload[..], b"still alive");
+        assert_eq!(d.buffered(), 0);
+    }
+
+    #[test]
+    fn decoder_resync_counts_dropped_bytes() {
+        let mut d = FrameDecoder::new();
+        // 3 garbage bytes then a real frame.
+        let payload = b"resync works".to_vec();
+        let msg = encode_frame(42, 43, &payload).unwrap();
+        let mut stream = vec![0xDE, 0xAD, 0xBE];
+        stream.extend_from_slice(&msg);
+        d.push(&stream).unwrap();
+        let dg = d.try_next().expect("frame after misalignment");
+        assert_eq!(dg.src_port, 42);
+        assert_eq!(&dg.payload[..], payload.as_slice());
+        assert_eq!(d.take_dropped(), 3);
+        assert_eq!(d.buffered(), 0);
+    }
+
+    #[test]
+    fn decoder_take_routing_id_survives_split_preamble() {
+        let mut d = FrameDecoder::new();
+        assert!(d.take_routing_id().is_none());
+        d.push(&[0x12]).unwrap();
+        assert!(d.take_routing_id().is_none());
+        // Routing id plus bytes of the first real frame in one chunk.
+        d.push(&[0x34, 0xAA, 0xBB]).unwrap();
+        assert_eq!(d.take_routing_id(), Some(0x1234));
+        assert_eq!(d.buffered(), 2);
     }
 
     #[tokio::test]

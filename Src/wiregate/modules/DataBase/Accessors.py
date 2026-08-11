@@ -44,10 +44,12 @@ class NoOpAsyncManager:
         if name in ('get_all_records', 'get_restricted_peers', 'get_peers',
                      'execute_query', 'get_all_keys', 'get_table_keys',
                      'search_records', 'dump_table', 'get_all_tlspipe_routes',
-                     'get_all_wgtcptunnel_routes', 'import_sql_statements'):
+                     'get_all_wgtcptunnel_routes', 'get_all_cloudflare_tunnels',
+                     'import_sql_statements'):
             return _noop_returns_list
         if name in ('search_peer', 'get_peer', 'get_record',
-                    'get_tlspipe_route', 'get_wgtcptunnel_route'):
+                    'get_tlspipe_route', 'get_wgtcptunnel_route',
+                    'get_cloudflare_tunnel'):
             return _noop_returns_none
         if name in ('insert_peer', 'update_peer', 'delete_peer',
                     'create_database', 'drop_database', 'migrate_database',
@@ -56,9 +58,11 @@ class NoOpAsyncManager:
                     'create_jobs_table', 'create_logs_table',
                     'save_tlspipe_route', 'delete_tlspipe_route',
                     'save_wgtcptunnel_route', 'delete_wgtcptunnel_route',
+                    'save_cloudflare_tunnel', 'delete_cloudflare_tunnel',
                     'record_brute_force_attempt', 'clear_brute_force_attempts',
                     '_ensure_brute_force_table', '_ensure_tlspipe_routes_table',
-                    '_ensure_wgtcptunnel_routes_table'):
+                    '_ensure_wgtcptunnel_routes_table',
+                    '_ensure_cloudflare_tunnels_table'):
             return _noop_returns_true
         if name == 'cleanup_expired_brute_force':
             return _noop_returns_zero

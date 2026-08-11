@@ -69,3 +69,9 @@ futures-util = { version = "0.3", default-features = false, features = [
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
+# The WS roundtrip tests build a WebSocket proxy between the client and
+# server to simulate Cloudflare-style re-chunking; mirror the runtime deps
+# so no extra versions are pulled in.
+tokio-tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
+http = "1"

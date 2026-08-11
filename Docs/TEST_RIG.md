@@ -83,6 +83,45 @@ Run a single suite against the already-running stack:
 NO_LIFECYCLE=1 bash scripts/tests/test_peers.sh
 ```
 
+### Targeted runs (`run_suite.sh`)
+
+Run one suite (or a named group) without the full API matrix. The runner
+brings the stack up if needed, authenticates once, runs only what you asked
+for, and prints a CI reproduction block:
+
+```bash
+bash scripts/tests/run_suite.sh peer_jobs              # one suite
+bash scripts/tests/run_suite.sh peers peer_jobs        # several suites
+bash scripts/tests/run_suite.sh --group smoke          # integration + auth + welcome + system
+bash scripts/tests/run_suite.sh --group api            # full API pass minus async_load/hammer
+bash scripts/tests/run_suite.sh --group hammer         # async_load + parallel_hammer
+bash scripts/tests/run_suite.sh --group stress         # test_stress + test_mesh_stress
+bash scripts/tests/run_suite.sh --group cloudflare     # live Cloudflare ZT tunnel (WG_CF_E2E=1, real creds)
+bash scripts/tests/run_suite.sh --list                 # list suites and groups
+
+NO_LIFECYCLE=1 bash scripts/tests/run_suite.sh peer_jobs    # reuse the running stack
+WG_RECREATE=1 bash scripts/tests/run_suite.sh rate_limit    # force-recreate wiregate first
+WG_DASHBOARD_TYPE=scale bash scripts/tests/run_suite.sh rate_limit   # run against a scale stack
+```
+
+Suite names are normalized (`peer_jobs` → `scripts/tests/test_peer_jobs.sh`;
+`test_peer_jobs` also accepted); repo-root-relative paths pass through as-is
+(e.g. `scripts/integration_test.sh` for the standalone integration smoke).
+Results land in `test-results/` (or `test-results/<mode>/` when
+`WG_DASHBOARD_TYPE` is set) and the run prints the exact env + command + artifact
+paths to reproduce it in CI.
+
+The same subset filter works on the canonical runner:
+
+```bash
+WG_SUITES="test_peer_jobs test_rate_limit" WG_DASHBOARD_MODES=simple WG_SKIP_UNIT=1 \
+  bash scripts/tests/run_all_tests.sh
+```
+
+The auth-bruteforce 429 suite runs on its own special stack and stays on
+`bash .gitlab/ci/run-ratelimit.sh`; `scripts/tests/test_pentest.sh` likewise has
+its own setup. Both are out of scope for `run_suite.sh`.
+
 Real-tunnel and mesh rigs:
 
 ```bash
@@ -120,13 +159,16 @@ COMPOSE_PROFILES=mesh docker compose -f docker-compose.yml -f docker-compose.tes
 
 | File | Purpose |
 |------|---------|
-| `scripts/tests/run_all_tests.sh` | Canonical runner: compose up the live stack, wait healthy, run every `test_*.sh`, aggregate reports, leave the stack up. |
+| `scripts/tests/run_all_tests.sh` | Canonical runner: compose up the live stack, wait healthy, run every `test_*.sh`, aggregate reports, leave the stack up. `WG_SUITES` filters the suite list. |
+| `scripts/tests/run_suite.sh` | Targeted runner: one suite or named group (`--group smoke/api/hammer/stress/cloudflare`, `--list`) against a live stack, with a CI reproduction block. |
+| `scripts/tests/_suite_registry.sh` | Shared data: canonical `ORDERED_SUITES` + `SUITE_GROUPS`, sourced by both runners. |
 | `scripts/tests/test_*.sh` | Per-area API suites (auth, configs, peers, cps, backups, infra, mesh, rate_limit, …). |
 | `scripts/multi_client_test.sh` | Role-based configs + **real WireGuard tunnels** from the `wiregate-test-client` sidecar to the live server; verifies handshakes. |
 | `scripts/mesh_server_test.sh` | Mesh API surface against the live node; cross-node E2E when `COMPOSE_PROFILES=mesh`. |
 | `scripts/integration_test.sh` | Frontend SPA + core API + create→peer→delete CRUD smoke. |
 | `scripts/test_helpers.sh` | Shared jq-free request/assert library + compose lifecycle + client-sidecar helpers. |
 | `scripts/tests/test_rate_limit.sh` | traffic-weir rate-limit API + `tc` qdisc inspection against the live binary (optional iperf3 enforcement). |
+| `scripts/tests/test_cloudflare_tunnel.sh` | Live Cloudflare Zero Trust suite (opt-in via `WG_CF_E2E=1`): provisions an isolated scratch config, enables/disables a Cloudflare tunnel via the API, verifies status, loopback binding, idempotent re-enable, and peer-config directives. Self-skips without `WG_CF_E2E=1`. |
 | `scripts/tests/test_async_load.sh` | Async concurrency benchmark (`scripts/benchmark_async_concurrency.py`): throughput + latency (p50/p95/p99) at ramping concurrency; informational, not pass/fail. |
 | `scripts/tests/traffic_weir/` | traffic-weir Rust unit and integration tests (independent of the live stack). |
 | `docker-compose.test.yml` | Test overlay (sidecars + optional mesh node). |
@@ -140,12 +182,23 @@ COMPOSE_PROFILES=mesh docker compose -f docker-compose.yml -f docker-compose.tes
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `NO_LIFECYCLE` | `0` | Do not manage the stack; run against `TEST_APP_URL` as-is. |
+| `NO_LIFECYCLE` | `0` | Do not manage the stack; run against `TEST_APP_URL` as-is (both runners). |
 | `WG_TEARDOWN` | `0` | Tear the whole stack down on exit instead of leaving it up. |
 | `WG_TEST_PORT` | `6060` | Dashboard port. |
 | `TEST_USERNAME` / `TEST_PASSWORD` | `WGD_USER` / `WGD_PASS` from `.env` | Dashboard credentials. |
 | `TEST_INFRA` | `1` | Run the Tier-3 infra suite against the Mailpit + OpenLDAP sidecars. `SPOOF_INFRA` is honoured as a deprecated alias. |
 | `RUN_EMAIL_TESTS`, `RUN_LDAP_TESTS`, `RUN_TOR_TESTS`, `RUN_WEIR_TESTS`, `RUN_NUKE_TESTS`, `RUN_PING_TESTS`, `RUN_POOL_TESTS` | `0` | Opt-in groups in `test_infra.sh` (auto-enabled by `TEST_INFRA` when the matching sidecar/binary is available). |
+
+### Targeted runner (`run_suite.sh`)
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `NO_LIFECYCLE` | `0` | Reuse the running stack instead of ensuring it is up. |
+| `WG_RECREATE` | `0` | Force-recreate the `wiregate` container before running. |
+| `WG_DASHBOARD_TYPE` | unset | `simple` or `scale`; when set, recreates the stack with that mode and routes results to `test-results/<mode>/`. Also accepted by `run_all_tests.sh` (single-mode override). |
+| `WG_SUITES` | unset | (`run_all_tests.sh`) Space-separated subset of the API suites to run, e.g. `test_peer_jobs test_rate_limit`; bare names (`peer_jobs`) also accepted. |
+| `WG_DASHBOARD_MODES` | `simple scale` | (`run_all_tests.sh`) Space-separated modes to run; takes priority over `WG_DASHBOARD_TYPE`. |
+| `WG_CF_E2E` | `0` | Opt-in live Cloudflare Zero Trust suite (`test_cloudflare_tunnel.sh` / `--group cloudflare`): self-skips unless `1`. Requires real credentials (`CF_API_TOKEN` / `CF_ACCOUNT_ID` / `CF_ZONE_ID` in `.env`) and a live Cloudflare tunnel; never runs in default CI. |
 
 ### Mesh / multi-client
 

@@ -26,6 +26,7 @@ const EditConfigurationModal = defineAsyncComponent(() => import("@/components/c
 const SelectPeersModal = defineAsyncComponent(() => import("@/components/configurationComponents/selectPeers.vue"))
 const PeerAddModal = defineAsyncComponent(() => import("@/components/configurationComponents/peerAddModal.vue"))
 const TlsPipeManager = defineAsyncComponent(() => import("@/components/configurationComponents/tlsPipeManager.vue"))
+const CloudflareTunnelManager = defineAsyncComponent(() => import("@/components/configurationComponents/cloudflareTunnelManager.vue"))
 
 const dashboardStore = DashboardConfigurationStore()
 const wireguardConfigurationStore = WireguardConfigurationsStore()
@@ -43,6 +44,27 @@ const tcpTunnelStatus = ref({
 	configEnabled: false,
 	shared: true
 })
+// Cloudflare Tunnel Status (fronts the TCP tunnel)
+const cloudflareTunnelStatus = ref({
+	loading: false,
+	enabled: false,
+	hostname: ''
+})
+const fetchCloudflareTunnelStatus = async () => {
+	cloudflareTunnelStatus.value.loading = true
+	await fetchGet(API.cloudflareTunnelStatus, {}, (res) => {
+		if (res.status && res.data) {
+			const currentRoute = (res.data.routes || []).find(r => r.config_name === route.params.id)
+			cloudflareTunnelStatus.value = {
+				loading: false,
+				enabled: !!currentRoute,
+				hostname: currentRoute?.hostname || ''
+			}
+		} else {
+			cloudflareTunnelStatus.value.loading = false
+		}
+	})
+}
 const configurationModalSelectedPeer = ref({})
 const configurationModals = ref({
 	peerNew: {
@@ -91,6 +113,9 @@ const configurationModals = ref({
 		modalOpen: false
 	},
 	tlsPipeManager: {
+		modalOpen: false
+	},
+	cloudflareTunnelManager: {
 		modalOpen: false
 	}
 })
@@ -175,6 +200,7 @@ const fetchPeerList = async () => {
 }
 await fetchPeerList()
 await fetchTcpTunnelStatus()
+await fetchCloudflareTunnelStatus()
 
 // WebSocket and Polling State =====================================
 const fetchPeerListInterval = ref(undefined)
@@ -214,6 +240,7 @@ const startPollingFallback = () => {
 	fetchPeerListInterval.value = setInterval(async () => {
 		await fetchPeerList()
 		await fetchTcpTunnelStatus()
+		await fetchCloudflareTunnelStatus()
 	}, parseInt(dashboardStore.Configuration.Server.dashboard_refresh_interval))
 	// Register the new interval with the global tracker
 	if (fetchPeerListInterval.value) {
@@ -255,6 +282,7 @@ watch(() => dashboardStore.webSocketState, (newState) => {
 const fullRefreshInterval = setInterval(async () => {
 	await fetchPeerList()
 	await fetchTcpTunnelStatus()
+	await fetchCloudflareTunnelStatus()
 }, 30000) // Full refresh every 30 seconds
 dashboardStore.registerInterval(fullRefreshInterval)
 
@@ -443,6 +471,28 @@ watch(() => configurationPeers.value, async (newPeers) => {
 						{{ tcpTunnelPeersCount }} <LocaleText t="peer"></LocaleText><span v-if="tcpTunnelPeersCount > 1">s</span>
 					</span>
 					<i class="bi bi-gear-fill text-muted ms-2" style="font-size: 0.8rem;"></i>
+				</div>
+			</div>
+			<!-- Cloudflare Tunnel Status (Clickable) -->
+			<div class="card rounded-3 bg-transparent tls-pipe-card mt-2"
+			     role="button"
+			     @click="configurationModals.cloudflareTunnelManager.modalOpen = true"
+			     title="Click to manage Cloudflare Tunnel">
+				<div class="card-body py-2 d-flex align-items-center gap-2">
+					<small class="text-muted d-flex align-items-center gap-1">
+						<i class="bi bi-cloud-fill"></i>
+						<LocaleText t="Cloudflare Tunnel"></LocaleText>
+					</small>
+					<small v-if="cloudflareTunnelStatus.loading" class="text-muted">
+						<span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+					</small>
+					<small v-else-if="cloudflareTunnelStatus.enabled" class="text-success">
+						<i class="bi bi-check-circle me-1"></i>{{ cloudflareTunnelStatus.hostname }}
+					</small>
+					<small v-else class="text-muted">
+						<LocaleText t="Off"></LocaleText>
+					</small>
+					<i class="bi bi-gear-fill text-muted ms-auto" style="font-size: 0.8rem;"></i>
 				</div>
 			</div>
 			<div class="d-flex gap-2 flex-wrap">
@@ -654,6 +704,13 @@ watch(() => configurationPeers.value, async (newPeers) => {
 			@refresh="fetchPeerList(); fetchTcpTunnelStatus()"
 			:configurationInfo="configurationInfo"
 		></TlsPipeManager>
+		<CloudflareTunnelManager
+			key="CloudflareTunnelManager"
+			v-if="configurationModals.cloudflareTunnelManager.modalOpen"
+			@close="configurationModals.cloudflareTunnelManager.modalOpen = false"
+			@refresh="fetchPeerList(); fetchTcpTunnelStatus(); fetchCloudflareTunnelStatus()"
+			:configurationInfo="configurationInfo"
+		></CloudflareTunnelManager>
 	</TransitionGroup>
 	<PeerIntersectionObserver
 		:showPeersCount="showPeersCount"

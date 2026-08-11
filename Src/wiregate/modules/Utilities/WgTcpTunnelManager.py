@@ -169,7 +169,8 @@ class WgTcpTunnelServer:
                  config_name: Optional[str] = None,
                  udp_ports: Optional[List[int]] = None,
                  thread_count: Optional[int] = None,
-                 cpu_affinity: Optional[str] = None):
+                 cpu_affinity: Optional[str] = None,
+                 bind_address: str = "0.0.0.0"):
         """
         Initialize a wg-tcp-tunnel server.
         
@@ -187,6 +188,9 @@ class WgTcpTunnelServer:
             config_name: Configuration name for logging
             thread_count: Number of worker threads (default: auto-detect CPU count)
             cpu_affinity: Comma-separated CPU list for thread affinity (Linux only, optional)
+            bind_address: Address to bind the TCP listener to. Use 127.0.0.1 when
+                the server is fronted by a Cloudflare tunnel so the raw TCP port
+                is only reachable through the Cloudflare carrier.
         """
         self.tcp_port = tcp_port
         self.wireguard_port = wireguard_port
@@ -194,6 +198,7 @@ class WgTcpTunnelServer:
         self.max_queue_size = max_queue_size
         self.use_websocket = use_websocket
         self.config_name = config_name or f"port_{tcp_port}"
+        self.bind_address = bind_address
         # TLS configuration
         self.use_tls = use_tls
         self.tls_cert_path = tls_cert_path
@@ -246,13 +251,20 @@ class WgTcpTunnelServer:
                 'tls_cert_path': self.tls_cert_path,
                 'tls_key_path': self.tls_key_path,
                 'tls_ca_path': self.tls_ca_path,
+                'bind_address': self.bind_address,
                 'pid': self.process.pid if running else None
             }
     
-    def update_udp_ports(self, udp_ports: List[int]) -> Dict[str, Any]:
+    def update_udp_ports(self, udp_ports: List[int],
+                         bind_address: Optional[str] = None) -> Dict[str, Any]:
         """
         Update the UDP ports and restart the server if running.
         Used when adding/removing configs that share this TCP port.
+
+        ``bind_address`` (optional) re-binds the listener. Loopback wins: if
+        either the current or the new address is 127.0.0.1 (a Cloudflare-fronted
+        config shares the port), the port stays loopback-only so the raw TCP
+        port is never widened to public exposure.
         """
         with self._lock:
             was_running = self.process is not None and self.process.poll() is None
@@ -266,6 +278,12 @@ class WgTcpTunnelServer:
             self.routing_enabled = len(self.udp_ports) > 1
             if len(self.udp_ports) == 1:
                 self.wireguard_port = self.udp_ports[0]
+
+            if bind_address is not None and bind_address != self.bind_address:
+                if '127.0.0.1' in (self.bind_address, bind_address):
+                    self.bind_address = '127.0.0.1'
+                else:
+                    self.bind_address = bind_address
             
             # Restart if was running
             if was_running:
@@ -286,7 +304,7 @@ class WgTcpTunnelServer:
             # wg-tcp-tunnel uses -T for src-tcp and -u for dst-udp
             cmd = [
                 binary_path,
-                '-T', f'0.0.0.0:{self.tcp_port}'
+                '-T', f'{self.bind_address}:{self.tcp_port}'
             ]
             
             # Add UDP destinations
@@ -567,6 +585,7 @@ class WgTcpTunnelManager:
                     tls_ca_path = first_route.get('tls_ca_path')
                     thread_count = first_route.get('thread_count')
                     cpu_affinity = first_route.get('cpu_affinity')
+                    bind_address = first_route.get('bind_address', '0.0.0.0')
                     
                     # Get all UDP ports for this TCP port
                     udp_ports = sorted(set(r['wireguard_port'] for r in port_routes))
@@ -584,7 +603,8 @@ class WgTcpTunnelManager:
                         config_name=f"shared_{tcp_port}" if len(udp_ports) > 1 else first_route['config_name'],
                         udp_ports=udp_ports,
                         thread_count=thread_count,
-                        cpu_affinity=cpu_affinity
+                        cpu_affinity=cpu_affinity,
+                        bind_address=bind_address
                     )
                     
                     # Track server by port
@@ -609,7 +629,8 @@ class WgTcpTunnelManager:
                                     self._save_route_to_db(
                                         route_data['config_name'], tcp_port, route_data['wireguard_port'],
                                         use_websocket, max_connections, max_queue_size,
-                                        use_tls, server.tls_cert_path, server.tls_key_path, server.tls_ca_path
+                                        use_tls, server.tls_cert_path, server.tls_key_path, server.tls_ca_path,
+                                        thread_count, cpu_affinity, bind_address
                                     )
                                 logger.info(f"Saved auto-generated certificate paths to database for TCP port {tcp_port}")
                     else:
@@ -624,7 +645,8 @@ class WgTcpTunnelManager:
                           max_queue_size: int = None,
                           use_tls: bool = False, tls_cert_path: str = None,
                           tls_key_path: str = None, tls_ca_path: str = None,
-                          thread_count: int = None, cpu_affinity: str = None) -> bool:
+                          thread_count: int = None, cpu_affinity: str = None,
+                          bind_address: str = "0.0.0.0") -> bool:
         """Save a route to the database with all settings"""
         try:
             db = self._get_db()
@@ -647,14 +669,14 @@ class WgTcpTunnelManager:
                             config_name, tcp_port, wireguard_port, 
                             use_websocket, max_connections, max_queue_size,
                             use_tls, tls_cert_path, tls_key_path, tls_ca_path,
-                            thread_count, cpu_affinity
+                            thread_count, cpu_affinity, bind_address
                         ))
                     else:
                         return method(
                             config_name, tcp_port, wireguard_port,
                             use_websocket, max_connections, max_queue_size,
                             use_tls, tls_cert_path, tls_key_path, tls_ca_path,
-                            thread_count, cpu_affinity
+                            thread_count, cpu_affinity, bind_address
                         )
                 else:
                     # Old signature without multithreading support (backward compatibility)
@@ -723,11 +745,12 @@ class WgTcpTunnelManager:
         return {'success': True, 'message': 'No server exists yet'}
     
     def enable(self, config_name: str, tcp_port: int, wireguard_port: int = 51820,
-                max_connections: Optional[int] = None, max_queue_size: Optional[int] = None,
-                use_websocket: bool = False,
-                use_tls: bool = False, tls_cert_path: Optional[str] = None,
-                tls_key_path: Optional[str] = None, tls_ca_path: Optional[str] = None,
-                thread_count: Optional[int] = None, cpu_affinity: Optional[str] = None) -> Dict[str, Any]:
+               max_connections: Optional[int] = None, max_queue_size: Optional[int] = None,
+               use_websocket: bool = False,
+               use_tls: bool = False, tls_cert_path: Optional[str] = None,
+               tls_key_path: Optional[str] = None, tls_ca_path: Optional[str] = None,
+               thread_count: Optional[int] = None, cpu_affinity: Optional[str] = None,
+               bind_address: str = "0.0.0.0") -> Dict[str, Any]:
         """
         Enable wg-tcp-tunnel for a WireGuard configuration.
         
@@ -748,7 +771,12 @@ class WgTcpTunnelManager:
             tls_ca_path: Path to CA certificate file for client verification (optional)
             thread_count: Number of worker threads (default: auto-detect CPU count)
             cpu_affinity: Comma-separated CPU list for thread affinity (Linux only, optional)
-        
+            bind_address: Address to bind the TCP listener to (default: 0.0.0.0).
+                Cloudflare-fronted routes pass 127.0.0.1 so the raw TCP port is
+                only reachable through the Cloudflare carrier. When a config
+                shares a TCP port with an existing loopback-bound server, the
+                port stays loopback-bound.
+
         TLS Certificate Resolution (when use_tls=True and no explicit paths provided):
             1. Explicit paths (tls_cert_path, tls_key_path) - highest priority
             2. Standard SSL locations via SSLCertManager:
@@ -797,7 +825,7 @@ class WgTcpTunnelManager:
             if tcp_port in self._servers_by_port:
                 # Update existing server with new UDP ports
                 server = self._servers_by_port[tcp_port]
-                result = server.update_udp_ports(udp_ports)
+                result = server.update_udp_ports(udp_ports, bind_address=bind_address)
                 
                 # Update legacy mapping
                 self._servers[config_name] = server
@@ -811,7 +839,7 @@ class WgTcpTunnelManager:
                         config_name, tcp_port, wireguard_port,
                         use_websocket, max_connections, max_queue_size,
                         use_tls, actual_cert_path, actual_key_path, actual_ca_path,
-                        thread_count, cpu_affinity
+                        thread_count, cpu_affinity, server.bind_address
                     )
                     logger.info(f"Added route to shared TCP tunnel: {config_name} on port {tcp_port} -> UDP {wireguard_port} (total routes: {len(udp_ports)})")
                     
@@ -834,7 +862,8 @@ class WgTcpTunnelManager:
                 config_name=config_name,
                 udp_ports=udp_ports,
                 thread_count=thread_count,
-                cpu_affinity=cpu_affinity
+                cpu_affinity=cpu_affinity,
+                bind_address=bind_address
             )
             
             # Track by both TCP port and config name
@@ -854,7 +883,7 @@ class WgTcpTunnelManager:
                     config_name, tcp_port, wireguard_port,
                     use_websocket, max_connections, max_queue_size,
                     use_tls, actual_cert_path, actual_key_path, actual_ca_path,
-                    thread_count, cpu_affinity
+                    thread_count, cpu_affinity, bind_address
                 )
                 logger.info(f"Saved TCP tunnel route to database: {config_name} (TLS: {use_tls}, cert: {actual_cert_path})")
                 

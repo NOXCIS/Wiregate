@@ -117,6 +117,13 @@ export const API = {
 	wgtcptunnelEnable: (name) => `/api/wgtcptunnel/enable/${name}`,
 	wgtcptunnelDisable: (name) => `/api/wgtcptunnel/disable/${name}`,
 
+	// --- Cloudflare Zero Trust tunnel ---
+	cloudflareTunnelStatus: "/api/cloudflare/tunnel/status",
+	cloudflareTunnelEnable: (name) => `/api/cloudflare/tunnel/enable/${name}`,
+	cloudflareTunnelDisable: (name) => `/api/cloudflare/tunnel/disable/${name}`,
+	cloudflareSettings: "/api/cloudflare/settings",
+	cloudflareVerify: "/api/cloudflare/verify",
+
 	// --- Tor ---
 	torConfig: "/api/tor/config",
 	torConfigUpdate: "/api/tor/config/update",

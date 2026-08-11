@@ -229,3 +229,44 @@ async def StopAllTlsPipeServers():
         pass  # Module not available
     except Exception as e:
         logger.error(f"Error stopping TLS pipe server: {str(e)}")
+
+
+async def InitCloudflareTunnels():
+    """Auto-start cloudflared and reconcile Cloudflare tunnel routes on startup"""
+    logger = logging.getLogger('wiregate')
+    logger.info("Checking for Cloudflare tunnels to auto-start...")
+
+    try:
+        from ..Utilities.CloudflareTunnelManager import get_cloudflare_manager
+
+        # Load persisted routes and re-spawn cloudflared on the uvicorn event
+        # loop (same rationale as WgTcpTunnelManager.load_routes).
+        manager = get_cloudflare_manager()
+        await manager.load_tunnels()
+        status = manager.get_status()
+
+        route_count = status.get('route_count', 0)
+        cf_running = status.get('cloudflared', {}).get('running', False)
+        if route_count > 0:
+            logger.info(f"✓ Cloudflare tunnels: {route_count} route(s) configured, cloudflared running={cf_running}")
+        else:
+            logger.info("No Cloudflare tunnel routes configured")
+
+    except ImportError as e:
+        logger.warning(f"Cloudflare tunnel module not available: {e}")
+    except Exception as e:
+        logger.error(f"Error initializing Cloudflare tunnels: {str(e)}")
+
+
+async def StopCloudflared():
+    """Stop the managed cloudflared process (for shutdown)"""
+    logger = logging.getLogger('wiregate')
+    try:
+        from ..Utilities.CloudflareTunnelManager import get_cloudflare_manager
+        manager = get_cloudflare_manager()
+        result = manager.stop_all()
+        logger.info(f"cloudflared stop result: {result.get('success')}")
+    except ImportError:
+        pass  # Module not available
+    except Exception as e:
+        logger.error(f"Error stopping cloudflared: {str(e)}")

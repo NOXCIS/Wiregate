@@ -154,10 +154,31 @@ RUN venv/bin/pyinstaller \
         --onefile --clean --distpath=/build/dist --name=vanguards \
         vanguards.py
 
+# cloudflared-download: digest-verified cloudflared release binary for the
+# server-side Cloudflare Tunnel manager (see Docs/CLOUDFLARE_ZERO_TRUST.md).
+# Fetched by exact version + verified by SHA-256 checksum — never a floating
+# tag.  The manager runs it with --no-autoupdate so the container can never
+# self-update to an unverified build.
+##########################################################
+FROM alpine:3.23.2@sha256:865b95f46d98cf867a156fe4a135ad3fe50d2056aa3f25ed31662dff6da4eb62 AS cloudflared-download
+ARG TARGETARCH
+ARG CLOUDFLARED_VERSION=2026.7.3
+ARG CLOUDFLARED_AMD64_SHA256=9d71c677db00134c1bd4144b7783486b654ad281b1ea62b4972098d19f770f17
+ARG CLOUDFLARED_ARM64_SHA256=65259e652a7bea08bf5df603233ab22b8bf3116af8df9f9206209af6a1b955c0
+RUN if [ "${TARGETARCH}" = "arm64" ]; then \
+        URL="https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-arm64"; \
+        SHA="${CLOUDFLARED_ARM64_SHA256}"; \
+    else \
+        URL="https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64"; \
+        SHA="${CLOUDFLARED_AMD64_SHA256}"; \
+    fi; \
+    wget -q -O /cloudflared "${URL}" && \
+    echo "${SHA}  /cloudflared" | sha256sum -c - && \
+    chmod +x /cloudflared
+
 # runtime-deps: Prepare runtime dependencies
 ##########################################################
 FROM alpine:3.23.2@sha256:865b95f46d98cf867a156fe4a135ad3fe50d2056aa3f25ed31662dff6da4eb62 AS runtime-deps
-
 # Copy and run mirror selection script, then install packages and create directories
 COPY scripts/select-mirror.sh scripts/apk-with-retry.sh /tmp/
 RUN chmod +x /tmp/select-mirror.sh /tmp/apk-with-retry.sh && /tmp/select-mirror.sh && \
@@ -375,8 +396,9 @@ COPY --from=rust-builder /out/torflux      /WireGate/torflux
 COPY --from=rust-builder /out/traffic-weir /WireGate/traffic-weir
 COPY --from=rust-builder /out/healthcheck  /WireGate/healthcheck
 COPY --from=rust-builder /out/wg-tcp-tunnel /WireGate/wg-tcp-tunnel
+COPY --from=cloudflared-download /cloudflared /WireGate/cloudflared
 
-RUN chmod +x /WireGate/wiregate /WireGate/vanguards /WireGate/torflux /WireGate/traffic-weir /WireGate/healthcheck /WireGate/wg-tcp-tunnel
+RUN chmod +x /WireGate/wiregate /WireGate/vanguards /WireGate/torflux /WireGate/traffic-weir /WireGate/healthcheck /WireGate/wg-tcp-tunnel /WireGate/cloudflared
 
 # Set ownership and permissions before switching to wiregate user
 # Make /etc/wireguard writable by wiregate user (group ownership)

@@ -726,6 +726,48 @@ test-api:ratelimit:
     - bash .gitlab/ci/run-ratelimit.sh
   allow_failure: false
 
+# ── test-api: Cloudflare Zero Trust tunnel (manual — real credentials) ───────
+# Live integration against the Cloudflare API. Requires the masked CF_*
+# CI/CD variables (CF_API_TOKEN with Cloudflare Tunnel:Edit + DNS:Edit,
+# CF_ACCOUNT_ID, CF_ZONE_ID, CF_ENC_KEY). Manual-only: provisioning real
+# tunnels costs money/quota and needs operator-owned credentials.
+test-api:cloudflare:
+  stage: test-api
+  extends:
+    - .docker_shell
+    - .test_artifacts
+  rules:
+    - when: manual
+  timeout: 40m
+  needs:
+    - job: build:docker
+      optional: true
+  script:
+    - |
+      if [ -z "${CF_API_TOKEN:-}" ] || [ -z "${CF_ACCOUNT_ID:-}" ] || [ -z "${CF_ZONE_ID:-}" ]; then
+        echo "SKIP: CF_API_TOKEN/CF_ACCOUNT_ID/CF_ZONE_ID not set (masked CI variables)" >&2
+        exit 0
+      fi
+    - bash .gitlab/ci/prepare-env.sh
+    - |
+      # The wiregate container reads its environment from ./.env (compose
+      # env_file), so the masked CI/CD variables must be written there —
+      # compose does not forward the runner shell environment on its own.
+      # printf only logs the unexpanded command line, never the values.
+      printf 'CF_API_TOKEN=%s\n' "$CF_API_TOKEN" >> .env
+      printf 'CF_ACCOUNT_ID=%s\n' "$CF_ACCOUNT_ID" >> .env
+      printf 'CF_ZONE_ID=%s\n' "$CF_ZONE_ID" >> .env
+      [ -n "${CF_ENC_KEY:-}" ] && printf 'CF_ENC_KEY=%s\n' "$CF_ENC_KEY" >> .env
+      [ -n "${CF_TUNNEL_TOKEN:-}" ] && printf 'CF_TUNNEL_TOKEN=%s\n' "$CF_TUNNEL_TOKEN" >> .env
+    - source scripts/test_helpers.sh
+    - compose_up
+    - compose_wait_healthy "$(compose_health_wait_seconds simple)" || { compose logs --tail 60 wiregate >&2 || true; exit 1; }
+    - rm -f "$COOKIE_FILE" "$CSRF_TOKEN_FILE"
+    - authenticate || { echo "Authentication failed" >&2; exit 1; }
+    - WG_CF_E2E=1 NO_LIFECYCLE=1 bash scripts/tests/run_suite.sh cloudflare_tunnel
+    - WG_TEARDOWN=1 bash -c 'source scripts/test_helpers.sh && compose_down'
+  allow_failure: true
+
 # ══════════════════════════════════════════════════════════════════════════════
 # Post-Security: Penetration Testing (attack the live stack)
 # ══════════════════════════════════════════════════════════════════════════════

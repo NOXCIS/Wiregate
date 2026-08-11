@@ -829,6 +829,7 @@ class SQLiteDatabaseManager:
                 'tls_cert_path': 'VARCHAR',
                 'tls_key_path': 'VARCHAR',
                 'tls_ca_path': 'VARCHAR',
+                'bind_address': "VARCHAR DEFAULT '0.0.0.0'",
                 'enabled': 'INTEGER DEFAULT 1',
                 'created_at': 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP',
                 'updated_at': 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP'
@@ -853,6 +854,10 @@ class SQLiteDatabaseManager:
                     await self.conn.execute("ALTER TABLE wgtcptunnel_routes ADD COLUMN tls_ca_path VARCHAR")
                 except:
                     pass
+                try:
+                    await self.conn.execute("ALTER TABLE wgtcptunnel_routes ADD COLUMN bind_address VARCHAR DEFAULT '0.0.0.0'")
+                except:
+                    pass
                 await self.conn.commit()
             
             return result
@@ -864,7 +869,9 @@ class SQLiteDatabaseManager:
                                       wireguard_port: int, use_websocket: bool = False,
                                       max_connections: int = None, max_queue_size: int = None,
                                       use_tls: bool = False, tls_cert_path: str = None,
-                                      tls_key_path: str = None, tls_ca_path: str = None) -> bool:
+                                      tls_key_path: str = None, tls_ca_path: str = None,
+                                      thread_count: int = None, cpu_affinity: str = None,
+                                      bind_address: str = "0.0.0.0") -> bool:
         """Save or update a wg-tcp-tunnel route"""
         try:
             if self.conn is None:
@@ -876,10 +883,10 @@ class SQLiteDatabaseManager:
             await self.conn.execute("""
                 INSERT OR REPLACE INTO wgtcptunnel_routes 
                 (config_name, tcp_port, wireguard_port, use_websocket, max_connections, max_queue_size, 
-                 use_tls, tls_cert_path, tls_key_path, tls_ca_path, enabled, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP)
+                 use_tls, tls_cert_path, tls_key_path, tls_ca_path, bind_address, enabled, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP)
             """, (config_name, tcp_port, wireguard_port, 1 if use_websocket else 0, max_connections, max_queue_size,
-                  1 if use_tls else 0, tls_cert_path, tls_key_path, tls_ca_path))
+                  1 if use_tls else 0, tls_cert_path, tls_key_path, tls_ca_path, bind_address))
             await self.conn.commit()
             logger.debug(f"Saved wg-tcp-tunnel route for {config_name}")
             return True
@@ -896,7 +903,7 @@ class SQLiteDatabaseManager:
             await self._ensure_wgtcptunnel_routes_table()
             cursor = await self.conn.execute("""
                 SELECT config_name, tcp_port, wireguard_port, use_websocket, max_connections, max_queue_size,
-                       use_tls, tls_cert_path, tls_key_path, tls_ca_path, enabled
+                       use_tls, tls_cert_path, tls_key_path, tls_ca_path, bind_address, enabled
                 FROM wgtcptunnel_routes WHERE config_name = ?
             """, (config_name,))
             result = await cursor.fetchone()
@@ -917,7 +924,7 @@ class SQLiteDatabaseManager:
             await self._ensure_wgtcptunnel_routes_table()
             cursor = await self.conn.execute("""
                 SELECT config_name, tcp_port, wireguard_port, use_websocket, max_connections, max_queue_size,
-                       use_tls, tls_cert_path, tls_key_path, tls_ca_path, enabled
+                       use_tls, tls_cert_path, tls_key_path, tls_ca_path, bind_address, enabled
                 FROM wgtcptunnel_routes WHERE enabled = 1
             """)
             rows = await cursor.fetchall()
@@ -925,6 +932,7 @@ class SQLiteDatabaseManager:
         except Exception as e:
             logger.error(f"Failed to get all wg-tcp-tunnel routes: {e}")
             return []
+
     
     async def delete_wgtcptunnel_route(self, config_name: str) -> bool:
         """Delete a wg-tcp-tunnel route"""
@@ -939,6 +947,135 @@ class SQLiteDatabaseManager:
             return True
         except Exception as e:
             logger.error(f"Failed to delete wg-tcp-tunnel route: {e}")
+            return False
+
+    # =========================================================================
+    # Cloudflare Tunnel Routes Table Methods
+    # =========================================================================
+
+    async def _ensure_cloudflare_tunnels_table(self) -> bool:
+        """Ensure cloudflare_tunnels table exists for Cloudflare tunnel persistence"""
+        try:
+            schema = {
+                'config_name': 'VARCHAR PRIMARY KEY',
+                'tunnel_id': 'VARCHAR',
+                'tunnel_name': 'VARCHAR',
+                'zone': 'VARCHAR',
+                'hostname': 'VARCHAR NOT NULL',
+                'service_port': 'INTEGER NOT NULL',
+                'token_enc': 'TEXT',
+                'managed': "VARCHAR DEFAULT 'api'",
+                'service_token_id': 'VARCHAR',
+                'status': "VARCHAR DEFAULT 'pending'",
+                'enabled': 'INTEGER DEFAULT 1',
+                'created_at': 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP',
+                'updated_at': 'TIMESTAMP DEFAULT CURRENT_TIMESTAMP',
+            }
+            result = await self.create_table('cloudflare_tunnels', schema)
+
+            # Add columns if they don't exist (migration for existing tables)
+            if self.conn:
+                migrations = [
+                    ('tunnel_id', 'VARCHAR'),
+                    ('tunnel_name', 'VARCHAR'),
+                    ('zone', 'VARCHAR'),
+                    ('token_enc', 'TEXT'),
+                    ("managed", "VARCHAR DEFAULT 'api'"),
+                    ('service_token_id', 'VARCHAR'),
+                    ("status", "VARCHAR DEFAULT 'pending'"),
+                ]
+                for column, col_type in migrations:
+                    try:
+                        await self.conn.execute(f"ALTER TABLE cloudflare_tunnels ADD COLUMN {column} {col_type}")
+                    except Exception:
+                        pass  # Column already exists
+                await self.conn.commit()
+
+            return result
+        except Exception as e:
+            logger.error(f"Failed to create cloudflare_tunnels table: {e}")
+            return False
+
+    async def save_cloudflare_tunnel(self, config_name: str, tunnel_id: str = None,
+                                     tunnel_name: str = None, zone: str = None,
+                                     hostname: str = None, service_port: int = None,
+                                     token_enc: str = None, managed: str = 'api',
+                                     service_token_id: str = None,
+                                     status: str = 'pending') -> bool:
+        """Save or update a Cloudflare tunnel route"""
+        try:
+            if self.conn is None:
+                await self._init_sqlite()
+
+            await self._ensure_cloudflare_tunnels_table()
+
+            # Upsert: insert or replace
+            await self.conn.execute("""
+                INSERT OR REPLACE INTO cloudflare_tunnels
+                (config_name, tunnel_id, tunnel_name, zone, hostname, service_port, token_enc,
+                 managed, service_token_id, status, enabled, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, CURRENT_TIMESTAMP)
+            """, (config_name, tunnel_id, tunnel_name, zone, hostname, service_port, token_enc,
+                  managed, service_token_id, status))
+            await self.conn.commit()
+            logger.debug(f"Saved Cloudflare tunnel route for {config_name}")
+            return True
+        except Exception as e:
+            logger.error(f"Failed to save Cloudflare tunnel route: {e}")
+            return False
+
+    async def get_cloudflare_tunnel(self, config_name: str) -> Optional[Dict[str, Any]]:
+        """Get a Cloudflare tunnel route by config name"""
+        try:
+            if self.conn is None:
+                await self._init_sqlite()
+
+            await self._ensure_cloudflare_tunnels_table()
+            cursor = await self.conn.execute("""
+                SELECT config_name, tunnel_id, tunnel_name, zone, hostname, service_port,
+                       token_enc, managed, service_token_id, status, enabled
+                FROM cloudflare_tunnels WHERE config_name = ?
+            """, (config_name,))
+            result = await cursor.fetchone()
+
+            if result:
+                return dict(result)
+            return None
+        except Exception as e:
+            logger.error(f"Failed to get Cloudflare tunnel route: {e}")
+            return None
+
+    async def get_all_cloudflare_tunnels(self) -> List[Dict[str, Any]]:
+        """Get all enabled Cloudflare tunnel routes"""
+        try:
+            if self.conn is None:
+                await self._init_sqlite()
+
+            await self._ensure_cloudflare_tunnels_table()
+            cursor = await self.conn.execute("""
+                SELECT config_name, tunnel_id, tunnel_name, zone, hostname, service_port,
+                       token_enc, managed, service_token_id, status, enabled
+                FROM cloudflare_tunnels WHERE enabled = 1
+            """)
+            rows = await cursor.fetchall()
+            return [dict(row) for row in rows]
+        except Exception as e:
+            logger.error(f"Failed to get all Cloudflare tunnel routes: {e}")
+            return []
+
+    async def delete_cloudflare_tunnel(self, config_name: str) -> bool:
+        """Delete a Cloudflare tunnel route"""
+        try:
+            if self.conn is None:
+                await self._init_sqlite()
+
+            await self._ensure_cloudflare_tunnels_table()
+            await self.conn.execute("DELETE FROM cloudflare_tunnels WHERE config_name = ?", (config_name,))
+            await self.conn.commit()
+            logger.debug(f"Deleted Cloudflare tunnel route for {config_name}")
+            return True
+        except Exception as e:
+            logger.error(f"Failed to delete Cloudflare tunnel route: {e}")
             return False
     
     async def close(self):

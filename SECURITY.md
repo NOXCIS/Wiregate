@@ -99,6 +99,27 @@ privileged syscall runs.
   lines redirect stdin from `/dev/null` as a belt-and-suspenders
   against interactive prompts.
 
+### Cloudflare Zero Trust tunnel
+
+* API tokens and per-route tunnel tokens are encrypted at rest with a
+  Fernet key derived from `CF_ENC_KEY` (dashboard settings file mode
+  0600; tunnel tokens in `cloudflare_tunnels.token_enc`).  The API
+  token is never stored in the database and no endpoint returns it
+  (masked `••••`).
+* `cloudflared` is spawned with the tunnel token via the `TUNNEL_TOKEN`
+  environment variable — never argv — so the token does not appear in
+  `/proc` or process listings.
+* `redact_secrets()` in
+  `Src/wiregate/modules/Utilities/CloudflareTunnelManager.py` masks
+  JWTs and `Authorization` / `cf-access-token` / `Bearer` material in
+  log and error output before it is persisted or surfaced.
+* The cloudflared binary ships in `Dockerfile.nonroot` from a
+  version-pinned, SHA-256-verified download stage and runs with
+  `--no-autoupdate` (supply chain, see "Known residual risks" below).
+  Clients do not bundle cloudflared — the native
+  `wg-tcp-tunnel --web-socket --tls` path was validated against a live
+  tunnel on 2026-08-11 (see `Docs/CLOUDFLARE_ZERO_TRUST.md`).
+
 ### Known residual risks
 
 * ~~`iptables` / `ip6tables` / `ip` / `tc` are still granted unscoped
@@ -114,6 +135,15 @@ privileged syscall runs.
   contain binaries with elevated effective privilege at runtime and
   should be pinned by digest in CI and rebuilt from a reproducible
   source pipeline.
+* `cloudflared` (Cloudflare Zero Trust tunnel, `Dockerfile.nonroot`) is
+  fetched in a dedicated `cloudflared-download` stage by exact version +
+  SHA-256 checksum (never a floating tag), and the manager runs it with
+  `--no-autoupdate` so the container cannot self-update.  **Clients do not
+  need cloudflared at all**: `wg-tcp-tunnel --web-socket --tls` dials
+  Cloudflare `tcp://` ingress natively (validated against a live tunnel,
+  2026-08-11 — see `Docs/CLOUDFLARE_ZERO_TRUST.md`).  The legacy `Dockerfile`
+  variants do not bundle cloudflared; if they are ever used to run the
+  dashboard-managed tunnels, they must adopt the same pinned stage first.
 * The Rust toolchain image used by the `rust-builder` stage
   (`rust:1.90-alpine`) is now pinned by SHA-256 digest
   (`rust:1.90-alpine@sha256:b4b54b176a74db7e5c68fdfe6029be39a02ccbcfe72b6e5a3e18e2c61b57ae26`)

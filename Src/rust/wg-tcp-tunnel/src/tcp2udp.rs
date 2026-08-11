@@ -23,7 +23,7 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{SinkExt, Stream, StreamExt};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::Mutex;
@@ -191,23 +191,28 @@ where
     })
 }
 
-/// Extract the routing preamble from a WebSocket binary message. The C++
-/// `session_ws::do_read_routing_id_handler` reads it from the first incoming
-/// WebSocket binary frame.
-async fn resolve_destination_ws<S>(
-    ws: &mut WebSocketStream<S>,
+/// Extract the routing preamble from the incoming WebSocket byte stream. The
+/// C++ `session_ws::do_read_routing_id_handler` reads it from the first
+/// incoming WebSocket binary frame; we are more tolerant because a proxy edge
+/// may split or merge messages, so we accumulate bytes in the shared
+/// [`frame::FrameDecoder`] until the 2-byte preamble is available, then
+/// consume exactly those 2 bytes and leave any trailing frame bytes (from a
+/// merged message) in the decoder.
+async fn resolve_destination_ws<St>(
+    ws_stream: &mut St,
+    decoder: &mut frame::FrameDecoder,
     cfg: &Tcp2UdpConfig,
 ) -> io::Result<SocketAddr>
 where
-    S: AsyncRead + AsyncWrite + Unpin,
+    St: Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
 {
     if !cfg.routing_enabled() {
         return cfg
             .dst_udp_single
             .ok_or_else(|| io::Error::other("no UDP destination configured"));
     }
-    loop {
-        let msg = ws
+    while decoder.buffered() < 2 {
+        let msg = ws_stream
             .next()
             .await
             .ok_or_else(|| {
@@ -218,23 +223,17 @@ where
             Some(b) => b,
             None => continue, // ping/pong
         };
-        if data.len() < 2 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "ws routing id message too short",
-            ));
-        }
-        let port = routing_id_from_bytes([data[0], data[1]]);
-        // If the client packed the routing id together with the first real
-        // frame, unwrap and push the remaining payload back into the
-        // processing path via an InMemory replay.
-        return cfg.routing_map.get(&port).copied().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("unknown routing UDP port {port}"),
-            )
-        });
+        decoder.push(&data)?;
     }
+    let port = decoder
+        .take_routing_id()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "ws routing id truncated"))?;
+    cfg.routing_map.get(&port).copied().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("unknown routing UDP port {port}"),
+        )
+    })
 }
 
 fn udp_bind_address_for(dest: &SocketAddr) -> SocketAddr {
@@ -316,49 +315,61 @@ where
 }
 
 async fn run_ws_session<S>(
-    mut ws: WebSocketStream<S>,
+    ws: WebSocketStream<S>,
     peer: SocketAddr,
     cfg: &Tcp2UdpConfig,
 ) -> io::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let dst = resolve_destination_ws(&mut ws, cfg).await?;
+    // Split before resolving the destination: the routing preamble arrives
+    // over the WebSocket byte stream.
+    let (mut ws_sink, mut ws_stream) = ws.split();
+
+    // Shared byte-stream decoder: consumed first by the routing-preamble
+    // handler, then by the ws -> udp loop below. Any bytes past the 2-byte
+    // preamble in the first message (edge-merged) stay buffered for the loop.
+    let mut decoder = frame::FrameDecoder::new();
+    let dst = resolve_destination_ws(&mut ws_stream, &mut decoder, cfg).await?;
+
     let udp = UdpSocket::bind(udp_bind_address_for(&dst)).await?;
     udp.connect(dst).await?;
     let _ = optimize_udp_socket(&udp);
 
     info!(peer = %peer, dst_udp = %dst, "tcp2udp WS session started");
 
-    // tokio_tungstenite::WebSocketStream implements Sink<Message> + Stream<Item=...>.
-    // We drive the two directions concurrently with split().
-    let (mut ws_sink, mut ws_stream) = ws.split();
     let udp = Arc::new(udp);
     let udp_w = udp.clone();
     let udp_r = udp.clone();
 
     // ws -> udp
     let ws_to_udp = async move {
+        // The WebSocket messages are a byte STREAM, not one frame per
+        // message: a proxy edge (e.g. Cloudflare tcp:// ingress) re-chunks
+        // the origin's writes into arbitrary-size binary messages, so a
+        // frame may arrive split across messages (or several may arrive
+        // merged). Buffer and decode as many complete frames as possible.
+        // Drain first: the routing-preamble handler may have left whole
+        // frames in the decoder (preamble merged with the first frame).
+        while let Some(dg) = decoder.try_next() {
+            forward_datagram(dg, &udp_w, peer).await;
+        }
         while let Some(msg) = ws_stream.next().await {
             let msg = msg.map_err(|e| io::Error::other(format!("ws recv: {e}")))?;
             let data = match ws::message_into_binary(msg)? {
                 Some(b) => b,
                 None => continue,
             };
-            let (hdr, payload) = match frame::decode_frame(&data) {
-                Ok(v) => v,
-                Err(e) => {
-                    warn!(peer = %peer, "decode ws frame: {e}");
-                    continue;
-                }
-            };
-            if hdr.is_control() {
-                trace!(peer = %peer, "ws control");
+            if let Err(e) = decoder.push(&data) {
+                warn!(peer = %peer, "ws frame buffer overflow: {e}");
                 continue;
             }
-            trace!(peer = %peer, len = payload.len(), "ws->udp");
-            if let Err(e) = udp_w.send(payload).await {
-                warn!(peer = %peer, "udp send: {e}");
+            while let Some(dg) = decoder.try_next() {
+                forward_datagram(dg, &udp_w, peer).await;
+            }
+            let dropped = decoder.take_dropped();
+            if dropped > 0 {
+                warn!(peer = %peer, dropped, "ws stream resync: discarded misaligned bytes");
             }
         }
         Ok::<(), io::Error>(())
@@ -385,6 +396,19 @@ where
         r = udp_to_ws => r?,
     }
     Ok(())
+}
+
+/// Forward one reassembled WS datagram to the connected UDP destination.
+/// Control (keep-alive) frames are consumed and dropped.
+async fn forward_datagram(dg: frame::Datagram, udp: &UdpSocket, peer: SocketAddr) {
+    if dg.is_control() {
+        trace!(peer = %peer, "ws control");
+        return;
+    }
+    trace!(peer = %peer, len = dg.payload.len(), "ws->udp");
+    if let Err(e) = udp.send(&dg.payload).await {
+        warn!(peer = %peer, "udp send: {e}");
+    }
 }
 
 /// Keep a per-process guard so that repeated TLS binds don't leak state; used
