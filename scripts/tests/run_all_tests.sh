@@ -235,29 +235,34 @@ else
     echo ""
 fi
 
-# API suites run in dependency order within each dashboard mode.
-ORDERED_SUITES=(
-    "test_auth"
-    "test_welcome"
-    "test_backups"
-    "test_rate_limit"
-    "test_mesh"
-    "test_cps"
-    "test_iptables_scripts"
-    "test_configs"
-    "test_peers"
-    "test_ipv6"
-    "test_peer_jobs"
-    "test_peer_jobs_exec"
-    "test_awg"
-    "test_misc"
-    "test_observability"
-    "test_sse"
-    "test_system"
-    "test_infra"
-    "test_async_load"
-    "test_parallel_hammer"
-)
+# API suites run in dependency order within each dashboard mode.  The order is
+# defined once in the shared registry so run_all_tests.sh and the targeted
+# run_suite.sh can never drift.
+source "$SCRIPT_DIR/_suite_registry.sh"
+
+# WG_SUITES (space-separated, bare or test_-prefixed names) filters the API
+# matrix to a subset before the mode loop — validate a fix in minutes without
+# the full pass:
+#   WG_SUITES="test_peer_jobs test_rate_limit" WG_DASHBOARD_MODES=simple \
+#     WG_SKIP_UNIT=1 bash scripts/tests/run_all_tests.sh
+if [ -n "${WG_SUITES:-}" ]; then
+    read -r -a _wg_wanted <<< "$WG_SUITES"
+    _wg_filtered=()
+    for _wg_s in "${ORDERED_SUITES[@]}"; do
+        for _wg_w in "${_wg_wanted[@]}"; do
+            if [ "$_wg_w" = "$_wg_s" ] || [ "test_${_wg_w}" = "$_wg_s" ]; then
+                _wg_filtered+=("$_wg_s")
+                break
+            fi
+        done
+    done
+    ORDERED_SUITES=("${_wg_filtered[@]}")
+    echo "WG_SUITES filter: running ${ORDERED_SUITES[*]:-<none matched>}"
+    if [ "${#ORDERED_SUITES[@]}" -eq 0 ]; then
+        echo -e "${RED}No WG_SUITES entries matched any suite (${WG_SUITES}).${NC}" >&2
+        exit 1
+    fi
+fi
 
 # run_mode_pass MODE — bring up/recreate stack for MODE and run API suites.
 run_mode_pass() {
@@ -322,6 +327,30 @@ run_mode_pass() {
 
     local suite
     for suite in "${ORDERED_SUITES[@]}"; do
+        # Scale + async_load can leave uvicorn/socat wedged; a wiregate-only
+        # recreate before the parallel hammer resets the pool and sidecars so
+        # 13 concurrent suites do not immediately collapse the live API
+        # (CI signature: post-hammer HTTP 000 / "server may be crashed").
+        if [ "$suite" = "test_parallel_hammer" ] && [ "$mode" = "scale" ]; then
+            echo "Scale mode: recreating WireGate before parallel hammer (async_load recovery)..."
+            compose_recreate_wiregate
+            compose_ensure_test_sidecars
+            if ! compose_wait_healthy "$(compose_health_wait_seconds scale)"; then
+                echo -e "${RED}WireGate unhealthy after pre-hammer recreate (${mode}) — skipping hammer.${NC}" >&2
+                mode_ran+=("test_parallel_hammer")
+                mode_failed+=("test_parallel_hammer")
+                continue
+            fi
+            rm -f "$COOKIE_FILE" "$CSRF_TOKEN_FILE"
+            if ! authenticate; then
+                echo -e "${RED}Re-auth failed after pre-hammer recreate (${mode}) — skipping hammer.${NC}" >&2
+                mode_ran+=("test_parallel_hammer")
+                mode_failed+=("test_parallel_hammer")
+                continue
+            fi
+            echo "Re-authenticated after pre-hammer recreate."
+            echo ""
+        fi
         run_suite "$suite" mode_ran mode_failed
     done
 

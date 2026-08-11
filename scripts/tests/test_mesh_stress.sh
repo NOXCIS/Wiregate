@@ -28,10 +28,12 @@
 #   MESH_RECOVER_TRIES=12         health polls when dashboard drops mid-storm
 #   MESH_RECOVER_WAIT=15          seconds between recovery polls
 #   MESH_SETTLE_SEC=2             pause after bulk mutations before read storms
-#   MESH_TRAFFIC_VERIFY=1         after full interconnect: apply peers, bring configs up, ping sample
+#   MESH_TRAFFIC_VERIFY=1         after full interconnect: apply peers, bring configs up, probe paths
 #   MESH_TRAFFIC_PAIRS=key        key|ring|all|<N> — paths to verify (key ≈ ring + cross diagonals)
-#   MESH_TRAFFIC_TIMEOUT=15       per-pair ICMP timeout (seconds)
+#   MESH_TRAFFIC_TIMEOUT=15       reserved (API ping uses fixed count=2; settle uses MESH_TRAFFIC_SETTLE)
 #   MESH_TRAFFIC_SETTLE=8         pause after interfaces up before probing (auto 12 when nodes≥16)
+# Traffic proof: /api/ping/execute (source=src tunnel IP) + wg transfer byte delta on the
+# peer; same-host mesh often cannot transit ICMP, so fresh wg handshake is the fallback.
 #   MESH_BRINGUP_BATCH=4          configs toggled per bring-up batch (settle between batches)
 #   MESH_BRINGUP_SETTLE=           pause between bring-up batches (defaults to MESH_TRAFFIC_SETTLE)
 #   MESH_TOGGLE_GAP=2              pause after each toggle within a batch (auto when nodes≥16)
@@ -585,18 +587,29 @@ mesh_bring_configs_up() {
     return 0
 }
 
-# ICMP from src tunnel IP → dst tunnel IP (icmplib inside wiregate container).
+# ICMP via dashboard API (icmplib inside the wiregate binary — no container python3).
+# Binds source=src_ip so egress prefers the src tunnel interface when routing allows.
 mesh_icmp_pair_ok() {
-    local src_ip="$1" dst_ip="$2" timeout="$3"
-    container_exec "python3 - <<'PY'
-from icmplib import ping
-import sys
-try:
-    r = ping('${dst_ip}', count=2, timeout=${timeout}, source='${src_ip}', privileged=False)
-except Exception:
-    r = ping('${dst_ip}', count=2, timeout=${timeout}, source='${src_ip}', privileged=True)
-sys.exit(0 if r.is_alive else 1)
-PY"
+    local src_ip="$1" dst_ip="$2" alive recv
+    api GET "/api/ping/execute?ipAddress=${dst_ip}&count=2&source=${src_ip}"
+    [ "$HTTP_STATUS" = "200" ] || return 1
+    [ "$(json_status)" = "true" ] || return 1
+    alive="$(json_field is_alive)"
+    recv="$(json_field package_received)"
+    if [ "$alive" = "true" ]; then
+        return 0
+    fi
+    [ -n "$recv" ] && [ "${recv%.*}" -gt 0 ] 2>/dev/null
+}
+
+# Sum of rx+tx bytes for a peer on iface (wg show transfer: pubkey\\treceived\\tsent).
+mesh_wg_transfer_bytes() {
+    local iface="$1" pubkey="$2" out
+    out=$(container_exec "sudo wg show '${iface}' transfer 2>/dev/null | awk -F'\t' -v pub='${pubkey}' '
+        \$1 == pub { print (\$2 + \$3); found=1 }
+        END { if (!found) print 0 }'" ) || out=0
+    out=$(printf '%s' "${out:-0}" | tr -cd '0-9')
+    echo "${out:-0}"
 }
 
 # wg handshake freshness: latest-handshakes epoch > 0 and within max_age seconds.
@@ -671,12 +684,37 @@ mesh_bounce_config() {
     api GET "/api/toggleConfiguration/?configurationName=${cfg}"
 }
 
+# Dataplane OK = ICMP alive AND peer transfer bytes increased on src iface (tunnel transit).
+# Return 0 = ICMP+transfer, 1 = handshake-only OK, 2 = both failed.
+# Sets MESH_PROBE_MODE to icmp_transfer|handshake|fail for pass labels.
 mesh_probe_traffic_pair() {
     local src_cfg="$1" dst_cfg="$2" src_ip="$3" dst_ip="$4" pubkey="$5" handshake_max="$6"
-    if mesh_icmp_pair_ok "$src_ip" "$dst_ip" "$MESH_TRAFFIC_TIMEOUT"; then
+    local before after delta ping_ok=0
+    MESH_PROBE_MODE=fail
+
+    before=0
+    after=0
+    if [ -n "$pubkey" ]; then
+        before="$(mesh_wg_transfer_bytes "$src_cfg" "$pubkey")"
+    fi
+    if mesh_icmp_pair_ok "$src_ip" "$dst_ip"; then
+        ping_ok=1
+    fi
+    sleep 1
+    if [ -n "$pubkey" ]; then
+        after="$(mesh_wg_transfer_bytes "$src_cfg" "$pubkey")"
+    fi
+    delta=$((after - before))
+    if [ "$ping_ok" = "1" ] && [ "$delta" -gt 0 ]; then
+        MESH_PROBE_MODE=icmp_transfer
         return 0
     fi
-    [ -n "$pubkey" ] && mesh_wg_handshake_ok "$src_cfg" "$pubkey" "$handshake_max"
+    if [ -n "$pubkey" ] && mesh_wg_handshake_ok "$src_cfg" "$pubkey" "$handshake_max"; then
+        MESH_PROBE_MODE=handshake
+        return 1
+    fi
+    MESH_PROBE_MODE=fail
+    return 2
 }
 
 # Handshake max-age must cover batched bring-up + final settle + sequential probes.
@@ -735,18 +773,22 @@ mesh_verify_traffic() {
         total=$((total + 1))
         label="Mesh traffic ${src_cfg} → ${dst_cfg} (${src_ip} → ${dst_ip})"
 
-        if mesh_probe_traffic_pair "$src_cfg" "$dst_cfg" "$src_ip" "$dst_ip" "$pubkey" "$handshake_max"; then
-            if mesh_icmp_pair_ok "$src_ip" "$dst_ip" "$MESH_TRAFFIC_TIMEOUT"; then
-                test_pass "$label ICMP"
-            else
-                test_pass "$label (wg handshake; ICMP unavailable)"
-            fi
-            ok=$((ok + 1))
-        else
-            test_fail "$label" "ICMP and wg handshake check failed"
-            fail=$((fail + 1))
-            failed_pairs+=("${src_idx} ${dst_idx}")
-        fi
+        mesh_probe_traffic_pair "$src_cfg" "$dst_cfg" "$src_ip" "$dst_ip" "$pubkey" "$handshake_max"
+        case $? in
+            0)
+                test_pass "$label ICMP+transfer"
+                ok=$((ok + 1))
+                ;;
+            1)
+                test_pass "$label (wg handshake; no tunnel transfer)"
+                ok=$((ok + 1))
+                ;;
+            *)
+                test_fail "$label" "ICMP+transfer and wg handshake check failed"
+                fail=$((fail + 1))
+                failed_pairs+=("${src_idx} ${dst_idx}")
+                ;;
+        esac
     done < "$pairs_file"
 
     if [ "${#failed_pairs[@]}" -gt 0 ]; then
@@ -767,17 +809,21 @@ mesh_verify_traffic() {
             dst_ip="$(mesh_node_tunnel_ip "$dst_idx")"
             pubkey="$(mesh_node_pubkey "$dst_cfg")"
             label="Mesh traffic ${src_cfg} → ${dst_cfg} (${src_ip} → ${dst_ip})"
-            if mesh_probe_traffic_pair "$src_cfg" "$dst_cfg" "$src_ip" "$dst_ip" "$pubkey" "$handshake_max"; then
-                if mesh_icmp_pair_ok "$src_ip" "$dst_ip" "$MESH_TRAFFIC_TIMEOUT"; then
-                    test_pass "$label ICMP (retry)"
-                else
-                    test_pass "$label (wg handshake; ICMP unavailable; retry)"
-                fi
-                ok=$((ok + 1))
-            else
-                test_fail "$label (retry)" "ICMP and wg handshake check failed"
-                fail=$((fail + 1))
-            fi
+            mesh_probe_traffic_pair "$src_cfg" "$dst_cfg" "$src_ip" "$dst_ip" "$pubkey" "$handshake_max"
+            case $? in
+                0)
+                    test_pass "$label ICMP+transfer (retry)"
+                    ok=$((ok + 1))
+                    ;;
+                1)
+                    test_pass "$label (wg handshake; no tunnel transfer; retry)"
+                    ok=$((ok + 1))
+                    ;;
+                *)
+                    test_fail "$label (retry)" "ICMP+transfer and wg handshake check failed"
+                    fail=$((fail + 1))
+                    ;;
+            esac
         done
     fi
 

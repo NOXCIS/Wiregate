@@ -9,12 +9,13 @@ import requests
 from datetime import datetime
 from icmplib import ping, traceroute
 from fastapi import APIRouter, Query, Depends
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 
 from ..models.responses import StandardResponse
 from ..modules.Core import Configurations
 from ..modules.Config import DASHBOARD_VERSION
 from ..modules.Security.RouteDependencies import require_authentication
+from ..modules.Security.Validation import validate_ip_address
 
 logger = logging.getLogger('wiregate')
 
@@ -232,17 +233,34 @@ async def get_all_peers_ip_address(
 @router.get('/ping/execute', response_model=StandardResponse)
 async def execute_ping(
     ipAddress: str = Query(..., description="IP address to ping"),
-    count: int = Query(..., description="Number of ping packets"),
+    count: int = Query(..., description="Number of ping packets", ge=1, le=20),
+    source: Optional[str] = Query(
+        None,
+        description="Optional source IP to bind (selects egress interface)",
+    ),
     user: Dict[str, Any] = Depends(require_authentication)
 ):
     """Execute ping command to IP address"""
     try:
-        if not ipAddress or not count:
+        if not ipAddress:
             return StandardResponse(
                 status=False,
                 message="Please specify an IP Address (v4/v6) and count"
             )
-        
+        if not validate_ip_address(ipAddress):
+            return StandardResponse(
+                status=False,
+                message="Invalid destination IP address"
+            )
+        ping_source = None
+        if source is not None and source != "":
+            if not validate_ip_address(source):
+                return StandardResponse(
+                    status=False,
+                    message="Invalid source IP address"
+                )
+            ping_source = source
+
         # WireGate runs as a non-root user in its containers, so it cannot open
         # the raw ICMP sockets icmplib uses by default (privileged=True).  Use
         # unprivileged ICMP datagram sockets (privileged=False), which work when
@@ -250,9 +268,13 @@ async def execute_ping(
         # privileged raw sockets for bare-metal/root deployments where
         # unprivileged ICMP is disabled but CAP_NET_RAW is available.
         try:
-            result = ping(ipAddress, count=count, source=None, privileged=False)
+            result = ping(
+                ipAddress, count=count, source=ping_source, privileged=False
+            )
         except Exception:
-            result = ping(ipAddress, count=count, source=None, privileged=True)
+            result = ping(
+                ipAddress, count=count, source=ping_source, privileged=True
+            )
         
         data = {
             "address": result.address,

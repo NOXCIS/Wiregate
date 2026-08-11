@@ -21,7 +21,8 @@ export MESH_READ_STORM="${MESH_READ_STORM:-80}"
 export MESH_CONNECT_STORM="${MESH_CONNECT_STORM:-40}"
 export MESH_SYNC_ROUNDS="${MESH_SYNC_ROUNDS:-2}"
 export MESH_RATE_BUDGET="${MESH_RATE_BUDGET:-0}"
-# Traffic verification (ring + cross paths ≈ 23 ICMP probes, ~30–60s). Skip with MESH_TRAFFIC_VERIFY=0.
+# Traffic verification (ring + cross paths ≈ 23 probes via /api/ping/execute + wg
+# transfer deltas; handshake fallback on same-host mesh, ~30–60s). Skip with MESH_TRAFFIC_VERIFY=0.
 export MESH_TRAFFIC_VERIFY="${MESH_TRAFFIC_VERIFY:-1}"
 export MESH_TRAFFIC_PAIRS="${MESH_TRAFFIC_PAIRS:-key}"
 export MESH_TRAFFIC_SETTLE="${MESH_TRAFFIC_SETTLE:-8}"

@@ -92,26 +92,44 @@ measure_throughput() {
         return 0
     fi
 
-    # Start iperf3 server on the client sidecar, bound to the tunnel IP.
-    # -B binds to the tunnel IP, -1 handles one client then exits, --daemon backgrounds.
-    client_exec "iperf3 -s -B ${RL_CLIENT_IP} -p 5201 -1 --daemon" 2>/dev/null
-    sleep 1
+    # Retry loop: right after a qdisc swap (HTB → HFSC) the tunnel can take a
+    # few seconds to settle, and a client racing the fresh iperf3 daemon never
+    # establishes TCP — iperf3 then reports "connected":[] with no
+    # bits_per_second.  Treat that as retryable rather than failing the suite.
+    local attempt iperf_output measured_bps last_output=""
+    for attempt in $(seq 1 6); do
+        # Stop any lingering server from the previous attempt (iperf3 -1 only
+        # exits after serving one client; with no client it stays up forever).
+        client_exec "pkill iperf3" 2>/dev/null || true
+        sleep 1
 
-    # Run iperf3 client from the server container targeting the client's tunnel IP.
-    # -t 5 runs for 5 seconds, -J outputs JSON for parsing.
-    local iperf_output
-    iperf_output=$(container_exec "iperf3 -c ${RL_CLIENT_IP} -t 5 -J" 2>/dev/null || true)
+        # Start iperf3 server on the client sidecar, bound to the tunnel IP.
+        # -B binds to the tunnel IP, -1 handles one client then exits, --daemon backgrounds.
+        client_exec "iperf3 -s -B ${RL_CLIENT_IP} -p 5201 -1 --daemon" 2>/dev/null
+        sleep 2
+
+        # Run iperf3 client from the server container targeting the client's tunnel IP.
+        # -t 5 runs for 5 seconds, -J outputs JSON for parsing.
+        iperf_output=$(container_exec "iperf3 -c ${RL_CLIENT_IP} -t 5 -J" 2>/dev/null || true)
+        last_output="$iperf_output"
+
+        # Parse bits_per_second from end.sum_received in the JSON output.
+        measured_bps=$(printf '%s' "$iperf_output" | grep -Eo '"bits_per_second"[[:space:]]*:[[:space:]]*[0-9.]+' | tail -1 | sed -E 's/.*:[[:space:]]*//')
+
+        if [ -z "$measured_bps" ] || [ "$measured_bps" = "0" ] || [ "$measured_bps" = "0.0" ]; then
+            [ "$attempt" -lt 6 ] && \
+                echo "iperf3 measurement (${scheduler}) attempt ${attempt}: no throughput — retrying..."
+            continue
+        fi
+        break
+    done
 
     # Clean up any lingering iperf3 on the client sidecar.
     client_exec "pkill iperf3" 2>/dev/null || true
 
-    # Parse bits_per_second from end.sum_received in the JSON output.
-    local measured_bps
-    measured_bps=$(printf '%s' "$iperf_output" | grep -Eo '"bits_per_second"[[:space:]]*:[[:space:]]*[0-9.]+' | tail -1 | sed -E 's/.*:[[:space:]]*//')
-
     if [ -z "$measured_bps" ] || [ "$measured_bps" = "0" ] || [ "$measured_bps" = "0.0" ]; then
-        local ctx="${iperf_output:0:200}"
-        test_fail "iperf3 throughput measurement (${scheduler})" "could not measure throughput; output: ${ctx}"
+        local ctx="${last_output:0:200}"
+        test_fail "iperf3 throughput measurement (${scheduler})" "could not measure throughput after 6 attempts; output: ${ctx}"
         return 1
     fi
 
@@ -324,6 +342,16 @@ assert_ok "remove_peer_rate_limit (htb)"
 
 # ── HFSC: remove first so traffic-weir swaps the root qdisc, then verify ─────
 set_rate_and_verify hfsc
+# ICMP must still flow through the shaped tunnel (small packets, well under cap).
+# Same settle gate HTB has — after the root qdisc swap the data path can take a
+# moment to recover, and iperf3 (below) needs the tunnel live before it runs.
+if [ "$TUNNEL_UP" = "1" ]; then
+    if rl_ping_ok "${RL_CLIENT_IP}"; then
+        test_pass "ICMP over HFSC-shaped tunnel (server → client)"
+    else
+        test_fail "ICMP over HFSC-shaped tunnel (server → client)" "ping through the shaped tunnel failed"
+    fi
+fi
 if [ "$TUNNEL_UP" = "1" ]; then
     measure_throughput hfsc
 fi

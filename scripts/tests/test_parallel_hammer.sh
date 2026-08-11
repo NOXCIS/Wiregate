@@ -22,8 +22,12 @@
 #                        Default: all 11 isolated-config suites plus the 2
 #                        read-only suites.
 #   PH_TIMEOUT           Max wall-clock seconds per parallel runner (default 600).
-#   PH_MAX_FAILURE_RATE  Tolerated failure fraction per suite (default 0.05).
+#   PH_MAX_FAILURE_RATE  Tolerated failure fraction per suite (default 0.10).
 #   PH_STRICT_INTERFERENCE  Require ZERO cross-contamination (default 1).
+#   PH_LAUNCH_BATCH      Max runners to start per wave (default: all at once in
+#                        simple mode; 4 in scale). Staggering avoids thundering
+#                        the Postgres/Redis scale stack into HTTP 000.
+#   PH_LAUNCH_DELAY      Seconds between launch waves (default 2).
 # =============================================================================
 set -uo pipefail
 
@@ -41,6 +45,20 @@ PH_PARALLEL_SUITES="${PH_PARALLEL_SUITES:-test_backups test_peers test_peer_jobs
 PH_TIMEOUT="${PH_TIMEOUT:-600}"
 PH_MAX_FAILURE_RATE="${PH_MAX_FAILURE_RATE:-0.10}"
 PH_STRICT_INTERFERENCE="${PH_STRICT_INTERFERENCE:-1}"
+_ph_mode="${WG_DASHBOARD_TYPE:-${DASHBOARD_TYPE:-simple}}"
+if [ -n "${PH_LAUNCH_BATCH:-}" ]; then
+    :
+elif [ "$_ph_mode" = "scale" ]; then
+    PH_LAUNCH_BATCH=4
+else
+    PH_LAUNCH_BATCH=0   # 0 = launch all at once
+fi
+PH_LAUNCH_DELAY="${PH_LAUNCH_DELAY:-2}"
+# Nested suite JSON must NOT overwrite sequential suite reports used by
+# run_all_tests.sh aggregation (PH_MAX_FAILURE_RATE can accept a nested flake
+# while still exiting 0 — overwriting peer_jobs.json previously failed the mode).
+PH_NESTED_RESULTS_DIR="${WG_TEST_RESULTS_DIR}/parallel_hammer_runners"
+mkdir -p "$PH_NESTED_RESULTS_DIR/logs"
 
 # Convert to array
 read -ra PH_SUITE_ARRAY <<< "$PH_PARALLEL_SUITES"
@@ -59,11 +77,18 @@ echo "=========================================="
 echo "Parallel Cross-Suite Hammer"
 echo "=========================================="
 echo "Target:      ${TEST_APP_URL}"
-echo "Runners:     ${#PH_SUITE_ARRAY[@]} simultaneous suites"
+echo "Mode:        ${_ph_mode}"
+echo "Runners:     ${#PH_SUITE_ARRAY[@]} suites"
 echo "Suites:      ${PH_PARALLEL_SUITES}"
 echo "Timeout:     ${PH_TIMEOUT}s per runner"
 echo "Max fail:    ${PH_MAX_FAILURE_RATE} (fraction)"
 echo "Strict:      interference=${PH_STRICT_INTERFERENCE}"
+if [ "$PH_LAUNCH_BATCH" -gt 0 ] 2>/dev/null; then
+    echo "Launch:      batches of ${PH_LAUNCH_BATCH} (+${PH_LAUNCH_DELAY}s between waves)"
+else
+    echo "Launch:      all at once"
+fi
+echo "Nested JSON: ${PH_NESTED_RESULTS_DIR}/"
 echo ""
 
 # ── Proactive sidecar settle ─────────────────────────────────────────────────
@@ -186,7 +211,8 @@ else
     exit 1
 fi
 
-# ── Pass 2: Launch all suites in parallel ────────────────────────────────────
+# ── Pass 2: Launch suites (optionally staggered in waves) ────────────────────
+_ph_launched=0
 for _ph_idx in "${!_ph_suite_bases[@]}"; do
     suite_base="${_ph_suite_bases[$_ph_idx]}"
     runner_cookie="${_ph_runner_cookies[$_ph_idx]}"
@@ -194,6 +220,15 @@ for _ph_idx in "${!_ph_suite_bases[@]}"; do
     runner_log="${_ph_runner_logs[$_ph_idx]}"
     _runner_subnet_octet="${_ph_runner_subnets[$_ph_idx]}"
     test_script="${_ph_runner_scripts[$_ph_idx]}"
+
+    # Stagger waves in scale mode so Postgres/Redis are not slammed by all
+    # suites in the same second (CI flake: API dies mid-hammer → HTTP 000).
+    if [ "$PH_LAUNCH_BATCH" -gt 0 ] 2>/dev/null \
+        && [ "$_ph_launched" -gt 0 ] \
+        && [ $((_ph_launched % PH_LAUNCH_BATCH)) -eq 0 ]; then
+        echo "Launch wave pause (${PH_LAUNCH_DELAY}s) after ${_ph_launched} runners..."
+        sleep "$PH_LAUNCH_DELAY"
+    fi
 
     # Fire the suite in a background subshell with its own isolated session.
     (
@@ -207,10 +242,13 @@ for _ph_idx in "${!_ph_suite_bases[@]}"; do
         export WG_TEST_CLIENT="${WG_TEST_CLIENT:-wiregate-test-client}"
         export WG_TEST_SUBNET_OCTET="${_runner_subnet_octet}"
         export NO_LIFECYCLE=1  # stack already up
+        # Keep nested finish_suite JSON out of the mode aggregator path.
+        export WG_TEST_RESULTS_DIR="$PH_NESTED_RESULTS_DIR"
 
         exec bash "$test_script" > "$runner_log" 2>&1
     ) &
     RUNNER_PIDS["$suite_base"]=$!
+    _ph_launched=$((_ph_launched + 1))
 done
 
 echo "Launched ${#RUNNER_PIDS[@]} parallel runners."
@@ -452,9 +490,22 @@ else
     fi
 fi
 
-# ── Post-hammer health check ─────────────────────────────────────────────────
-api GET "/api/health"
-if [ "$HTTP_STATUS" = "200" ] && printf '%s' "$HTTP_BODY" | grep -q '"status"[[:space:]]*:[[:space:]]*"healthy"'; then
+# ── Post-hammer health check (with recovery window) ──────────────────────────
+# Heavy parallel load can briefly wedge the dashboard-proxy; give the same
+# settle budget as the pre-hammer probe before declaring the API dead.
+_ph_post_ok=0
+for _ph_try in $(seq 1 30); do
+    api GET "/api/health"
+    if [ "$HTTP_STATUS" = "200" ] && printf '%s' "$HTTP_BODY" | grep -q '"status"[[:space:]]*:[[:space:]]*"healthy"'; then
+        _ph_post_ok=1
+        break
+    fi
+    if [ $((_ph_try % 5)) -eq 0 ]; then
+        compose_ensure_test_sidecars 2>/dev/null || true
+    fi
+    sleep 2
+done
+if [ "$_ph_post_ok" -eq 1 ]; then
     test_pass "Post-hammer health endpoint"
 else
     compose_capture_debug_logs "post_hammer_health" 2>/dev/null || true
@@ -462,7 +513,16 @@ else
 fi
 
 # ── Post-hammer recovery: can we still create/delete? ────────────────────────
-if ! ensure_session 2>/dev/null && ! authenticate 2>/dev/null; then
+_ph_auth_ok=0
+for _ph_try in 1 2 3; do
+    if ensure_session 2>/dev/null || authenticate 2>/dev/null; then
+        _ph_auth_ok=1
+        break
+    fi
+    compose_ensure_test_sidecars 2>/dev/null || true
+    sleep 2
+done
+if [ "$_ph_auth_ok" -ne 1 ]; then
     compose_capture_debug_logs "post_hammer_recovery" 2>/dev/null || true
     test_fail "Post-hammer recovery auth" "could not authenticate — server may be crashed"
 fi

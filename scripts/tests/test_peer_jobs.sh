@@ -35,6 +35,28 @@ job_id_for_peer() {
     json_field "JobID"
 }
 
+# Poll getWireguardConfigurationInfo until NEEDLE appears (or vanishes).
+# Under parallel hammer, a single 1s sleep is not enough for read-after-write.
+wait_config_info_contains() {
+    local needle="$1" tries="${2:-10}" i
+    for i in $(seq 1 "$tries"); do
+        api GET "/api/getWireguardConfigurationInfo?configurationName=${test_config_name}"
+        body_contains "$needle" && return 0
+        sleep 1
+    done
+    return 1
+}
+
+wait_config_info_absent() {
+    local needle="$1" tries="${2:-10}" i
+    for i in $(seq 1 "$tries"); do
+        api GET "/api/getWireguardConfigurationInfo?configurationName=${test_config_name}"
+        body_contains "$needle" || return 0
+        sleep 1
+    done
+    return 1
+}
+
 echo "=========================================="
 echo "Peer Schedule Jobs API Tests"
 echo "=========================================="
@@ -169,9 +191,11 @@ api POST "/api/savePeerScheduleJob/" \
     "{\"Job\":{\"Configuration\":\"${test_config_name}\",\"Peer\":\"${peer_id}\",\"Field\":\"date\",\"Action\":\"restrict\",\"Operator\":\"lgt\",\"Value\":\"2099-12-31 23:59:59\"}}"
 assert_ok "Create date job"
 
-sleep 1
-api GET "/api/getWireguardConfigurationInfo?configurationName=${test_config_name}"
-assert_body_contains "Saved date job visible in config info" "2099-12-31"
+if wait_config_info_contains "2099-12-31"; then
+    test_pass "Saved date job visible in config info"
+else
+    test_fail "Saved date job visible in config info" "body does not contain \"2099-12-31\"; $(_ctx)"
+fi
 
 tracked_job_id=$(job_id_for_peer)
 if [ -n "$tracked_job_id" ]; then
@@ -186,9 +210,11 @@ if [ -n "$tracked_job_id" ]; then
     api POST "/api/savePeerScheduleJob/" \
         "{\"Job\":{\"JobID\":\"${tracked_job_id}\",\"Configuration\":\"${test_config_name}\",\"Peer\":\"${peer_id}\",\"Field\":\"date\",\"Action\":\"restrict\",\"Operator\":\"lgt\",\"Value\":\"2098-01-01 00:00:00\",\"CreationDate\":\"2024-01-01 00:00:00\"}}"
     assert_ok "Update existing job"
-    sleep 1
-    api GET "/api/getWireguardConfigurationInfo?configurationName=${test_config_name}"
-    assert_body_contains "Updated job value visible in config info" "2098-01-01"
+    if wait_config_info_contains "2098-01-01"; then
+        test_pass "Updated job value visible in config info"
+    else
+        test_fail "Updated job value visible in config info" "body does not contain \"2098-01-01\"; $(_ctx)"
+    fi
 else
     test_skip "Update existing job" "no tracked JobID"
     test_skip "Updated job value visible in config info" "no tracked JobID"
@@ -244,9 +270,11 @@ if [ -n "$tracked_job_id" ]; then
     api POST "/api/deletePeerScheduleJob/" \
         "{\"Job\":{\"JobID\":\"${tracked_job_id}\",\"Configuration\":\"${test_config_name}\",\"Peer\":\"${peer_id}\"}}"
     if assert_ok "Delete tracked job"; then
-        sleep 1
-        api GET "/api/getWireguardConfigurationInfo?configurationName=${test_config_name}"
-        refute_body_contains "Deleted job absent from config info" "$tracked_job_id"
+        if wait_config_info_absent "$tracked_job_id"; then
+            test_pass "Deleted job absent from config info"
+        else
+            test_fail "Deleted job absent from config info" "body unexpectedly contains \"$tracked_job_id\"; $(_ctx)"
+        fi
     fi
 else
     test_skip "Delete tracked job" "no tracked JobID"
