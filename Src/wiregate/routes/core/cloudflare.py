@@ -91,7 +91,7 @@ async def enable_cloudflare_tunnel(
         # publicly reachable, only via the Cloudflare carrier.
         wg_config = Configurations.get(configName)
         wireguard_port = int(wg_config.ListenPort) if wg_config.ListenPort else 51820
-        result = wg_manager.enable(
+        result = await wg_manager.enable(
             configName, int(tcp_port), wireguard_port,
             use_websocket=False, bind_address='127.0.0.1'
         )

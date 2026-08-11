@@ -72,7 +72,7 @@ async def enable_wgtcptunnel(
     thread_count = config.get('thread_count')
     cpu_affinity = config.get('cpu_affinity')
     
-    result = enable_tunnel(
+    result = await enable_tunnel(
         configName, 
         int(tcp_port), 
         int(wireguard_port),
@@ -109,7 +109,7 @@ async def disable_wgtcptunnel(
     """Disable wg-tcp-tunnel for a WireGuard configuration"""
     from ...modules.Utilities.WgTcpTunnelManager import disable_wgtcptunnel as disable_tunnel
     
-    result = disable_tunnel(configName)
+    result = await disable_tunnel(configName)
     
     if result.get('success'):
         return StandardResponse(
@@ -149,7 +149,7 @@ async def get_wgtcptunnel_routes(
     """Get all configured wg-tcp-tunnel routes"""
     from ...modules.Utilities.WgTcpTunnelManager import get_wgtcptunnel_routes as get_routes
     
-    routes = get_routes()
+    routes = await get_routes()
     
     return StandardResponse(
         status=True,

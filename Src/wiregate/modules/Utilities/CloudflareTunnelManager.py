@@ -31,7 +31,6 @@ Secrets policy (see plan "Security design"):
   masked even in debug logs.
 """
 
-import asyncio
 import base64
 import hashlib
 import json
@@ -456,27 +455,16 @@ class CloudflareTunnelManager:
     # DB helpers (mirrors WgTcpTunnelManager)
     # ------------------------------------------------------------------
 
-    def _get_db(self):
+    async def _get_db(self):
+        """Database manager (lazy). Await on the uvicorn loop only — the
+        asyncpg pool is loop-bound (see WgTcpTunnelManager._get_db)."""
         if self._db is None:
             try:
                 from ..DataBase.Accessors import get_db
-                self._db = self._run_async(get_db())
+                self._db = await get_db()
             except ImportError:
                 logger.warning("Could not import database manager")
         return self._db
-
-    def _run_async(self, coro):
-        try:
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                import concurrent.futures
-                with concurrent.futures.ThreadPoolExecutor() as pool:
-                    future = pool.submit(asyncio.run, coro)
-                    return future.result(timeout=10)
-            else:
-                return loop.run_until_complete(coro)
-        except RuntimeError:
-            return asyncio.run(coro)
 
     def _get_api(self) -> Optional[CloudflareApiClient]:
         token = _resolve_api_token()
@@ -517,7 +505,7 @@ class CloudflareTunnelManager:
             # (raw TCP port not publicly reachable), and each tunnel's ingress
             # must match the local route table.
             for row in self._routes.values():
-                self._ensure_loopback_bind(row['config_name'])
+                await self._ensure_loopback_bind(row['config_name'])
             api = self._get_api()
             if api is not None:
                 for tunnel_id in {
@@ -560,7 +548,7 @@ class CloudflareTunnelManager:
                 return {'success': True, 'message': 'cloudflared already running'}
             return self._cloudflared.start()
 
-    def _ensure_loopback_bind(self, config_name: str) -> None:
+    async def _ensure_loopback_bind(self, config_name: str) -> None:
         """CF-exposed wg-tcp-tunnel servers must bind 127.0.0.1 so the raw TCP
         port is not publicly reachable — only via the Cloudflare carrier."""
         try:
@@ -579,8 +567,8 @@ class CloudflareTunnelManager:
                     "port are no longer directly reachable",
                     server.tcp_port, config_name,
                 )
-            wg.enable(config_name, route.tcp_port, route.wireguard_port,
-                      bind_address='127.0.0.1')
+            await wg.enable(config_name, route.tcp_port, route.wireguard_port,
+                            bind_address='127.0.0.1')
             logger.info(f"Rebound wg-tcp-tunnel server for {config_name} to "
                         "127.0.0.1 (Cloudflare-fronted)")
         except Exception as e:
@@ -685,7 +673,7 @@ class CloudflareTunnelManager:
                     logger.warning(f"cloudflared not running: {result.get('error')}")
 
             # The raw TCP port behind the tunnel must not be publicly bound.
-            self._ensure_loopback_bind(config_name)
+            await self._ensure_loopback_bind(config_name)
 
             row['status'] = 'enabled'
             await self._save_route(row)

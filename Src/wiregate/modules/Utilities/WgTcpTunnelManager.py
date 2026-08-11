@@ -496,30 +496,23 @@ class WgTcpTunnelManager:
         # FastAPI lifespan, so asyncpg connections stay on the uvicorn event
         # loop instead of being re-entered through asyncio.run().
     
-    def _get_db(self):
-        """Get database manager (lazy initialization)"""
+    async def _get_db(self):
+        """Get database manager (lazy initialization).
+
+        Must be awaited on the uvicorn event loop: the asyncpg pool (and the
+        aiosqlite connection) is bound to the loop that created it, so driving
+        it from a foreign loop — as ``_run_async`` used to do with
+        ``asyncio.run()`` in a worker thread — fails with "Future attached to
+        a different loop" (and, when two calls race, asyncpg's "another
+        operation is in progress").
+        """
         if self._db is None:
             try:
                 from ..DataBase.Accessors import get_db
-                self._db = self._run_async(get_db())
+                self._db = await get_db()
             except ImportError:
                 logger.warning("Could not import database manager")
         return self._db
-    
-    def _run_async(self, coro):
-        """Run an async coroutine synchronously"""
-        import asyncio
-        try:
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                import concurrent.futures
-                with concurrent.futures.ThreadPoolExecutor() as pool:
-                    future = pool.submit(asyncio.run, coro)
-                    return future.result(timeout=10)
-            else:
-                return loop.run_until_complete(coro)
-        except RuntimeError:
-            return asyncio.run(coro)
     
     async def load_routes(self):
         """Load persisted routes from database on startup.
@@ -626,7 +619,7 @@ class WgTcpTunnelManager:
                         if use_tls and server.tls_cert_path and server.tls_key_path:
                             if not tls_cert_path or not tls_key_path:
                                 for route_data in port_routes:
-                                    self._save_route_to_db(
+                                    await self._save_route_to_db(
                                         route_data['config_name'], tcp_port, route_data['wireguard_port'],
                                         use_websocket, max_connections, max_queue_size,
                                         use_tls, server.tls_cert_path, server.tls_key_path, server.tls_ca_path,
@@ -640,16 +633,16 @@ class WgTcpTunnelManager:
         except Exception as e:
             logger.error(f"Failed to load wg-tcp-tunnel routes from database: {e}")
     
-    def _save_route_to_db(self, config_name: str, tcp_port: int, wireguard_port: int,
+    async def _save_route_to_db(self, config_name: str, tcp_port: int, wireguard_port: int,
                           use_websocket: bool = False, max_connections: int = None, 
                           max_queue_size: int = None,
                           use_tls: bool = False, tls_cert_path: str = None,
                           tls_key_path: str = None, tls_ca_path: str = None,
                           thread_count: int = None, cpu_affinity: str = None,
                           bind_address: str = "0.0.0.0") -> bool:
-        """Save a route to the database with all settings"""
+        """Save a route to the database with all settings (async, uvicorn loop)."""
         try:
-            db = self._get_db()
+            db = await self._get_db()
             if db is None:
                 logger.warning("Database not available, route will not persist")
                 return False
@@ -665,12 +658,12 @@ class WgTcpTunnelManager:
                 if 'thread_count' in params and 'cpu_affinity' in params:
                     # New signature with multithreading support
                     if inspect.iscoroutinefunction(method):
-                        return self._run_async(method(
+                        return await method(
                             config_name, tcp_port, wireguard_port, 
                             use_websocket, max_connections, max_queue_size,
                             use_tls, tls_cert_path, tls_key_path, tls_ca_path,
                             thread_count, cpu_affinity, bind_address
-                        ))
+                        )
                     else:
                         return method(
                             config_name, tcp_port, wireguard_port,
@@ -681,11 +674,11 @@ class WgTcpTunnelManager:
                 else:
                     # Old signature without multithreading support (backward compatibility)
                     if inspect.iscoroutinefunction(method):
-                        return self._run_async(method(
+                        return await method(
                             config_name, tcp_port, wireguard_port, 
                             use_websocket, max_connections, max_queue_size,
                             use_tls, tls_cert_path, tls_key_path, tls_ca_path
-                        ))
+                        )
                     else:
                         return method(
                             config_name, tcp_port, wireguard_port,
@@ -697,10 +690,10 @@ class WgTcpTunnelManager:
             logger.error(f"Failed to save wg-tcp-tunnel route to database: {e}")
             return False
     
-    def _delete_route_from_db(self, config_name: str) -> bool:
-        """Delete a route from the database"""
+    async def _delete_route_from_db(self, config_name: str) -> bool:
+        """Delete a route from the database (async, uvicorn loop)."""
         try:
-            db = self._get_db()
+            db = await self._get_db()
             if db is None:
                 return False
             
@@ -708,7 +701,7 @@ class WgTcpTunnelManager:
                 method = db.delete_wgtcptunnel_route
                 import inspect
                 if inspect.iscoroutinefunction(method):
-                    return self._run_async(method(config_name))
+                    return await method(config_name)
                 else:
                     return method(config_name)
             return False
@@ -744,7 +737,7 @@ class WgTcpTunnelManager:
         
         return {'success': True, 'message': 'No server exists yet'}
     
-    def enable(self, config_name: str, tcp_port: int, wireguard_port: int = 51820,
+    async def enable(self, config_name: str, tcp_port: int, wireguard_port: int = 51820,
                max_connections: Optional[int] = None, max_queue_size: Optional[int] = None,
                use_websocket: bool = False,
                use_tls: bool = False, tls_cert_path: Optional[str] = None,
@@ -835,7 +828,7 @@ class WgTcpTunnelManager:
                     actual_key_path = server.tls_key_path
                     actual_ca_path = server.tls_ca_path
                     
-                    self._save_route_to_db(
+                    await self._save_route_to_db(
                         config_name, tcp_port, wireguard_port,
                         use_websocket, max_connections, max_queue_size,
                         use_tls, actual_cert_path, actual_key_path, actual_ca_path,
@@ -879,7 +872,7 @@ class WgTcpTunnelManager:
                 actual_key_path = server.tls_key_path
                 actual_ca_path = server.tls_ca_path
                 
-                self._save_route_to_db(
+                await self._save_route_to_db(
                     config_name, tcp_port, wireguard_port,
                     use_websocket, max_connections, max_queue_size,
                     use_tls, actual_cert_path, actual_key_path, actual_ca_path,
@@ -893,7 +886,7 @@ class WgTcpTunnelManager:
             
             return result
     
-    def disable(self, config_name: str) -> Dict[str, Any]:
+    async def disable(self, config_name: str) -> Dict[str, Any]:
         """
         Disable wg-tcp-tunnel for a WireGuard configuration.
         
@@ -908,7 +901,7 @@ class WgTcpTunnelManager:
         """
         with self._lock:
             if config_name not in self._routes:
-                self._delete_route_from_db(config_name)
+                await self._delete_route_from_db(config_name)
                 return {'success': True, 'message': 'No route configured'}
             
             # Get the TCP port before removing the route
@@ -919,7 +912,7 @@ class WgTcpTunnelManager:
             self._servers.pop(config_name, None)
             
             # Delete from database
-            self._delete_route_from_db(config_name)
+            await self._delete_route_from_db(config_name)
             
             # Check if other routes still use this TCP port
             remaining_routes = self._get_routes_for_port(tcp_port)
@@ -970,20 +963,20 @@ class WgTcpTunnelManager:
                 'running_count': running_count
             }
     
-    def get_routes(self) -> List[Dict[str, Any]]:
-        """Get all configured routes"""
+    async def get_routes(self) -> List[Dict[str, Any]]:
+        """Get all configured routes (async — DB read must stay on the uvicorn loop)"""
         with self._lock:
             routes = []
             
             # Get route settings from database to ensure we have individual route settings
             db_routes = {}
             try:
-                db = self._get_db()
+                db = await self._get_db()
                 if db and hasattr(db, 'get_all_wgtcptunnel_routes'):
                     method = db.get_all_wgtcptunnel_routes
                     import inspect
                     if inspect.iscoroutinefunction(method):
-                        db_route_list = self._run_async(method())
+                        db_route_list = await method()
                     else:
                         db_route_list = method()
                     
@@ -1067,7 +1060,7 @@ def get_wgtcptunnel_manager() -> WgTcpTunnelManager:
 # Convenience Functions
 # ============================================================================
 
-def enable_wgtcptunnel(
+async def enable_wgtcptunnel(
     config_name: str,
     tcp_port: int,
     wireguard_port: int = 51820,
@@ -1102,7 +1095,7 @@ def enable_wgtcptunnel(
         Result dict with success status and details
     """
     manager = get_wgtcptunnel_manager()
-    return manager.enable(
+    return await manager.enable(
         config_name, tcp_port, wireguard_port, 
         max_connections, max_queue_size, use_websocket,
         use_tls, tls_cert_path, tls_key_path, tls_ca_path,
@@ -1110,7 +1103,7 @@ def enable_wgtcptunnel(
     )
 
 
-def disable_wgtcptunnel(config_name: str) -> Dict[str, Any]:
+async def disable_wgtcptunnel(config_name: str) -> Dict[str, Any]:
     """
     Disable wg-tcp-tunnel for a WireGuard configuration.
     
@@ -1121,7 +1114,7 @@ def disable_wgtcptunnel(config_name: str) -> Dict[str, Any]:
         Result dict with success status and details
     """
     manager = get_wgtcptunnel_manager()
-    return manager.disable(config_name)
+    return await manager.disable(config_name)
 
 
 def get_wgtcptunnel_status(config_name: Optional[str] = None) -> Dict[str, Any]:
@@ -1138,7 +1131,7 @@ def get_wgtcptunnel_status(config_name: Optional[str] = None) -> Dict[str, Any]:
     return manager.get_status(config_name)
 
 
-def get_wgtcptunnel_routes() -> List[Dict[str, Any]]:
+async def get_wgtcptunnel_routes() -> List[Dict[str, Any]]:
     """
     Get all configured wg-tcp-tunnel routes.
     
@@ -1146,5 +1139,5 @@ def get_wgtcptunnel_routes() -> List[Dict[str, Any]]:
         List of route configurations
     """
     manager = get_wgtcptunnel_manager()
-    return manager.get_routes()
+    return await manager.get_routes()
 
