@@ -235,7 +235,7 @@ _run_jobs() {
     done
 
     if [ -s "$outdir/auth_retry" ]; then
-        wait_for_dashboard "auth retry" 6 5 || true
+        wait_for_dashboard "auth retry" 6 5 >&2 || true
         if refresh_session 2>/dev/null; then
             csrf="$(get_csrf_token)"
             i=0
@@ -275,7 +275,9 @@ _run_jobs() {
     fi
 
     if [ -s "$outdir/conn_retry" ]; then
-        wait_for_dashboard "connection retry" 8 5 || true
+        # Diagnostics to stderr: parallel_jobs captures _run_jobs' stdout as the
+        # success count, and these retry notices would break "ok=$((ok + r))".
+        wait_for_dashboard "connection retry" 8 5 >&2 || true
         refresh_session 2>/dev/null || true
         csrf="$(get_csrf_token)"
         i=0
