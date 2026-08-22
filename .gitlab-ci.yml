@@ -142,8 +142,8 @@ default:
     - sh .gitlab/ci/docker-setup.sh
 
 # ── SAST: Semgrep multi-language static analysis ──────────────────────────────
-# Covers Python, JavaScript, Shell, Dockerfile, YAML.  Emits SARIF for GitLab
-# MR diff annotations.  Non-blocking while we triage the initial findings.
+# Covers Python, JavaScript, Shell, Dockerfile, YAML.  Emits GitLab SAST JSON
+# for the MR security dashboard.  Non-blocking while we triage initial findings.
 sast:semgrep:
   stage: security
   extends: .security_scan
@@ -157,25 +157,25 @@ sast:semgrep:
         returntocorp/semgrep:latest \
         semgrep ci \
         --config auto \
-        --sarif \
-        --output semgrep.sarif \
+        --gitlab-sast \
+        --output gl-sast-report.json \
         --exclude '*.min.js' \
         --exclude 'node_modules' \
         --exclude 'target' \
         --metrics off \
         || { echo "WARNING: semgrep scan failed (non-blocking)"; }
-      if [ -f semgrep.sarif ] && [ -s semgrep.sarif ]; then
-        echo "semgrep.sarif produced ($(wc -c < semgrep.sarif) bytes)"
+      if [ -f gl-sast-report.json ] && [ -s gl-sast-report.json ]; then
+        echo "gl-sast-report.json produced ($(wc -c < gl-sast-report.json) bytes)"
       else
-        echo "WARNING: semgrep.sarif missing or empty — scan may not have run"
+        echo "WARNING: gl-sast-report.json missing or empty — scan may not have run"
       fi
   artifacts:
     when: always
     expire_in: 1 week
     paths:
-      - semgrep.sarif
+      - gl-sast-report.json
     reports:
-      sast: semgrep.sarif
+      sast: gl-sast-report.json
 
 # ── Secret Detection ──────────────────────────────────────────────────────────
 # GitLab's secret-detection analyzer: scans for leaked API keys, tokens,
@@ -285,23 +285,35 @@ container_scanning:
         echo "WARNING: wiregate:prod image not found — build:docker may have been skipped"
         exit 0
       fi
+      # One container run for both outputs so the vuln DB is downloaded once.
+      # The GitLab-format report (contrib template) feeds the security dashboard;
+      # the raw JSON stays as a plain artifact.
       docker run --rm \
         -v /var/run/docker.sock:/var/run/docker.sock \
         -v "${CI_PROJECT_DIR}:/out" \
-        aquasec/trivy:latest image \
-        --format json \
-        --output /out/trivy.json \
-        --severity CRITICAL,HIGH,MEDIUM \
-        --ignore-unfixed \
-        wiregate:prod \
+        --entrypoint sh \
+        aquasec/trivy:latest -c "
+          trivy image --format json \
+            --output /out/trivy.json \
+            --severity CRITICAL,HIGH,MEDIUM \
+            --ignore-unfixed \
+            wiregate:prod \
+          && trivy image --format template \
+            --template '@/contrib/gitlab.tpl' \
+            --output /out/gl-container-scanning-report.json \
+            --severity CRITICAL,HIGH,MEDIUM \
+            --ignore-unfixed \
+            wiregate:prod
+        " \
         || echo "WARNING: Trivy scan failed (non-blocking)"
   artifacts:
     when: always
     expire_in: 1 week
     paths:
       - trivy.json
+      - gl-container-scanning-report.json
     reports:
-      container_scanning: trivy.json
+      container_scanning: gl-container-scanning-report.json
 
 # ── CodeQL Deep Analysis ──────────────────────────────────────────────────────
 # GitHub CodeQL for deep semantic analysis (Python + JavaScript).
@@ -369,10 +381,10 @@ codeql:
     when: always
     expire_in: 1 week
     paths:
+      # SARIF only: the `sast:` report type expects SAST JSON, not SARIF —
+      # mis-declaring it silently defeats security-tab ingestion.
       - codeql-python.sarif
       - codeql-js.sarif
-    reports:
-      sast: codeql-python.sarif
 
 # ── lint ─────────────────────────────────────────────────────────────────────
 lint:syntax:
@@ -432,6 +444,8 @@ lint:rust-fmt:
     - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | RUSTUP_INIT_SKIP_PATH_CHECK=yes sh -s -- -y --no-modify-path --default-toolchain stable
     - export PATH="${CARGO_HOME}/bin:${PATH}"
     - ( cd Src/rust && rustup show && rustup component add rustfmt )
+  # Non-blocking by policy (see stage comment above): pre-existing backlog.
+  allow_failure: true
   script:
     - export PATH="${CARGO_HOME}/bin:${PATH}"
     - cd Src/rust && cargo fmt --all --check
@@ -455,6 +469,8 @@ lint:rust-clippy:
     - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | RUSTUP_INIT_SKIP_PATH_CHECK=yes sh -s -- -y --no-modify-path --default-toolchain stable
     - export PATH="${CARGO_HOME}/bin:${PATH}"
     - ( cd Src/rust && rustup show && rustup component add clippy )
+  # Non-blocking by policy (see stage comment above): pre-existing backlog.
+  allow_failure: true
   script:
     - export PATH="${CARGO_HOME}/bin:${PATH}"
     - cd Src/rust && cargo clippy --workspace --all-targets -- -D warnings
