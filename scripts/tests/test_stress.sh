@@ -156,6 +156,7 @@ require_dashboard() {
     if wait_for_dashboard "$label"; then
         return 0
     fi
+    wg_capture_forensics "${label}"
     test_fail "$label" "dashboard unreachable after ${STRESS_RECOVER_TRIES}x${STRESS_RECOVER_WAIT}s recovery wait"
     return 1
 }
@@ -423,6 +424,14 @@ parallel_jobs() {
     while :; do
         rate_reserve "$(grep -c . "$tmpd/cur" 2>/dev/null || echo 0)"
         r="$(_run_jobs "$tmpd/cur" "$mode" "$tmpd")"
+        # _run_jobs must print ONLY the success count on stdout; guard the
+        # arithmetic so one leaked diagnostic line can't abort every
+        # remaining wave with "operand expected" and corrupt the counts.
+        if ! [[ "$r" =~ ^[0-9]+$ ]]; then
+            echo "[stress] WARN: non-numeric success count from _run_jobs — salvaging first token" >&2
+            r="$(printf '%s\n' "$r" | head -n1 | tr -cd '0-9')"
+            [ -n "$r" ] || r=0
+        fi
         ok=$((ok + r))
         if [ ! -s "$tmpd/retry" ] || [ "$attempt" -ge "$max" ]; then
             break
@@ -439,6 +448,7 @@ parallel_jobs() {
         return 0
     fi
     if [ "$total" -gt 0 ] && [ "$ok" -eq 0 ] && ! check_session 2>/dev/null; then
+        wg_capture_forensics "session-lost"
         test_fail "$label" "0/$total succeeded — session lost (re-auth failed); see test-results/logs/stress.log"
         return 2
     fi

@@ -742,8 +742,16 @@ compose() {
 compose_up() {
     echo "=== Bringing up live WireGate stack (docker compose) ==="
     [ -n "${DASHBOARD_TYPE:-}" ] && echo "    DASHBOARD_TYPE=${DASHBOARD_TYPE}"
-    # In CI the image was pre-built by build:docker — skip redundant rebuild.
-    if [ -n "${CI:-}" ] && docker images -q wiregate:prod >/dev/null 2>&1; then
+    # In CI the image was pre-built by build:docker earlier in THIS pipeline —
+    # reuse it and skip the redundant rebuild.  Two guards matter:
+    #   - test the -q OUTPUT (the exit code is always 0, so the old check
+    #     never failed and CI never rebuilt);
+    #   - scheduled nightlies run no build:docker job (its rules exclude
+    #     schedule), so they must NOT trust a stale wiregate:prod tag left by
+    #     a previous pipeline — they build here to test current sources.
+    if [ -n "${CI:-}" ] &&
+       [ "${CI_PIPELINE_SOURCE:-}" != "schedule" ] &&
+       [ -n "$(docker images -q wiregate:prod 2>/dev/null)" ]; then
         compose up -d "$@"
     else
         compose up -d --build "$@"
@@ -752,6 +760,32 @@ compose_up() {
         compose_wait_service_healthy "$WG_NODE_B_CONTAINER" 300 || \
             echo -e "${YELLOW}node-b not healthy — mesh cross-node tests may skip/fail.${NC}" >&2
     fi
+}
+
+# wg_capture_forensics [LABEL] — snapshot the wiregate container's dying
+# moments BEFORE any teardown removes the evidence: state/OOMKilled/exit code
+# plus a log tail.  Best-effort: never fails the caller; output lands in
+# $WG_TEST_RESULTS_DIR/logs (picked up by the CI artifacts globs) and mirrors
+# to stderr so the trace carries the headline facts.
+wg_capture_forensics() {
+    local label="${1:-failure}" file dir
+    dir="${WG_TEST_RESULTS_DIR:-${ROOT_DIR:-.}/test-results}/logs"
+    mkdir -p "$dir" 2>/dev/null || return 0
+    file="${dir}/container-forensics-$(printf '%s' "$label" | tr -c 'A-Za-z0-9._-' '_').log"
+    {
+        echo "=== wiregate container forensics (${label}) — $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="
+        if docker inspect "${WIREGATE_CONTAINER:-wiregate}" >/dev/null 2>&1; then
+            docker inspect -f 'status={{.State.Status}} OOMKilled={{.State.OOMKilled}} exitCode={{.State.ExitCode}} startedAt={{.State.StartedAt}}' \
+                "${WIREGATE_CONTAINER:-wiregate}"
+            echo "--- docker logs (tail 200) ---"
+            docker logs --tail 200 "${WIREGATE_CONTAINER:-wiregate}" 2>&1 || true
+        else
+            echo "container ${WIREGATE_CONTAINER:-wiregate} not found (already removed?)"
+            docker ps -a --format '{{.Names}}\t{{.Status}}' 2>/dev/null | grep -i wiregate || true
+        fi
+    } >"$file" 2>&1 || true
+    echo "=== wiregate forensics (${label}) saved → $file ===" >&2
+    tail -n 40 "$file" >&2 2>/dev/null || true
 }
 
 # compose_health_wait_seconds [mode] — timeout for compose_wait_healthy after
@@ -796,6 +830,7 @@ compose_wait_healthy() {
     echo "  HTTP $health_code: $health_body" >&2
     echo "--- Recent wiregate service logs ---" >&2
     compose logs --tail 40 wiregate >&2 2>&1 || true
+    wg_capture_forensics "startup-unhealthy"
     return 1
 }
 
