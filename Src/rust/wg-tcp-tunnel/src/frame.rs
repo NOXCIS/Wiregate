@@ -19,7 +19,7 @@
 //! A "control" packet carries `length == 0` with no payload and is used as an
 //! application-level keep-alive.
 
-use std::io;
+use std::io::{self, IoSlice};
 
 use bytes::{Buf, Bytes, BytesMut};
 use crc::{Crc, CRC_16_ARC};
@@ -143,17 +143,50 @@ where
     }
     let hdr = Header::new(src_port, dst_port, payload.len() as u16);
     let hdr_bytes = hdr.to_bytes();
-    if payload.is_empty() {
-        writer.write_all(&hdr_bytes).await?;
-    } else {
-        // Send as two writes; TCP_NODELAY + small headers means the kernel
-        // generally coalesces these into one segment anyway. Using a single
-        // vectored write or a small scratch buffer would be marginally
-        // better; keep it simple and correct.
-        writer.write_all(&hdr_bytes).await?;
-        writer.write_all(payload).await?;
+    // Try to emit header + payload in one vectored write so they share a
+    // single syscall / TLS record; writers without native support degrade to
+    // the old sequential behaviour through the retry loop.
+    let total_len = HEADER_LEN + payload.len();
+    let mut bufs = [IoSlice::new(&hdr_bytes), IoSlice::new(payload)];
+    let mut written = 0usize;
+    while written < total_len {
+        let n = writer.write_vectored(&bufs).await?;
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "failed to write frame",
+            ));
+        }
+        written += n;
+        if written < total_len && written < HEADER_LEN {
+            bufs = [IoSlice::new(&hdr_bytes[written..]), IoSlice::new(payload)];
+        } else if written < total_len {
+            bufs = [IoSlice::new(&payload[written - HEADER_LEN..]), IoSlice::new(&[])];
+        }
     }
     writer.flush().await?;
+    Ok(())
+}
+
+/// Append a framed UDP packet to an existing buffer without allocating a
+/// fresh container. Batching senders use this to coalesce several frames
+/// into one write (raw TCP) or one WebSocket binary message.
+pub fn append_frame(
+    buf: &mut BytesMut,
+    src_port: u16,
+    dst_port: u16,
+    payload: &[u8],
+) -> io::Result<()> {
+    if payload.len() > MAX_PAYLOAD_LEN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("payload too large: {} bytes", payload.len()),
+        ));
+    }
+    let hdr = Header::new(src_port, dst_port, payload.len() as u16);
+    buf.reserve(HEADER_LEN + payload.len());
+    buf.extend_from_slice(&hdr.to_bytes());
+    buf.extend_from_slice(payload);
     Ok(())
 }
 
@@ -408,6 +441,40 @@ mod tests {
         assert_eq!(hdr.dst_port, 51820);
         assert_eq!(hdr.length as usize, payload.len());
         assert_eq!(body, payload);
+    }
+
+    #[test]
+    fn append_frame_matches_encode_and_batches() {
+        // A single appended frame must be byte-identical to `encode_frame`.
+        let payload = b"batched frame";
+        let mut buf = BytesMut::new();
+        append_frame(&mut buf, 1234, 51820, payload).unwrap();
+        assert_eq!(&buf[..], &encode_frame(1234, 51820, payload).unwrap()[..]);
+
+        // Several appended frames must decode back-to-back from one buffer.
+        append_frame(&mut buf, 1, 2, b"second").unwrap();
+        append_frame(&mut buf, 0, 0, b"").unwrap(); // control keep-alive
+
+        let (hdr1, body1) = decode_frame(&buf).unwrap();
+        let consumed = HEADER_LEN + hdr1.length as usize;
+        let (hdr2, body2) = decode_frame(&buf[consumed..]).unwrap();
+        let consumed2 = consumed + HEADER_LEN + hdr2.length as usize;
+        let (hdr3, body3) = decode_frame(&buf[consumed2..]).unwrap();
+        assert_eq!(hdr1.src_port, 1234);
+        assert_eq!(body1, &payload[..]);
+        assert_eq!(hdr2.src_port, 1);
+        assert_eq!(body2, b"second");
+        assert!(hdr3.is_control());
+        assert!(body3.is_empty());
+    }
+
+    #[test]
+    fn append_frame_rejects_oversized_payload() {
+        let mut buf = BytesMut::new();
+        let err =
+            append_frame(&mut buf, 1, 2, &[0u8; MAX_PAYLOAD_LEN + 1]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(buf.is_empty());
     }
 
     #[test]

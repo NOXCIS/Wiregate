@@ -29,5 +29,8 @@ pub mod transport;
 pub mod udp2tcp;
 pub mod ws;
 
+#[cfg(feature = "capi")]
+pub mod capi;
+
 pub use cli::Cli;
 pub use transport::Transport;

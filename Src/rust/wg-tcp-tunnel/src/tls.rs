@@ -92,27 +92,73 @@ pub fn build_server(cli: &Cli) -> io::Result<TlsServerBundle> {
 pub fn build_client(cli: &Cli, dst_hostname: Option<&str>) -> io::Result<TlsClientBundle> {
     install_default_crypto_provider();
 
+    let ca_pem = match cli.tls_ca.as_deref() {
+        Some(path) => Some(std::fs::read_to_string(path).map_err(|e| {
+            io::Error::new(e.kind(), format!("read --tls-ca {path}: {e}"))
+        })?),
+        None => None,
+    };
+    let params = ClientTlsParams {
+        ca_pem,
+        allow_self_signed: cli.tls_allow_self_signed,
+        skip_verification: cli.tls_skip_verification || cli.tls_no_verify,
+        server_name: resolve_server_name(dst_hostname, cli.dst_tcp.as_ref())?
+            .to_str()
+            .into_owned(),
+    };
+    build_client_with_params(&params)
+}
+
+/// Verification knobs for the client TLS connector, independent of the CLI.
+/// Used by the C ABI (`capi`) where the CA certificate arrives in memory
+/// (PEM text) rather than as a file path.
+#[derive(Clone, Debug)]
+pub struct ClientTlsParams {
+    /// CA certificate(s) in PEM format. When set they are the *only* trust
+    /// anchors (mirroring `--tls-ca`); when `None` the webpki-roots bundle is
+    /// used.
+    pub ca_pem: Option<String>,
+    pub allow_self_signed: bool,
+    /// Skip ALL certificate verification (insecure; testing only).
+    pub skip_verification: bool,
+    /// SNI / hostname to verify against (IP literals are accepted).
+    pub server_name: String,
+}
+
+/// Build a client connector from raw parameters. `ca_pem` may hold an
+/// in-memory PEM bundle (e.g. from a peer configuration key), so no file
+/// system access happens on this path.
+pub fn build_client_with_params(params: &ClientTlsParams) -> io::Result<TlsClientBundle> {
+    install_default_crypto_provider();
+
     let mut roots = RootCertStore::empty();
-    if let Some(ca_path) = cli.tls_ca.as_deref() {
-        let extra = load_root_store(ca_path)?;
-        roots.extend(extra.roots);
-    } else {
-        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    match &params.ca_pem {
+        Some(pem) => {
+            let mut reader = BufReader::new(pem.as_bytes());
+            let certs: Result<Vec<_>, _> = rustls_pemfile::certs(&mut reader).collect();
+            let certs = certs.map_err(|e| {
+                io::Error::new(io::ErrorKind::InvalidData, format!("bad CA PEM: {e}"))
+            })?;
+            let (added, _) = roots.add_parsable_certificates(certs);
+            if added == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "no trust anchors found in CA PEM",
+                ));
+            }
+        }
+        None => roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
     }
 
-    let config = if cli.tls_skip_verification || cli.tls_no_verify {
-        if cli.tls_skip_verification {
-            warn!("TLS peer verification DISABLED (--tls-skip-verification) - insecure");
-        } else {
-            warn!("TLS peer verification DISABLED (--tls-no-verify) - insecure");
-        }
+    let config = if params.skip_verification {
+        warn!("TLS peer verification DISABLED - insecure");
         let verifier = Arc::new(InsecureVerifier);
         ClientConfig::builder()
             .dangerous()
             .with_custom_certificate_verifier(verifier)
             .with_no_client_auth()
-    } else if cli.tls_allow_self_signed {
-        warn!("TLS allowing self-signed certs (--tls-allow-self-signed)");
+    } else if params.allow_self_signed {
+        warn!("TLS allowing self-signed certs");
         let verifier = Arc::new(SelfSignedOrTrustedVerifier::new(Arc::new(roots))?);
         ClientConfig::builder()
             .dangerous()
@@ -126,7 +172,12 @@ pub fn build_client(cli: &Cli, dst_hostname: Option<&str>) -> io::Result<TlsClie
 
     let connector = TlsConnector::from(Arc::new(config));
 
-    let server_name = resolve_server_name(dst_hostname, cli.dst_tcp.as_ref())?;
+    let server_name = server_name_from_host(&params.server_name).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("bad TLS server name: {}", params.server_name),
+        )
+    })?;
     Ok(TlsClientBundle {
         connector,
         server_name,

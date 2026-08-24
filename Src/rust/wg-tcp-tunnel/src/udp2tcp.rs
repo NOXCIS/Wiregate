@@ -17,10 +17,11 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::os::fd::AsRawFd;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpSocket, TcpStream, UdpSocket};
@@ -28,6 +29,7 @@ use tokio::sync::{mpsc, Mutex, Semaphore};
 use tokio_rustls::client::TlsStream;
 use tokio_tungstenite::tungstenite::protocol::Message;
 use tokio_tungstenite::WebSocketStream;
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, trace, warn};
 
 use crate::cli::{
@@ -47,6 +49,39 @@ pub struct QueuedPacket {
     pub data: Bytes,
 }
 
+/// Outbound frame coalescing caps. Only packets *already queued* behind the
+/// one we blocked on are batched, so no artificial latency is added: the
+/// batch is exactly what piled up while the previous write was in flight.
+const MAX_BATCH_FRAMES: usize = 48;
+/// Well under any WebSocket message limit (server accepts <= 128 KiB) and
+/// small enough that a single TLS record / TCP segment burst stays snappy.
+const MAX_BATCH_BYTES: usize = 32 * 1024;
+
+/// Drain packets that are immediately available from `rx`, appending each as
+/// a frame to `batch`. Stops at the batch caps or when the queue is empty.
+/// The caller must have appended at least one frame already (the one its
+/// blocking `recv` returned).
+fn drain_queued(
+    rx: &mut mpsc::Receiver<QueuedPacket>,
+    batch: &mut BytesMut,
+    dst_port: u16,
+) -> io::Result<()> {
+    let mut frames = 1;
+    while frames < MAX_BATCH_FRAMES && batch.len() < MAX_BATCH_BYTES {
+        match rx.try_recv() {
+            Ok(next) => {
+                trace!(source = %next.source, len = next.data.len(), "udp->tcp");
+                frame::append_frame(batch, next.source.port(), dst_port, &next.data)?;
+                frames += 1;
+            }
+            Err(mpsc::error::TryRecvError::Empty | mpsc::error::TryRecvError::Disconnected) => {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Static configuration derived from the CLI + environment.
 #[derive(Clone, Debug)]
 pub struct Udp2TcpConfig {
@@ -62,6 +97,37 @@ pub struct Udp2TcpConfig {
     pub warmup: bool,
     pub ws_headers: Vec<String>,
     pub ws_uri: http::Uri,
+    /// Optional hook invoked with the raw fd of every outbound TCP socket
+    /// right after creation and before connect. Hosts use this to exempt the
+    /// tunnel's sockets from VPN routing (Android `VpnService.protect`).
+    pub socket_protector: SocketProtector,
+
+    // Timeout / keep-alive knobs. `None` disables the operation's timeout,
+    // matching the CLI's historical behaviour; the C ABI (`capi`) sets these
+    // from the peer configuration keys.
+    pub connect_timeout: Option<Duration>,
+    pub read_timeout: Option<Duration>,
+    pub write_timeout: Option<Duration>,
+    pub handshake_timeout: Option<Duration>,
+    /// Application-level keep-alive: interval at which a zero-length control
+    /// frame is written on every active connection to keep edge/NAT state
+    /// alive. `None` disables.
+    pub app_keep_alive: Option<Duration>,
+}
+
+/// Optional socket-protection hook shared with the forwarding loop.
+///
+/// The closure receives the raw file descriptor of a freshly created outbound
+/// TCP socket before it connects; it must return `true` when the socket may
+/// be used. Failures are logged but never fatal: a socket that could not be
+/// protected still dials (the host decides the consequences).
+#[derive(Clone, Default)]
+pub struct SocketProtector(pub Option<Arc<dyn Fn(i32) -> bool + Send + Sync>>);
+
+impl std::fmt::Debug for SocketProtector {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SocketProtector").finish_non_exhaustive()
+    }
 }
 
 impl Udp2TcpConfig {
@@ -107,6 +173,12 @@ impl Udp2TcpConfig {
             warmup,
             ws_headers: cli.web_socket_header.clone(),
             ws_uri,
+            socket_protector: SocketProtector::default(),
+            connect_timeout: None,
+            read_timeout: None,
+            write_timeout: None,
+            handshake_timeout: None,
+            app_keep_alive: None,
         })
     }
 }
@@ -124,9 +196,12 @@ fn build_ws_uri(cli: &Cli, hostname: Option<&str>, port: u16) -> io::Result<http
         })
 }
 
-/// Run the udp2tcp client forever, owning the UDP socket and a per-source
-/// connection map.
-pub async fn run(cfg: Udp2TcpConfig, cli: Arc<Cli>) -> io::Result<()> {
+/// Bind the client's UDP listener and return the socket, so callers can
+/// learn the assigned local port before the forwarding loop starts.
+///
+/// The socket is returned wrapped in `Arc` because the forwarding loop and
+/// every per-source connection share it.
+pub async fn bind_udp(cfg: &Udp2TcpConfig) -> io::Result<Arc<UdpSocket>> {
     let udp = Arc::new(UdpSocket::bind(cfg.src_udp).await?);
     let _ = optimize_udp_socket(&udp);
     info!(
@@ -136,23 +211,58 @@ pub async fn run(cfg: Udp2TcpConfig, cli: Arc<Cli>) -> io::Result<()> {
         max_conn = cfg.max_connections,
         "udp2tcp started"
     );
+    Ok(udp)
+}
 
-    let tls_bundle: Option<Arc<TlsClientBundle>> = if cfg.transport.uses_tls() {
-        Some(Arc::new(tls::build_client(
-            &cli,
+/// Build the client TLS bundle for `cfg`, or `None` when the transport does
+/// not use TLS. Split out of the loop so library consumers (the C ABI) can
+/// substitute a bundle built from in-memory parameters.
+pub fn build_tls_bundle(
+    cfg: &Udp2TcpConfig,
+    cli: &Cli,
+) -> io::Result<Option<Arc<TlsClientBundle>>> {
+    if cfg.transport.uses_tls() {
+        Ok(Some(Arc::new(tls::build_client(
+            cli,
             cfg.dst_hostname.as_deref(),
-        )?))
+        )?)))
     } else {
-        None
-    };
+        Ok(None)
+    }
+}
 
+/// Run the udp2tcp client forever, owning the UDP socket and a per-source
+/// connection map. Compatible entry point for the CLI: binds on `cfg.src_udp`
+/// and runs until the process exits.
+pub async fn run(cfg: Udp2TcpConfig, cli: Arc<Cli>) -> io::Result<()> {
+    let udp = bind_udp(&cfg).await?;
+    let tls_bundle = build_tls_bundle(&cfg, &cli)?;
+    let shutdown = CancellationToken::new();
+    let (_reconnect_tx, reconnect_rx) = mpsc::unbounded_channel();
+    run_loop(udp, cfg, tls_bundle, shutdown, reconnect_rx).await
+}
+
+/// Run the forwarding loop until `shutdown` fires. `udp` must be the socket
+/// returned by [`bind_udp`].
+///
+/// A `reconnect_rx` signal tears down every per-source TCP session; the UDP
+/// socket (and therefore the local port) stays bound, and the next packet
+/// from each source transparently re-dials.
+pub async fn run_loop(
+    udp: Arc<UdpSocket>,
+    cfg: Udp2TcpConfig,
+    tls_bundle: Option<Arc<TlsClientBundle>>,
+    shutdown: CancellationToken,
+    mut reconnect_rx: mpsc::UnboundedReceiver<()>,
+) -> io::Result<()> {
     let conns: Arc<Mutex<HashMap<SocketAddr, ConnHandle>>> = Arc::new(Mutex::new(HashMap::new()));
     let semaphore = Arc::new(Semaphore::new(cfg.max_connections));
 
     // Idle-cleanup task.
     {
         let conns = conns.clone();
-        tokio::spawn(cleanup_task(conns));
+        let shutdown = shutdown.clone();
+        tokio::spawn(cleanup_task(conns, shutdown));
     }
 
     // Optional warmup.
@@ -169,83 +279,101 @@ pub async fn run(cfg: Udp2TcpConfig, cli: Arc<Cli>) -> io::Result<()> {
 
     let mut buf = vec![0u8; 65536];
     loop {
-        let (n, source) = match udp.recv_from(&mut buf).await {
-            Ok(v) => v,
-            Err(e) => {
-                warn!("udp recv_from: {e}");
-                continue;
+        tokio::select! {
+            _ = shutdown.cancelled() => {
+                debug!("udp2tcp shutdown requested");
+                return Ok(());
             }
-        };
-        let data = Bytes::copy_from_slice(&buf[..n]);
-        let packet = QueuedPacket { source, data };
-        trace!(source = %source, len = n, "udp ingress");
+            _ = reconnect_rx.recv() => {
+                // Reconnect request (e.g. network change): drop every live
+                // per-source session. The local UDP socket stays bound; the
+                // next datagram from each source opens a fresh TCP session.
+                let mut map = conns.lock().await;
+                let n = map.len();
+                map.clear();
+                debug!(connections = n, "reconnect requested: dropped all source connections");
+            }
+            r = udp.recv_from(&mut buf) => {
+                let (n, source) = match r {
+                    Ok(v) => v,
+                    Err(e) => {
+                        warn!("udp recv_from: {e}");
+                        continue;
+                    }
+                };
+                let data = Bytes::copy_from_slice(&buf[..n]);
+                let packet = QueuedPacket { source, data };
+                trace!(source = %source, len = n, "udp ingress");
 
-        // Fast path: existing connection.
-        {
-            let mut map = conns.lock().await;
-            let action = if let Some(handle) = map.get(&source) {
-                if handle.sender.is_closed() {
-                    Some(false) // remove
-                } else {
-                    match handle.sender.try_send(packet.clone()) {
-                        Ok(_) => {
-                            handle.touch();
-                            Some(true) // continue
-                        }
-                        Err(mpsc::error::TrySendError::Full(_)) => {
-                            warn!(source = %source, "send queue full, dropping packet");
-                            handle.touch();
-                            Some(true) // continue anyway
-                        }
-                        Err(mpsc::error::TrySendError::Closed(_)) => {
+                // Fast path: existing connection.
+                {
+                    let mut map = conns.lock().await;
+                    let action = if let Some(handle) = map.get(&source) {
+                        if handle.sender.is_closed() {
                             Some(false) // remove
+                        } else {
+                            match handle.sender.try_send(packet.clone()) {
+                                Ok(_) => {
+                                    handle.touch();
+                                    Some(true) // continue
+                                }
+                                Err(mpsc::error::TrySendError::Full(_)) => {
+                                    warn!(source = %source, "send queue full, dropping packet");
+                                    handle.touch();
+                                    Some(true) // continue anyway
+                                }
+                                Err(mpsc::error::TrySendError::Closed(_)) => {
+                                    Some(false) // remove
+                                }
+                            }
                         }
+                    } else {
+                        None // no existing connection
+                    };
+                    match action {
+                        Some(true) => continue,
+                        Some(false) => {
+                            map.remove(&source);
+                        }
+                        None => {}
                     }
                 }
-            } else {
-                None // no existing connection
-            };
-            match action {
-                Some(true) => continue,
-                Some(false) => {
-                    map.remove(&source);
+
+                // Slow path: new connection (if we have slot budget).
+                let permit = match semaphore.clone().try_acquire_owned() {
+                    Ok(p) => p,
+                    Err(_) => {
+                        warn!(source = %source, "max_connections reached, dropping packet");
+                        continue;
+                    }
+                };
+                let (tx, rx) = mpsc::channel::<QueuedPacket>(cfg.max_queue_size);
+                // Seed the queue with the packet that opened this connection.
+                if tx.try_send(packet).is_err() {
+                    continue;
                 }
-                None => {}
+                let handle = ConnHandle::new(tx);
+                let activity = handle.last_activity.clone();
+                conns.lock().await.insert(source, handle);
+
+                let cfg_c = cfg.clone();
+                let udp_c = udp.clone();
+                let conns_c = conns.clone();
+                let tls_c = tls_bundle.clone();
+                let shutdown_c = shutdown.clone();
+                tokio::spawn(async move {
+                    let _permit = permit; // held for the life of the connection
+                    if let Err(e) = run_source_connection(source, rx, udp_c, cfg_c, tls_c, activity, shutdown_c).await {
+                        if !is_disconnect(&e) {
+                            warn!(source = %source, "connection error: {e}");
+                        } else {
+                            debug!(source = %source, "connection closed: {e}");
+                        }
+                    }
+                    conns_c.lock().await.remove(&source);
+                });
             }
         }
-
-        // Slow path: new connection (if we have slot budget).
-        let permit = match semaphore.clone().try_acquire_owned() {
-            Ok(p) => p,
-            Err(_) => {
-                warn!(source = %source, "max_connections reached, dropping packet");
-                continue;
-            }
-        };
-        let (tx, rx) = mpsc::channel::<QueuedPacket>(cfg.max_queue_size);
-        // Seed the queue with the packet that opened this connection.
-        if tx.try_send(packet).is_err() {
-            continue;
-        }
-        let handle = ConnHandle::new(tx);
-        let activity = handle.last_activity.clone();
-        conns.lock().await.insert(source, handle);
-
-        let cfg_c = cfg.clone();
-        let udp_c = udp.clone();
-        let conns_c = conns.clone();
-        let tls_c = tls_bundle.clone();
-        tokio::spawn(async move {
-            let _permit = permit; // held for the life of the connection
-            if let Err(e) = run_source_connection(source, rx, udp_c, cfg_c, tls_c, activity).await {
-                if !is_disconnect(&e) {
-                    warn!(source = %source, "connection error: {e}");
-                } else {
-                    debug!(source = %source, "connection closed: {e}");
-                }
-            }
-            conns_c.lock().await.remove(&source);
-        });
     }
 }
 
@@ -272,11 +400,17 @@ impl ConnHandle {
     }
 }
 
-async fn cleanup_task(conns: Arc<Mutex<HashMap<SocketAddr, ConnHandle>>>) {
+async fn cleanup_task(
+    conns: Arc<Mutex<HashMap<SocketAddr, ConnHandle>>>,
+    shutdown: CancellationToken,
+) {
     let mut ticker = tokio::time::interval(Duration::from_secs(30));
     let threshold = Duration::from_secs(CONNECTION_IDLE_TIMEOUT_SECS);
     loop {
-        ticker.tick().await;
+        tokio::select! {
+            _ = ticker.tick() => {}
+            _ = shutdown.cancelled() => return,
+        }
         let now = Instant::now();
         let mut map = conns.lock().await;
         map.retain(|src, handle| {
@@ -334,15 +468,20 @@ async fn connect_tcp(cfg: &Udp2TcpConfig) -> io::Result<TcpStream> {
         host: cfg.dst_host.clone(),
         port: cfg.dst_port,
     };
-    let addrs = endpoint.resolve().await?;
+    let addrs = timeout_if(cfg.connect_timeout, endpoint.resolve()).await?;
     let mut last_err: Option<io::Error> = None;
     for addr in addrs {
         let socket = match addr.ip() {
             IpAddr::V4(_) => TcpSocket::new_v4()?,
             IpAddr::V6(_) => TcpSocket::new_v6()?,
         };
+        if let Some(protect) = cfg.socket_protector.0.as_ref() {
+            if !protect(socket.as_raw_fd()) {
+                warn!("socket protector rejected fd {}", socket.as_raw_fd());
+            }
+        }
         optimize_tcp_socket(&socket, cfg.tcp_keep_alive);
-        match socket.connect(addr).await {
+        match timeout_if(cfg.connect_timeout, socket.connect(addr)).await {
             Ok(stream) => {
                 optimize_tcp_stream(&stream, cfg.tcp_keep_alive);
                 return Ok(stream);
@@ -353,6 +492,23 @@ async fn connect_tcp(cfg: &Udp2TcpConfig) -> io::Result<TcpStream> {
     Err(last_err.unwrap_or_else(|| io::Error::other("no addresses to connect to")))
 }
 
+/// Wrap a fallible future in an optional timeout. `None` runs it untouched.
+async fn timeout_if<T>(
+    timeout: Option<Duration>,
+    fut: impl std::future::Future<Output = io::Result<T>>,
+) -> io::Result<T> {
+    match timeout {
+        Some(d) => match tokio::time::timeout(d, fut).await {
+            Ok(r) => r,
+            Err(_) => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("operation timed out after {d:?}"),
+            )),
+        },
+        None => fut.await,
+    }
+}
+
 async fn run_source_connection(
     source: SocketAddr,
     mut rx: mpsc::Receiver<QueuedPacket>,
@@ -360,34 +516,43 @@ async fn run_source_connection(
     cfg: Udp2TcpConfig,
     tls_bundle: Option<Arc<TlsClientBundle>>,
     activity: Arc<std::sync::Mutex<Instant>>,
+    shutdown: CancellationToken,
 ) -> io::Result<()> {
     let stream = connect_tcp(&cfg).await?;
     info!(source = %source, dst = %cfg.dst_host, "tcp dial ok");
 
     match cfg.transport {
-        Transport::Raw => run_bytes_conn(stream, source, &cfg, &udp, &mut rx, &activity).await,
+        Transport::Raw => run_bytes_conn(stream, source, &cfg, &udp, &mut rx, &activity, &shutdown).await,
         Transport::Tls => {
             let bundle = tls_bundle.ok_or_else(|| io::Error::other("missing TLS bundle"))?;
-            let tls = bundle
-                .connector
-                .connect(bundle.server_name.clone(), stream)
-                .await
-                .map_err(|e| io::Error::other(format!("tls: {e}")))?;
-            run_bytes_conn(tls, source, &cfg, &udp, &mut rx, &activity).await
+            let tls = timeout_if(
+                cfg.handshake_timeout,
+                bundle
+                    .connector
+                    .connect(bundle.server_name.clone(), stream),
+            )
+            .await
+            .map_err(|e| io::Error::other(format!("tls: {e}")))?;
+            run_bytes_conn(tls, source, &cfg, &udp, &mut rx, &activity, &shutdown).await
         }
         Transport::WebSocket => {
-            let ws = ws::connect(stream, cfg.ws_uri.clone(), &cfg.ws_headers).await?;
-            run_ws_conn(ws, source, &cfg, &udp, &mut rx, &activity).await
+            let ws = timeout_if(cfg.handshake_timeout, ws::connect(stream, cfg.ws_uri.clone(), &cfg.ws_headers))
+                .await?;
+            run_ws_conn(ws, source, &cfg, &udp, &mut rx, &activity, &shutdown).await
         }
         Transport::Wss => {
             let bundle = tls_bundle.ok_or_else(|| io::Error::other("missing TLS bundle"))?;
-            let tls = bundle
-                .connector
-                .connect(bundle.server_name.clone(), stream)
-                .await
-                .map_err(|e| io::Error::other(format!("tls: {e}")))?;
-            let ws = ws::connect(tls, cfg.ws_uri.clone(), &cfg.ws_headers).await?;
-            run_ws_conn(ws, source, &cfg, &udp, &mut rx, &activity).await
+            let tls = timeout_if(
+                cfg.handshake_timeout,
+                bundle
+                    .connector
+                    .connect(bundle.server_name.clone(), stream),
+            )
+            .await
+            .map_err(|e| io::Error::other(format!("tls: {e}")))?;
+            let ws = timeout_if(cfg.handshake_timeout, ws::connect(tls, cfg.ws_uri.clone(), &cfg.ws_headers))
+                .await?;
+            run_ws_conn(ws, source, &cfg, &udp, &mut rx, &activity, &shutdown).await
         }
     }
 }
@@ -399,25 +564,49 @@ async fn run_bytes_conn<S>(
     udp: &Arc<UdpSocket>,
     rx: &mut mpsc::Receiver<QueuedPacket>,
     activity: &Arc<std::sync::Mutex<Instant>>,
+    shutdown: &CancellationToken,
 ) -> io::Result<()>
 where
-    S: AsyncRead + AsyncWrite + Unpin,
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     // Routing preamble (server in routing mode expects 2-byte port).
     if let Some(id) = cfg.routing_id {
-        stream.write_all(&routing_id_bytes(id)).await?;
+        timeout_if(cfg.write_timeout, stream.write_all(&routing_id_bytes(id))).await?;
     }
 
-    let (mut reader, mut writer) = tokio::io::split(stream);
+    let (reader, writer) = tokio::io::split(stream);
+
+    // Application keep-alive: periodic zero-length control frame. The writer
+    // is shared with the udp->tcp loop through a mutex so both can emit.
+    let writer = Arc::new(Mutex::new(writer));
+    if let Some(interval) = cfg.app_keep_alive {
+        let writer_ka = writer.clone();
+        let shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(interval);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    _ = shutdown.cancelled() => return,
+                }
+                let mut w = writer_ka.lock().await;
+                if frame::write_frame(&mut *w, 0, 0, &[]).await.is_err() {
+                    return; // connection is gone; the main loop will notice
+                }
+            }
+        });
+    }
 
     let udp_for_reader = udp.clone();
     let source_for_reader = source;
     let activity_r = activity.clone();
 
     let tcp_to_udp = async move {
+        let mut reader = reader;
         loop {
             let mut hdr_buf = [0u8; HEADER_LEN];
-            tokio::io::AsyncReadExt::read_exact(&mut reader, &mut hdr_buf).await?;
+            timeout_if(cfg.read_timeout, tokio::io::AsyncReadExt::read_exact(&mut reader, &mut hdr_buf)).await?;
             let hdr = Header::from_bytes(&hdr_buf);
             if !hdr.is_valid() {
                 warn!(source = %source_for_reader, "invalid header CRC");
@@ -428,7 +617,7 @@ where
                 continue;
             }
             let mut body = vec![0u8; hdr.length as usize];
-            tokio::io::AsyncReadExt::read_exact(&mut reader, &mut body).await?;
+            timeout_if(cfg.read_timeout, tokio::io::AsyncReadExt::read_exact(&mut reader, &mut body)).await?;
             trace!(source = %source_for_reader, len = body.len(), "tcp->udp(reply)");
             *activity_r.lock().unwrap_or_else(|p| p.into_inner()) = Instant::now();
             if let Err(e) = udp_for_reader.send_to(&body, source_for_reader).await {
@@ -440,9 +629,23 @@ where
     };
 
     let udp_to_tcp = async move {
+        // Coalesce queued frames into a single write + flush so each burst
+        // produces one syscall / TLS record instead of one per datagram.
+        let mut batch = BytesMut::new();
         while let Some(pkt) = rx.recv().await {
             trace!(source = %pkt.source, len = pkt.data.len(), "udp->tcp");
-            frame::write_frame(&mut writer, pkt.source.port(), cfg.dst_port, &pkt.data).await?;
+            batch.clear();
+            frame::append_frame(&mut batch, pkt.source.port(), cfg.dst_port, &pkt.data)?;
+            drain_queued(rx, &mut batch, cfg.dst_port)?;
+            let mut w = writer.lock().await;
+            timeout_if(
+                cfg.write_timeout,
+                async {
+                    w.write_all(&batch).await?;
+                    w.flush().await
+                },
+            )
+            .await?;
         }
         Ok::<(), io::Error>(())
     };
@@ -461,6 +664,7 @@ async fn run_ws_conn<S>(
     udp: &Arc<UdpSocket>,
     rx: &mut mpsc::Receiver<QueuedPacket>,
     activity: &Arc<std::sync::Mutex<Instant>>,
+    shutdown: &CancellationToken,
 ) -> io::Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -468,12 +672,45 @@ where
     // Routing preamble: tungstenite sends binary messages, so pack the 2
     // bytes into a one-shot binary frame before the first real packet.
     if let Some(id) = cfg.routing_id {
-        ws.send(Message::binary(routing_id_bytes(id).to_vec()))
-            .await
-            .map_err(|e| io::Error::other(format!("ws send: {e}")))?;
+        timeout_if(
+            cfg.write_timeout,
+            async {
+                ws.send(Message::binary(routing_id_bytes(id).to_vec()))
+                    .await
+                    .map_err(|e| io::Error::other(format!("ws send: {e}")))
+            },
+        )
+        .await?;
     }
 
-    let (mut ws_sink, mut ws_stream) = ws.split();
+    let (ws_sink, mut ws_stream) = ws.split();
+
+    // Application keep-alive: periodic zero-length control frame. The sink is
+    // shared with the udp->ws loop through a mutex.
+    let ws_sink = Arc::new(Mutex::new(ws_sink));
+    if let Some(interval) = cfg.app_keep_alive {
+        let sink_ka = ws_sink.clone();
+        let shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(interval);
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    _ = shutdown.cancelled() => return,
+                }
+                let mut s = sink_ka.lock().await;
+                let framed = match frame::encode_frame(0, 0, &[]) {
+                    Ok(f) => f,
+                    Err(_) => return,
+                };
+                if s.send(Message::binary(framed)).await.is_err() {
+                    return; // connection is gone
+                }
+            }
+        });
+    }
+
     let udp_for_reader = udp.clone();
     let source_for_reader = source;
     let activity_r = activity.clone();
@@ -485,8 +722,19 @@ where
         // frame may arrive split across messages (or several may arrive
         // merged). Buffer and decode as many complete frames as possible.
         let mut decoder = frame::FrameDecoder::new();
-        while let Some(msg) = ws_stream.next().await {
-            let msg = msg.map_err(|e| io::Error::other(format!("ws recv: {e}")))?;
+        loop {
+            let msg = timeout_if(
+                cfg.read_timeout,
+                async {
+                    ws_stream
+                        .next()
+                        .await
+                        .transpose()
+                        .map_err(|e| io::Error::other(format!("ws recv: {e}")))
+                },
+            )
+            .await?;
+            let Some(msg) = msg else { break };
             let data = match ws::message_into_binary(msg)? {
                 Some(b) => b,
                 None => continue,
@@ -514,12 +762,27 @@ where
     };
 
     let udp_to_ws = async move {
+        // Multiple UDP-over-TCP frames per WebSocket message are safe: the
+        // peer decodes messages as a byte stream (FrameDecoder), so batching
+        // several queued datagrams into one binary message just removes
+        // per-datagram frame/flush/TLS-record overhead.
+        let mut batch = BytesMut::new();
         while let Some(pkt) = rx.recv().await {
-            let framed = frame::encode_frame(pkt.source.port(), cfg.dst_port, &pkt.data)?;
-            ws_sink
-                .send(Message::binary(framed))
-                .await
-                .map_err(|e| io::Error::other(format!("ws send: {e}")))?;
+            trace!(source = %pkt.source, len = pkt.data.len(), "udp->ws");
+            batch.clear();
+            frame::append_frame(&mut batch, pkt.source.port(), cfg.dst_port, &pkt.data)?;
+            drain_queued(rx, &mut batch, cfg.dst_port)?;
+            let msg = batch.to_vec();
+            let mut s = ws_sink.lock().await;
+            timeout_if(
+                cfg.write_timeout,
+                async {
+                    s.send(Message::binary(msg))
+                        .await
+                        .map_err(|e| io::Error::other(format!("ws send: {e}")))
+                },
+            )
+            .await?;
         }
         Ok::<(), io::Error>(())
     };

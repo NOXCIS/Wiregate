@@ -11,10 +11,20 @@ description = "WireGuard UDP-over-TCP tunnel (Rust port of Src/wg-tcp-tunnel C++
 [lib]
 name = "wg_tcp_tunnel"
 path = "src/lib.rs"
+# cdylib: Android embeds this library via jniLibs (JNI shim links against
+# the C ABI). staticlib: Apple Network Extension links it statically.
+crate-type = ["rlib", "staticlib", "cdylib"]
 
 [[bin]]
 name = "wg-tcp-tunnel"
 path = "src/main.rs"
+
+[features]
+default = []
+# C ABI (wgtcptunnel.h) exported by src/capi.rs; used by the Apple Network
+# Extension via a staticlib. Enabling it adds the handle-table state and the
+# FFI logging bridge but nothing else.
+capi = []
 
 [dependencies]
 tokio = { version = "1", features = [
@@ -27,6 +37,7 @@ tokio = { version = "1", features = [
     "sync",
     "signal",
 ] }
+tokio-util = { version = "0.7", features = ["rt"] }
 clap = { version = "4", features = ["derive", "env"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = [
