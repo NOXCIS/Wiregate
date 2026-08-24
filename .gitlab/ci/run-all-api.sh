@@ -22,6 +22,11 @@ export WG_TEARDOWN=1
 # shellcheck source=../../scripts/test_helpers.sh
 source scripts/test_helpers.sh || { echo "FAILED: source test_helpers.sh" >&2; exit 1; }
 
+# Guarantee teardown even on early exits (bring-up/health/auth failures) —
+# leftover stacks hold fixed host ports and poison the next job on this slot.
+cleanup() { compose_down; }
+trap cleanup EXIT
+
 FAILED=0
 
 # ── Single stack bring-up for all suites ─────────────────────────────────────
