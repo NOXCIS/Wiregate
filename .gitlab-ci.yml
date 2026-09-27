@@ -170,6 +170,22 @@ preflight:disk:
         ''|*[!0-9]*)
           echo "WARN: could not parse disk usage — continuing" ;;
         *)
+          if [ "$usage" -ge 75 ]; then
+            echo "Build volume ${usage}% full — pruning dangling images and stale build cache"
+            if [ -n "${CI_PROJECT_DIR:-}" ]; then
+              builds_root="$(cd "${CI_PROJECT_DIR}/../../../.." 2>/dev/null && pwd || true)"
+              if [ -n "$builds_root" ] && [ -d "$builds_root" ]; then
+                echo "=== largest entries under ${builds_root} ==="
+                du -xhd 1 "$builds_root" 2>/dev/null | sort -h | tail -n 8 || true
+              fi
+            fi
+            if command -v docker >/dev/null 2>&1; then
+              docker image prune -f || true
+              docker builder prune -f --filter until=24h || true
+            fi
+            usage="$(df -Pk . | awk 'NR==2 {gsub("%",""); print $5}')"
+            echo "Build volume usage after prune: ${usage:-?}%"
+          fi
           if [ "$usage" -ge "$threshold" ]; then
             echo "FAIL: build volume ${usage}% full (>= ${threshold}%)." >&2
             echo "Free space on the runner host before re-running:" >&2

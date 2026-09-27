@@ -80,8 +80,17 @@ delete_config() {
     untrack_config "$name"
 }
 
+# Set when the dashboard stays unreachable.  Later phases must not each burn
+# a full recovery window (that cascade was ~20 min per frozen stress run).
+stress_abort=0
+
 cleanup_stress() {
     [ -f "$CREATED_CONFIGS_FILE" ] || return 0
+    if [ "${stress_abort:-0}" = 1 ]; then
+        echo "[stress] skipping config cleanup: dashboard frozen — compose teardown reclaims the stack" >&2
+        rm -f "$CREATED_CONFIGS_FILE" "${CREATED_CONFIGS_FILE}.t"
+        return 0
+    fi
     local name
     while IFS= read -r name; do
         [ -n "$name" ] || continue
@@ -141,6 +150,9 @@ dashboard_reachable() {
 wait_for_dashboard() {
     local label="$1" tries="${2:-$STRESS_RECOVER_TRIES}" wait="${3:-$STRESS_RECOVER_WAIT}"
     local i=1
+    if [ "${stress_abort:-0}" = 1 ]; then
+        return 1
+    fi
     dashboard_reachable && return 0
     while [ "$i" -le "$tries" ]; do
         echo "[stress] ${label}: dashboard unreachable; waiting ${wait}s (${i}/${tries})..."
@@ -156,8 +168,9 @@ require_dashboard() {
     if wait_for_dashboard "$label"; then
         return 0
     fi
+    stress_abort=1
     wg_capture_forensics "${label}"
-    test_fail "$label" "dashboard unreachable after ${STRESS_RECOVER_TRIES}x${STRESS_RECOVER_WAIT}s recovery wait"
+    test_fail "$label" "dashboard unreachable after ${STRESS_RECOVER_TRIES}x${STRESS_RECOVER_WAIT}s recovery wait ($(wg_container_liveness))"
     return 1
 }
 
@@ -418,6 +431,10 @@ parallel_jobs_log_reads() {
 parallel_jobs() {
     local label="$1" mode="$2" jobfile="$3"
     local total ok=0 attempt=0 max="${STRESS_RETRY_MAX:-5}" tmpd r
+    if [ "${stress_abort:-0}" = 1 ]; then
+        echo "[stress] skipping ${label}: dashboard frozen earlier in this suite" >&2
+        return 2
+    fi
     total="$(grep -c . "$jobfile" 2>/dev/null || echo 0)"
     tmpd="$(mktemp -d /tmp/wg_pj.XXXXXX)"
     cp "$jobfile" "$tmpd/cur"
@@ -448,8 +465,9 @@ parallel_jobs() {
         return 0
     fi
     if [ "$total" -gt 0 ] && [ "$ok" -eq 0 ] && ! check_session 2>/dev/null; then
+        stress_abort=1
         wg_capture_forensics "session-lost"
-        test_fail "$label" "0/$total succeeded — session lost (re-auth failed); see test-results/logs/stress.log"
+        test_fail "$label" "0/$total succeeded — dashboard $(wg_container_liveness); see test-results/logs/stress.log"
         return 2
     fi
     test_fail "$label" "$ok/$total succeeded (expected $total); see test-results/logs/stress.log"
@@ -840,7 +858,17 @@ for i in $(seq 1 "$STRESS_TUNNEL_CONFIGS"); do
 done
 if [ "${#tunnel_cfgs[@]}" -gt 0 ]; then
     test_pass "wg-tcp-tunnel stress configs — ${#tunnel_cfgs[@]}"
+    tunnel_deadline=$((SECONDS + ${STRESS_TUNNEL_TIMEOUT:-600}))
     for tr in $(seq 1 "$STRESS_TUNNEL_ROUNDS"); do
+        if [ "${stress_abort:-0}" = 1 ]; then
+            break
+        fi
+        if [ "$SECONDS" -ge "$tunnel_deadline" ]; then
+            stress_abort=1
+            wg_capture_forensics "tunnel-phase-timeout"
+            test_fail "wg-tcp-tunnel stress" "phase exceeded ${STRESS_TUNNEL_TIMEOUT:-600}s ($(wg_container_liveness))"
+            break
+        fi
         jf="$(mktemp /tmp/wg_tun.XXXXXX)"; : > "$jf"
         ti=0
         for cfg in "${tunnel_cfgs[@]}"; do
@@ -854,15 +882,19 @@ if [ "${#tunnel_cfgs[@]}" -gt 0 ]; then
         rm -f "$jf"
     done
 
-    jf="$(mktemp /tmp/wg_tunstorm.XXXXXX)"; : > "$jf"
-    half=$(( STRESS_READ_STORM / 2 )); [ "$half" -lt 2 ] && half=2
-    gen_repeat "$half" GET "/api/wgtcptunnel/status" "" >> "$jf"
-    gen_repeat "$half" GET "/api/wgtcptunnel/routes" "" >> "$jf"
-    parallel_jobs "Tunnel parallel status/routes storm" http "$jf"
-    rm -f "$jf"
+    if [ "${stress_abort:-0}" != 1 ]; then
+        jf="$(mktemp /tmp/wg_tunstorm.XXXXXX)"; : > "$jf"
+        half=$(( STRESS_READ_STORM / 2 )); [ "$half" -lt 2 ] && half=2
+        gen_repeat "$half" GET "/api/wgtcptunnel/status" "" >> "$jf"
+        gen_repeat "$half" GET "/api/wgtcptunnel/routes" "" >> "$jf"
+        parallel_jobs "Tunnel parallel status/routes storm" http "$jf"
+        rm -f "$jf"
+    fi
 
-    for cfg in "${tunnel_cfgs[@]}"; do delete_config "$cfg"; done
-    test_pass "wg-tcp-tunnel stress cleanup — ${#tunnel_cfgs[@]} configs"
+    if [ "${stress_abort:-0}" != 1 ]; then
+        for cfg in "${tunnel_cfgs[@]}"; do delete_config "$cfg"; done
+        test_pass "wg-tcp-tunnel stress cleanup — ${#tunnel_cfgs[@]} configs"
+    fi
 else
     test_skip "wg-tcp-tunnel stress" "could not create tunnel test configs"
 fi
@@ -875,14 +907,24 @@ pool_endpoints=(
     "processPool/bulkPeerEncryption" "processPool/bulkUsageAnalysis"
     "processPool/bulkQrGeneration" "processPool/performanceTest"
 )
-for ep in "${pool_endpoints[@]}"; do
-    jf="$(mktemp /tmp/wg_pool.XXXXXX)"
-    gen_repeat "$STRESS_CONCURRENCY" POST "/api/${ep}" "{}" > "$jf"
-    parallel_jobs "Pool stress POST /${ep}" http "$jf"
-    rm -f "$jf"
-done
+if [ "${stress_abort:-0}" != 1 ]; then
+    for ep in "${pool_endpoints[@]}"; do
+        jf="$(mktemp /tmp/wg_pool.XXXXXX)"
+        gen_repeat "$STRESS_CONCURRENCY" POST "/api/${ep}" "{}" > "$jf"
+        parallel_jobs "Pool stress POST /${ep}" http "$jf"
+        rm -f "$jf"
+    done
+fi
 
 # ── Post-stress recovery (strict) ────────────────────────────────────────────
+if [ "${stress_abort:-0}" = 1 ]; then
+    _frozen="$(wg_container_liveness)"
+    test_fail "Post-stress health endpoint" "dashboard frozen earlier in suite (${_frozen})"
+    test_fail "Post-stress session still valid" "skipped: dashboard frozen (${_frozen})"
+    test_fail "Post-stress create configuration" "skipped: dashboard frozen (${_frozen})"
+    finish_suite "Stress / Load"
+    exit 1
+fi
 read_storm "Post-churn read storm" "$STRESS_READ_STORM"
 
 rate_reserve 6   # recovery: health + session + create + delete

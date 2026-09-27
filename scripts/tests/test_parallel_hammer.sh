@@ -508,11 +508,21 @@ done
 if [ "$_ph_post_ok" -eq 1 ]; then
     test_pass "Post-hammer health endpoint"
 else
+    _ph_kind="$(wg_container_liveness)"
     compose_capture_debug_logs "post_hammer_health" 2>/dev/null || true
-    test_fail "Post-hammer health endpoint" "$(_ctx)"
+    wg_capture_forensics "post-hammer-health" || true
+    test_fail "Post-hammer health endpoint" "dashboard ${_ph_kind}; $(_ctx)"
 fi
 
 # ── Post-hammer recovery: can we still create/delete? ────────────────────────
+# A frozen event loop will not recover in a few retries; don't sit on 10s
+# connection timeouts for auth and a create when the process is already wedged.
+if [ "${_ph_post_ok:-0}" -ne 1 ]; then
+    _ph_kind="$(wg_container_liveness)"
+    test_fail "Post-hammer recovery auth" "skipped: dashboard ${_ph_kind}"
+    test_fail "Post-hammer create configuration" "skipped: dashboard ${_ph_kind}"
+    _ph_auth_ok=0
+else
 _ph_auth_ok=0
 for _ph_try in 1 2 3; do
     if ensure_session 2>/dev/null || authenticate 2>/dev/null; then
@@ -524,7 +534,8 @@ for _ph_try in 1 2 3; do
 done
 if [ "$_ph_auth_ok" -ne 1 ]; then
     compose_capture_debug_logs "post_hammer_recovery" 2>/dev/null || true
-    test_fail "Post-hammer recovery auth" "could not authenticate — server may be crashed"
+    wg_capture_forensics "post-hammer-recovery" || true
+    test_fail "Post-hammer recovery auth" "could not authenticate — dashboard $(wg_container_liveness)"
 fi
 recovery_cfg="PH_recover_$(date +%s | cut -c6-)"
 api POST "/api/addConfiguration" \
@@ -534,6 +545,7 @@ if assert_ok "Post-hammer create configuration"; then
     if assert_ok "Post-hammer delete configuration"; then
         :
     fi
+fi
 fi
 
 # ── Final verdict ────────────────────────────────────────────────────────────
