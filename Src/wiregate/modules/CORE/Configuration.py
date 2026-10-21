@@ -252,7 +252,7 @@ class Configuration:
         return open(self.configPath, 'r').read()
 
     async def updateRawConfigurationFile(self, newRawConfiguration):
-        backupStatus, backup = self.backupConfigurationFile()
+        backupStatus, backup = await self.backupConfigurationFile()
         if not backupStatus:
             # Extract error message if available
             error_msg = backup.get('error', 'Cannot create backup') if isinstance(backup, dict) else 'Cannot create backup'
@@ -1924,8 +1924,28 @@ class Configuration:
         # CPS stats require async context - return empty in sync context
         return {}
 
-    def backupConfigurationFile(self):
-        """Enhanced backup method that includes all iptables scripts with organized directory structure"""
+    async def backupConfigurationFile(self):
+        """Enhanced backup method that includes all iptables scripts with organized directory structure.
+
+        The database manager's pooled connections are bound to the running event
+        loop, so ``dump_database()`` must run here instead of in a worker thread
+        with a fresh loop.  Driving asyncpg from another loop corrupts the pool
+        ("another operation is in progress") and can freeze the dashboard under
+        concurrent hammer load.  Only blocking file I/O is offloaded.
+        """
+        try:
+            database_lines = []
+            async for line in self.db.dump_database():
+                database_lines.append(line)
+        except Exception as e:
+            error_msg = f"Failed to dump database: {str(e)}"
+            logger.error(error_msg, exc_info=True)
+            return False, {"error": error_msg}
+
+        return await asyncio.to_thread(self._backupConfigurationFiles, database_lines)
+
+    def _backupConfigurationFiles(self, database_lines):
+        """Write the config, pre-dumped database and iptables backups (blocking file I/O)."""
         try:
             # Generate timestamp for backup files
             time_str = datetime.now().strftime("%Y%m%d%H%M%S")
@@ -1948,49 +1968,13 @@ class Configuration:
 
             # Backup database
             try:
-                # self.db.dump_database() returns an async generator, so we need to handle it properly
-                # Since this is a sync method, we'll use asyncio to run the async generator
-                import asyncio
-                
-                async def collect_database_lines():
-                    """Collect all lines from the async generator"""
-                    lines = []
-                    async_gen = self.db.dump_database()
-                    async for line in async_gen:
-                        lines.append(line)
-                    return lines
-                
-                # Get or create event loop
-                try:
-                    loop = asyncio.get_event_loop()
-                except RuntimeError:
-                    loop = asyncio.new_event_loop()
-                    asyncio.set_event_loop(loop)
-                
-                # Collect all database lines
-                if loop.is_running():
-                    # We're in an async context, need to handle differently
-                    # Create a task and wait for it
-                    import concurrent.futures
-                    with concurrent.futures.ThreadPoolExecutor() as executor:
-                        future = executor.submit(
-                            lambda: asyncio.run(collect_database_lines())
-                        )
-                        lines = future.result()
-                else:
-                    lines = loop.run_until_complete(collect_database_lines())
-                
-                # Write all lines to backup file
+                # Write all lines from the database dump taken on the event loop
                 with open(backup_paths['redis_file'], 'w+') as f:
-                    for l in lines:
-                        f.write(l + "\n")
+                    for line in database_lines:
+                        f.write(line + "\n")
             except (OSError, IOError) as e:
                 error_msg = f"Failed to write database backup file: {str(e)}"
                 logger.error(error_msg)
-                return False, {"error": error_msg}
-            except Exception as e:
-                error_msg = f"Failed to dump database: {str(e)}"
-                logger.error(error_msg, exc_info=True)
                 return False, {"error": error_msg}
 
             # Backup all iptables scripts if they exist
@@ -2115,10 +2099,10 @@ class Configuration:
             return False
 
         # Backup current state before restore
-        # Note: backupConfigurationFile() is sync but uses async operations internally
-        # It handles the async operations itself, so we can call it directly
+        # backupConfigurationFile() dumps the database on this event loop and
+        # offloads only file I/O, so it is safe to await directly.
         try:
-            backup_success, _ = self.backupConfigurationFile()
+            backup_success, _ = await self.backupConfigurationFile()
             if not backup_success:
                 logger.warning(f"Failed to create backup before restore, continuing anyway")
         except Exception as e:
