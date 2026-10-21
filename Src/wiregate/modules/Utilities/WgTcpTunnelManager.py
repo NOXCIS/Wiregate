@@ -793,6 +793,11 @@ class WgTcpTunnelManager:
                 return {'success': False, 'error': f'TLS CA file not found: {tls_ca_path}'}
             # Note: If no cert/key paths provided, server will check standard locations or auto-generate
         
+        # In-memory route/server bookkeeping and the wg-tcp-tunnel process
+        # lifecycle happen under the lock; the asyncpg persist happens AFTER
+        # the lock is released.  Awaiting while holding a threading.Lock would
+        # freeze the whole uvicorn event loop the moment a second request
+        # (status/routes/enable/disable) blocks on the same lock.
         with self._lock:
             # Check if this config already has a route
             old_tcp_port = None
@@ -824,67 +829,59 @@ class WgTcpTunnelManager:
                 self._servers[config_name] = server
                 
                 if result.get('success'):
-                    actual_cert_path = server.tls_cert_path
-                    actual_key_path = server.tls_key_path
-                    actual_ca_path = server.tls_ca_path
-                    
-                    await self._save_route_to_db(
-                        config_name, tcp_port, wireguard_port,
-                        use_websocket, max_connections, max_queue_size,
-                        use_tls, actual_cert_path, actual_key_path, actual_ca_path,
-                        thread_count, cpu_affinity, server.bind_address
-                    )
                     logger.info(f"Added route to shared TCP tunnel: {config_name} on port {tcp_port} -> UDP {wireguard_port} (total routes: {len(udp_ports)})")
                     
                     # Add routing mode info to result
                     result['routing_enabled'] = server.routing_enabled
                     result['udp_ports'] = udp_ports
-                
-                return result
-            
-            # Create new server for this TCP port
-            server = WgTcpTunnelServer(
-                tcp_port, wireguard_port,
-                max_connections=max_connections,
-                max_queue_size=max_queue_size,
-                use_websocket=use_websocket,
-                use_tls=use_tls,
-                tls_cert_path=tls_cert_path,
-                tls_key_path=tls_key_path,
-                tls_ca_path=tls_ca_path,
-                config_name=config_name,
-                udp_ports=udp_ports,
-                thread_count=thread_count,
-                cpu_affinity=cpu_affinity,
-                bind_address=bind_address
-            )
-            
-            # Track by both TCP port and config name
-            self._servers_by_port[tcp_port] = server
-            self._servers[config_name] = server
-            
-            result = server.start()
-            
-            if result.get('success'):
-                # Save route with all settings to database for persistence
-                # Use the server's actual paths (which may have been auto-generated)
-                actual_cert_path = server.tls_cert_path
-                actual_key_path = server.tls_key_path
-                actual_ca_path = server.tls_ca_path
-                
-                await self._save_route_to_db(
-                    config_name, tcp_port, wireguard_port,
-                    use_websocket, max_connections, max_queue_size,
-                    use_tls, actual_cert_path, actual_key_path, actual_ca_path,
-                    thread_count, cpu_affinity, bind_address
+            else:
+                # Create new server for this TCP port
+                server = WgTcpTunnelServer(
+                    tcp_port, wireguard_port,
+                    max_connections=max_connections,
+                    max_queue_size=max_queue_size,
+                    use_websocket=use_websocket,
+                    use_tls=use_tls,
+                    tls_cert_path=tls_cert_path,
+                    tls_key_path=tls_key_path,
+                    tls_ca_path=tls_ca_path,
+                    config_name=config_name,
+                    udp_ports=udp_ports,
+                    thread_count=thread_count,
+                    cpu_affinity=cpu_affinity,
+                    bind_address=bind_address
                 )
-                logger.info(f"Saved TCP tunnel route to database: {config_name} (TLS: {use_tls}, cert: {actual_cert_path})")
                 
-                # Add routing mode info to result
-                result['routing_enabled'] = server.routing_enabled
-                result['udp_ports'] = udp_ports
+                # Track by both TCP port and config name
+                self._servers_by_port[tcp_port] = server
+                self._servers[config_name] = server
+                
+                result = server.start()
+                
+                if result.get('success'):
+                    logger.info(f"Saved TCP tunnel route to database: {config_name} (TLS: {use_tls}, cert: {server.tls_cert_path})")
+                    
+                    # Add routing mode info to result
+                    result['routing_enabled'] = server.routing_enabled
+                    result['udp_ports'] = udp_ports
             
-            return result
+            persist = result.get('success', False)
+            # Use the server's actual paths (which may have been auto-generated)
+            actual_cert_path = server.tls_cert_path
+            actual_key_path = server.tls_key_path
+            actual_ca_path = server.tls_ca_path
+            persist_bind = server.bind_address
+
+        if persist:
+            # Best-effort persistence — must not run while holding the lock.
+            await self._save_route_to_db(
+                config_name, tcp_port, wireguard_port,
+                use_websocket, max_connections, max_queue_size,
+                use_tls, actual_cert_path, actual_key_path, actual_ca_path,
+                thread_count, cpu_affinity, persist_bind
+            )
+        
+        return result
     
     async def disable(self, config_name: str) -> Dict[str, Any]:
         """
@@ -901,40 +898,40 @@ class WgTcpTunnelManager:
         """
         with self._lock:
             if config_name not in self._routes:
-                await self._delete_route_from_db(config_name)
-                return {'success': True, 'message': 'No route configured'}
-            
-            # Get the TCP port before removing the route
-            route = self._routes.pop(config_name)
-            tcp_port = route.tcp_port
-            
-            # Remove from legacy mapping
-            self._servers.pop(config_name, None)
-            
-            # Delete from database
-            await self._delete_route_from_db(config_name)
-            
-            # Check if other routes still use this TCP port
-            remaining_routes = self._get_routes_for_port(tcp_port)
-            
-            if remaining_routes:
-                # Other configs still use this port - update the shared server
-                udp_ports = [r.wireguard_port for r in remaining_routes]
-                if tcp_port in self._servers_by_port:
-                    server = self._servers_by_port[tcp_port]
-                    result = server.update_udp_ports(udp_ports)
-                    logger.info(f"Updated shared server on port {tcp_port}: removed {config_name}, {len(remaining_routes)} routes remaining")
-                    return result
-                return {'success': True, 'message': f'Route removed, {len(remaining_routes)} routes remaining on port {tcp_port}'}
-            
-            # No routes left for this port - stop and remove the server
-            if tcp_port in self._servers_by_port:
-                server = self._servers_by_port.pop(tcp_port)
-                result = server.stop()
-                logger.info(f"Stopped TCP tunnel server on port {tcp_port}: no routes remaining")
-                return result
-            
-            return {'success': True, 'message': 'Route removed'}
+                result = {'success': True, 'message': 'No route configured'}
+            else:
+                # Get the TCP port before removing the route
+                route = self._routes.pop(config_name)
+                tcp_port = route.tcp_port
+                
+                # Remove from legacy mapping
+                self._servers.pop(config_name, None)
+                
+                # Check if other routes still use this TCP port
+                remaining_routes = self._get_routes_for_port(tcp_port)
+                
+                if remaining_routes:
+                    # Other configs still use this port - update the shared server
+                    udp_ports = [r.wireguard_port for r in remaining_routes]
+                    if tcp_port in self._servers_by_port:
+                        server = self._servers_by_port[tcp_port]
+                        result = server.update_udp_ports(udp_ports)
+                        logger.info(f"Updated shared server on port {tcp_port}: removed {config_name}, {len(remaining_routes)} routes remaining")
+                    else:
+                        result = {'success': True, 'message': f'Route removed, {len(remaining_routes)} routes remaining on port {tcp_port}'}
+                else:
+                    # No routes left for this port - stop and remove the server
+                    if tcp_port in self._servers_by_port:
+                        server = self._servers_by_port.pop(tcp_port)
+                        result = server.stop()
+                        logger.info(f"Stopped TCP tunnel server on port {tcp_port}: no routes remaining")
+                    else:
+                        result = {'success': True, 'message': 'Route removed'}
+
+        # Best-effort persistence — asyncpg I/O must not run while holding the
+        # threading.Lock (awaiting there freezes the uvicorn event loop).
+        await self._delete_route_from_db(config_name)
+        return result
     
     def get_status(self, config_name: Optional[str] = None) -> Dict[str, Any]:
         """
@@ -965,65 +962,69 @@ class WgTcpTunnelManager:
     
     async def get_routes(self) -> List[Dict[str, Any]]:
         """Get all configured routes (async — DB read must stay on the uvicorn loop)"""
+        # Snapshot the in-memory state under the lock; the asyncpg read happens
+        # after the lock is released (awaiting inside a threading.Lock freezes
+        # the event loop when a concurrent request contends on the lock).
         with self._lock:
-            routes = []
+            snapshot = [
+                (route, self._servers_by_port.get(route.tcp_port),
+                 [r.config_name for r in self._get_routes_for_port(route.tcp_port)])
+                for route in self._routes.values()
+            ]
+
+        # Get route settings from database to ensure we have individual route settings
+        db_routes = {}
+        try:
+            db = await self._get_db()
+            if db and hasattr(db, 'get_all_wgtcptunnel_routes'):
+                method = db.get_all_wgtcptunnel_routes
+                import inspect
+                if inspect.iscoroutinefunction(method):
+                    db_route_list = await method()
+                else:
+                    db_route_list = method()
+                
+                # Create a dict keyed by config_name for quick lookup
+                for db_route in db_route_list:
+                    db_routes[db_route['config_name']] = db_route
+        except Exception as e:
+            logger.warning(f"Failed to get route settings from database: {e}")
+        
+        routes = []
+        for route, server, shared_configs in snapshot:
+            # Get transport settings - prefer database settings for individual route,
+            # fall back to server settings
+            use_websocket = False
+            use_tls = False
+            running = False
+            routing_enabled = False
             
-            # Get route settings from database to ensure we have individual route settings
-            db_routes = {}
-            try:
-                db = await self._get_db()
-                if db and hasattr(db, 'get_all_wgtcptunnel_routes'):
-                    method = db.get_all_wgtcptunnel_routes
-                    import inspect
-                    if inspect.iscoroutinefunction(method):
-                        db_route_list = await method()
-                    else:
-                        db_route_list = method()
-                    
-                    # Create a dict keyed by config_name for quick lookup
-                    for db_route in db_route_list:
-                        db_routes[db_route['config_name']] = db_route
-            except Exception as e:
-                logger.warning(f"Failed to get route settings from database: {e}")
+            # Try to get settings from database first (route-specific)
+            if route.config_name in db_routes:
+                db_route = db_routes[route.config_name]
+                use_websocket = bool(db_route.get('use_websocket', 0))
+                use_tls = bool(db_route.get('use_tls', 0))
+            elif server:
+                # Fall back to server settings
+                use_websocket = bool(getattr(server, 'use_websocket', False))
+                use_tls = bool(getattr(server, 'use_tls', False))
             
-            for route in self._routes.values():
-                tcp_port = route.tcp_port
-                server = self._servers_by_port.get(tcp_port)
-                shared_configs = [r.config_name for r in self._get_routes_for_port(tcp_port)]
-                
-                # Get transport settings - prefer database settings for individual route,
-                # fall back to server settings
-                use_websocket = False
-                use_tls = False
-                running = False
-                routing_enabled = False
-                
-                # Try to get settings from database first (route-specific)
-                if route.config_name in db_routes:
-                    db_route = db_routes[route.config_name]
-                    use_websocket = bool(db_route.get('use_websocket', 0))
-                    use_tls = bool(db_route.get('use_tls', 0))
-                elif server:
-                    # Fall back to server settings
-                    use_websocket = bool(getattr(server, 'use_websocket', False))
-                    use_tls = bool(getattr(server, 'use_tls', False))
-                
-                # Get running status from server
-                if server:
-                    running = bool(getattr(server, 'is_running', False))
-                    routing_enabled = bool(getattr(server, 'routing_enabled', False))
-                
-                routes.append({
-                    'config_name': route.config_name,
-                    'tcp_port': route.tcp_port,
-                    'wireguard_port': route.wireguard_port,
-                    'running': running,
-                    'routing_enabled': routing_enabled,
-                    'shared_with': [c for c in shared_configs if c != route.config_name],
-                    'use_websocket': use_websocket,
-                    'use_tls': use_tls
-                })
-            return routes
+            # Get running status from server
+            if server:
+                running = bool(getattr(server, 'is_running', False))
+                routing_enabled = bool(getattr(server, 'routing_enabled', False))
+            
+            routes.append({
+                'config_name': route.config_name,
+                'tcp_port': route.tcp_port,
+                'wireguard_port': route.wireguard_port,
+                'running': running,
+                'routing_enabled': routing_enabled,
+                'shared_with': [c for c in shared_configs if c != route.config_name],
+                'use_websocket': use_websocket,
+                'use_tls': use_tls
+            })
+        return routes
     
     def get_route(self, config_name: str) -> Optional[WgTcpTunnelRoute]:
         """Get the route for a specific configuration"""

@@ -9,6 +9,7 @@
 # See Docs/CI.md for the local-script mapping.
 
 stages:
+  - preflight
   - security
   - lint
   - build
@@ -25,8 +26,10 @@ variables:
   WG_CI_EXECUTOR: "shell"
   WG_COMPOSE_CI_FILE: "docker-compose.ci.yml"
   WG_TEARDOWN: "1"
-  CARGO_HOME: "${CI_PROJECT_DIR}/.cargo"
-  RUSTUP_HOME: "${CI_PROJECT_DIR}/.rustup"
+  # Shared per-runner Rust toolchain root, OUTSIDE the runner builds volume —
+  # resolved by .gitlab/ci/rust-env.sh. Project-local homes re-downloaded a
+  # full toolchain every pipeline and filled the host disk (ENOSPC wipeouts).
+  WG_CI_RUST_ROOT: "/opt/wg-ci/rust"
 
 # ── Reusable rule fragments ──────────────────────────────────────────────────
 .mr_or_main: &mr_or_main
@@ -74,8 +77,28 @@ variables:
 # later job's `git checkout` fails with "Permission denied" removing them.
 # This hook runs before get_sources on EVERY job to reset ownership.
 default:
+  # Auto-retry INFRASTRUCTURE deaths only — a host freeze mid-trace surfaces
+  # as runner_system_failure (no_updates_running); jobs swept while stuck in
+  # pending surface as stuck_or_timeout_failure. Genuine test/script failures
+  # are never retried.
+  retry:
+    max: 1
+    when:
+      - runner_system_failure
+      - stuck_or_timeout_failure
   hooks:
     pre_get_sources_script: *fix_tree_pre_get_sources
+  # Forensic heartbeat after EVERY job (best-effort): captures host state so
+  # the next runner wedge leaves evidence instead of a silent trace cutoff.
+  after_script:
+    - |
+      echo "=== CI forensic heartbeat (best-effort) ==="
+      df -h . 2>&1 | tail -n 5 || true
+      free -h 2>&1 | tail -n 4 || true
+      dmesg 2>&1 | tail -n 20 || true
+      if command -v docker >/dev/null 2>&1; then
+        docker ps -a --format 'table {{.Names}}\t{{.Status}}' 2>&1 | tail -n 15 || true
+      fi
 
 # ── Shared compose base (runs on the self-hosted shell executor) ─────────────
 # The shell executor runs jobs directly on the docker-ci host, so `docker
@@ -119,6 +142,57 @@ default:
     paths:
       - test-results/**/*.json
       - test-results/**/logs/**
+
+# ── preflight: refuse to start on a nearly-full runner build volume ──────────
+# Disk-full (ENOSPC) killed three consecutive nightlies (Aug 20-22, 2026):
+# every job died inside the runner's own get_sources step before executing a
+# single project line. This gate checks the filesystem holding the workspace
+# and fails FAST with one clear signal instead of burning the pipeline.
+# Jobs with explicit `needs:` list it as their first dependency; stage-ordered
+# jobs are gated automatically by the preflight stage.
+preflight:disk:
+  stage: preflight
+  tags:
+    - docker
+  rules: *mr_or_main_push
+  timeout: 5m
+  variables:
+    WG_CI_DISK_THRESHOLD: "90"
+  script:
+    - |
+      echo "=== Runner host health gate ==="
+      df -h .
+      free -h || true
+      usage="$(df -Pk . | awk 'NR==2 {gsub("%",""); print $5}')"
+      threshold="${WG_CI_DISK_THRESHOLD:-90}"
+      echo "Build volume usage: ${usage:-?}% (fail threshold: ${threshold}%)"
+      case "${usage:-100}" in
+        ''|*[!0-9]*)
+          echo "WARN: could not parse disk usage — continuing" ;;
+        *)
+          if [ "$usage" -ge 75 ]; then
+            echo "Build volume ${usage}% full — pruning dangling images and stale build cache"
+            if [ -n "${CI_PROJECT_DIR:-}" ]; then
+              builds_root="$(cd "${CI_PROJECT_DIR}/../../../.." 2>/dev/null && pwd || true)"
+              if [ -n "$builds_root" ] && [ -d "$builds_root" ]; then
+                echo "=== largest entries under ${builds_root} ==="
+                du -xhd 1 "$builds_root" 2>/dev/null | sort -h | tail -n 8 || true
+              fi
+            fi
+            if command -v docker >/dev/null 2>&1; then
+              docker image prune -f || true
+              docker builder prune -f --filter until=24h || true
+            fi
+            usage="$(df -Pk . | awk 'NR==2 {gsub("%",""); print $5}')"
+            echo "Build volume usage after prune: ${usage:-?}%"
+          fi
+          if [ "$usage" -ge "$threshold" ]; then
+            echo "FAIL: build volume ${usage}% full (>= ${threshold}%)." >&2
+            echo "Free space on the runner host before re-running:" >&2
+            echo "  purge builds/*, caches and docker layers; see CI runbook." >&2
+            exit 1
+          fi ;;
+      esac
 
 # ── pre — none (workspace hygiene is in .docker_shell before_script) ─────────
 
@@ -421,16 +495,9 @@ lint:rust-fmt:
   resource_group: docker-ci-host-$CI_RUNNER_ID
   rules: *mr_or_main_push
   timeout: 20m
-  cache:
-    key: "rust-${CI_COMMIT_REF_SLUG}"
-    paths:
-      - .cargo/
-      - .rustup/
-    policy: pull
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
-    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | RUSTUP_INIT_SKIP_PATH_CHECK=yes sh -s -- -y --no-modify-path --default-toolchain stable
-    - export PATH="${CARGO_HOME}/bin:${PATH}"
+    - . .gitlab/ci/rust-env.sh
     - ( cd Src/rust && rustup show && rustup component add rustfmt )
   script:
     - export PATH="${CARGO_HOME}/bin:${PATH}"
@@ -443,17 +510,16 @@ lint:rust-clippy:
   resource_group: docker-ci-host-$CI_RUNNER_ID
   rules: *mr_or_main_push
   timeout: 45m
+  # Toolchain homes live outside the build dir (.gitlab/ci/rust-env.sh) —
+  # only the incremental target dir stays cached.
   cache:
     key: "rust-${CI_COMMIT_REF_SLUG}"
     paths:
-      - .cargo/
-      - .rustup/
       - Src/rust/target/
     policy: pull-push
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
-    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | RUSTUP_INIT_SKIP_PATH_CHECK=yes sh -s -- -y --no-modify-path --default-toolchain stable
-    - export PATH="${CARGO_HOME}/bin:${PATH}"
+    - . .gitlab/ci/rust-env.sh
     - ( cd Src/rust && rustup show && rustup component add clippy )
   script:
     - export PATH="${CARGO_HOME}/bin:${PATH}"
@@ -473,24 +539,25 @@ build:docker:
 # ── test-unit ────────────────────────────────────────────────────────────────
 test-unit:rust:
   stage: test-unit
-  needs: []
+  needs:
+    - job: preflight:disk
+      artifacts: false
   tags:
     - docker
   resource_group: docker-ci-host-$CI_RUNNER_ID
   rules: *mr_or_main_push
   timeout: 45m
+  # Toolchain homes live outside the build dir (.gitlab/ci/rust-env.sh) —
+  # only the incremental target dir stays cached.
   cache:
     key: "rust-${CI_COMMIT_REF_SLUG}"
     paths:
-      - .cargo/
-      - .rustup/
       - Src/rust/target/
     policy: pull-push
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
     - sh .gitlab/ci/docker-setup.sh
-    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | RUSTUP_INIT_SKIP_PATH_CHECK=yes sh -s -- -y --no-modify-path --default-toolchain stable
-    - export PATH="${CARGO_HOME}/bin:${PATH}"
+    - . .gitlab/ci/rust-env.sh
     - chmod +x scripts/tests/test_rust.sh
   script:
     - export PATH="${CARGO_HOME}/bin:${PATH}"
@@ -506,7 +573,9 @@ test-unit:rust:
 
 test-unit:frontend:
   stage: test-unit
-  needs: []
+  needs:
+    - job: preflight:disk
+      artifacts: false
   tags:
     - docker
   rules: *mr_or_main_push
@@ -563,7 +632,9 @@ test-unit:frontend:
 # MR test/coverage tabs and a harness suite-JSON for report:aggregate.
 test-unit:python:
   stage: test-unit
-  needs: []
+  needs:
+    - job: preflight:disk
+      artifacts: false
   tags:
     - docker
   rules: *mr_or_main_push
@@ -593,57 +664,51 @@ test-unit:python:
 # ── test-unit: traffic-weir Rust crate (shell runner — Rust installed on host) ──
 test-unit:traffic-weir:
   stage: test-unit
-  needs: []
+  needs:
+    - job: preflight:disk
+      artifacts: false
   tags:
     - docker
   resource_group: docker-ci-host-$CI_RUNNER_ID
   rules: *mr_or_main_push
   timeout: 30m
+  # Toolchain homes live outside the build dir (.gitlab/ci/rust-env.sh) —
+  # only the incremental target dir stays cached.
   cache:
     key: "rust-traffic-weir-${CI_COMMIT_REF_SLUG}"
     paths:
-      - .cargo/
-      - .rustup/
       - Src/rust/target/
     policy: pull-push
-  variables:
-    CARGO_HOME: "${CI_PROJECT_DIR}/.cargo"
-    RUSTUP_HOME: "${CI_PROJECT_DIR}/.rustup"
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
-    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | RUSTUP_INIT_SKIP_PATH_CHECK=yes sh -s -- -y --no-modify-path --default-toolchain stable
-    - export PATH="${CARGO_HOME}/bin:${PATH}"
+    - . .gitlab/ci/rust-env.sh
     - chmod +x scripts/tests/traffic_weir/*.sh
   script:
-    - export PATH="${CARGO_HOME}/bin:${PATH}"
     - bash scripts/tests/traffic_weir/run-all-tests.sh
 
 test-unit:traffic-weir-coverage:
   stage: test-unit
-  needs: []
+  needs:
+    - job: preflight:disk
+      artifacts: false
   tags:
     - docker
   resource_group: docker-ci-host-$CI_RUNNER_ID
   rules: *mr_or_main_push
   timeout: 30m
+  # Toolchain homes live outside the build dir (.gitlab/ci/rust-env.sh) —
+  # only the incremental target dir stays cached.
   cache:
     key: "rust-traffic-weir-${CI_COMMIT_REF_SLUG}"
     paths:
-      - .cargo/
-      - .rustup/
       - Src/rust/target/
     policy: pull-push
-  variables:
-    CARGO_HOME: "${CI_PROJECT_DIR}/.cargo"
-    RUSTUP_HOME: "${CI_PROJECT_DIR}/.rustup"
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
-    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | RUSTUP_INIT_SKIP_PATH_CHECK=yes sh -s -- -y --no-modify-path --default-toolchain stable
-    - export PATH="${CARGO_HOME}/bin:${PATH}"
+    - . .gitlab/ci/rust-env.sh
     - cargo install cargo-llvm-cov 2>/dev/null || true
     - chmod +x scripts/tests/traffic_weir/*.sh
   script:
-    - export PATH="${CARGO_HOME}/bin:${PATH}"
     - bash scripts/tests/traffic_weir/test-coverage.sh
   artifacts:
     when: always
@@ -657,29 +722,26 @@ test-unit:traffic-weir-coverage:
 
 test-unit:traffic-weir-build:
   stage: test-unit
-  needs: []
+  needs:
+    - job: preflight:disk
+      artifacts: false
   tags:
     - docker
   resource_group: docker-ci-host-$CI_RUNNER_ID
   rules: *mr_or_main_push
   timeout: 30m
+  # Toolchain homes live outside the build dir (.gitlab/ci/rust-env.sh) —
+  # only the incremental target dir stays cached.
   cache:
     key: "rust-traffic-weir-${CI_COMMIT_REF_SLUG}"
     paths:
-      - .cargo/
-      - .rustup/
       - Src/rust/target/
     policy: pull-push
-  variables:
-    CARGO_HOME: "${CI_PROJECT_DIR}/.cargo"
-    RUSTUP_HOME: "${CI_PROJECT_DIR}/.rustup"
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
-    - curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | RUSTUP_INIT_SKIP_PATH_CHECK=yes sh -s -- -y --no-modify-path --default-toolchain stable
-    - export PATH="${CARGO_HOME}/bin:${PATH}"
+    - . .gitlab/ci/rust-env.sh
     - chmod +x scripts/tests/traffic_weir/*.sh
   script:
-    - export PATH="${CARGO_HOME}/bin:${PATH}"
     - bash scripts/tests/traffic_weir/build.sh
   artifacts:
     when: always
@@ -699,6 +761,8 @@ test-api:core:
   rules: *mr_or_main_push
   timeout: 3h
   needs:
+    - job: preflight:disk
+      artifacts: false
     - job: build:docker
       optional: true
   script:
@@ -720,6 +784,8 @@ test-api:ratelimit:
   rules: *mr_or_main_push
   timeout: 40m
   needs:
+    - job: preflight:disk
+      artifacts: false
     - job: build:docker
       optional: true
   script:
@@ -740,6 +806,9 @@ test-api:cloudflare:
     - when: manual
   timeout: 40m
   needs:
+    - job: preflight:disk
+      artifacts: false
+      optional: true
     - job: build:docker
       optional: true
   script:
@@ -786,6 +855,8 @@ post-security:pentest:
     - .test_artifacts
   resource_group: docker-ci-host-$CI_RUNNER_ID
   needs:
+    - job: preflight:disk
+      artifacts: false
     - job: test-api:core
       optional: true
   rules: *mr_or_main_push
@@ -814,6 +885,8 @@ benchmark:simple:
   variables:
     MESH_TRAFFIC_VERIFY: "0"
   needs:
+    - job: preflight:disk
+      artifacts: false
     - job: build:docker
       optional: true
   script:
@@ -833,6 +906,8 @@ benchmark:scale:
   variables:
     MESH_TRAFFIC_VERIFY: "0"
   needs:
+    - job: preflight:disk
+      artifacts: false
     - job: build:docker
       optional: true
   script:
@@ -852,6 +927,8 @@ stress:hammer:
   rules: *mr_or_main_push
   timeout: 12h
   needs:
+    - job: preflight:disk
+      artifacts: false
     - job: build:docker
       optional: true
   script:
@@ -869,6 +946,8 @@ stress:mesh:
   variables:
     COMPOSE_PROFILES: mesh
   needs:
+    - job: preflight:disk
+      artifacts: false
     - job: build:docker
       optional: true
   script:
@@ -897,6 +976,8 @@ report:aggregate:
       when: always
   timeout: 20m
   needs:
+    - job: preflight:disk
+      artifacts: false
     - job: test-unit:rust
       optional: true
       artifacts: true

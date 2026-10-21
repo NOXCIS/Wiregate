@@ -742,8 +742,16 @@ compose() {
 compose_up() {
     echo "=== Bringing up live WireGate stack (docker compose) ==="
     [ -n "${DASHBOARD_TYPE:-}" ] && echo "    DASHBOARD_TYPE=${DASHBOARD_TYPE}"
-    # In CI the image was pre-built by build:docker — skip redundant rebuild.
-    if [ -n "${CI:-}" ] && docker images -q wiregate:prod >/dev/null 2>&1; then
+    # In CI the image was pre-built by build:docker earlier in THIS pipeline —
+    # reuse it and skip the redundant rebuild.  Two guards matter:
+    #   - test the -q OUTPUT (the exit code is always 0, so the old check
+    #     never failed and CI never rebuilt);
+    #   - scheduled nightlies run no build:docker job (its rules exclude
+    #     schedule), so they must NOT trust a stale wiregate:prod tag left by
+    #     a previous pipeline — they build here to test current sources.
+    if [ -n "${CI:-}" ] &&
+       [ "${CI_PIPELINE_SOURCE:-}" != "schedule" ] &&
+       [ -n "$(docker images -q wiregate:prod 2>/dev/null)" ]; then
         compose up -d "$@"
     else
         compose up -d --build "$@"
@@ -752,6 +760,103 @@ compose_up() {
         compose_wait_service_healthy "$WG_NODE_B_CONTAINER" 300 || \
             echo -e "${YELLOW}node-b not healthy — mesh cross-node tests may skip/fail.${NC}" >&2
     fi
+}
+
+# wg_container_liveness — one-line classification of a dashboard that stopped
+# answering.  A process that is still "running" while /api/health times out is
+# frozen-but-alive (event loop wedged), not a crash.  OOM and exit are separate.
+wg_container_liveness() {
+    local c="${WIREGATE_CONTAINER:-wiregate}" running status oom
+    if ! docker inspect "$c" >/dev/null 2>&1; then
+        echo "container-missing"
+        return 0
+    fi
+    running="$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null || echo false)"
+    status="$(docker inspect -f '{{.State.Status}}' "$c" 2>/dev/null || echo unknown)"
+    oom="$(docker inspect -f '{{.State.OOMKilled}}' "$c" 2>/dev/null || echo false)"
+    if [ "$oom" = "true" ]; then
+        echo "oom-killed"
+    elif [ "$running" = "true" ] && [ "$status" = "running" ]; then
+        echo "frozen-but-alive"
+    else
+        echo "container-down status=${status}"
+    fi
+}
+
+# wg_capture_forensics [LABEL] — snapshot the wiregate container's dying
+# moments BEFORE any teardown removes the evidence: state/OOMKilled/exit code
+# plus a log tail.  Best-effort: never fails the caller; output lands in
+# $WG_TEST_RESULTS_DIR/logs (picked up by the CI artifacts globs) and mirrors
+# to stderr so the trace carries the headline facts.
+wg_capture_forensics() {
+    local label="${1:-failure}" file dir verdict
+    dir="${WG_TEST_RESULTS_DIR:-${ROOT_DIR:-.}/test-results}/logs"
+    mkdir -p "$dir" 2>/dev/null || return 0
+    verdict="$(wg_container_liveness)"
+    file="${dir}/container-forensics-$(printf '%s' "$label" | tr -c 'A-Za-z0-9._-' '_').log"
+    {
+        echo "=== wiregate container forensics (${label}) — $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="
+        echo "liveness=${verdict}"
+        if docker inspect "${WIREGATE_CONTAINER:-wiregate}" >/dev/null 2>&1; then
+            docker inspect -f 'status={{.State.Status}} running={{.State.Running}} OOMKilled={{.State.OOMKilled}} exitCode={{.State.ExitCode}} startedAt={{.State.StartedAt}}' \
+                "${WIREGATE_CONTAINER:-wiregate}"
+            echo "--- docker logs (tail 200) ---"
+            docker logs --tail 200 "${WIREGATE_CONTAINER:-wiregate}" 2>&1 || true
+        else
+            echo "container ${WIREGATE_CONTAINER:-wiregate} not found (already removed?)"
+            docker ps -a --format '{{.Names}}\t{{.Status}}' 2>/dev/null | grep -i wiregate || true
+        fi
+    } >"$file" 2>&1 || true
+    echo "=== wiregate forensics (${label}) liveness=${verdict} saved → $file ===" >&2
+    tail -n 40 "$file" >&2 2>/dev/null || true
+}
+
+# Background health probe.  Distinguishes a wedged event loop (container still
+# running, health timing out) from a dead container, and writes
+# test-results/logs/health-watchdog.log plus a forensics snapshot the first
+# time the dashboard stays down.  Started once the stack is healthy; stopped
+# by compose_down so the probe cannot outlive the job.
+_wg_health_watch_loop() {
+    local consecutive=0 reported=0 code kind
+    local strikes="${WG_HEALTH_WATCH_STRIKES:-3}"
+    local interval="${WG_HEALTH_WATCH_INTERVAL:-15}"
+    while true; do
+        sleep "$interval" || return 0
+        code="$(curl "${CURL_BASE_OPTS[@]}" --max-time 5 -o /dev/null -w '%{http_code}' \
+            "${TEST_APP_URL}/api/health" 2>/dev/null || echo "000")"
+        if [ "$code" = "200" ]; then
+            consecutive=0
+            reported=0
+            continue
+        fi
+        consecutive=$((consecutive + 1))
+        if [ "$consecutive" -lt "$strikes" ] || [ "$reported" = 1 ]; then
+            continue
+        fi
+        reported=1
+        kind="$(wg_container_liveness)"
+        echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) HTTP ${code} after ${consecutive} misses — ${kind}"
+        wg_capture_forensics "watchdog-${kind}" || true
+    done
+}
+
+wg_health_watch_start() {
+    if [ -n "${WG_HEALTH_WATCH_PID:-}" ] && kill -0 "$WG_HEALTH_WATCH_PID" 2>/dev/null; then
+        return 0
+    fi
+    local dir="${WG_TEST_RESULTS_DIR:-${ROOT_DIR:-.}/test-results}/logs"
+    mkdir -p "$dir" 2>/dev/null || return 0
+    _wg_health_watch_loop >>"${dir}/health-watchdog.log" 2>&1 &
+    WG_HEALTH_WATCH_PID=$!
+    echo "[watchdog] health probe pid=${WG_HEALTH_WATCH_PID} → ${dir}/health-watchdog.log"
+}
+
+wg_health_watch_stop() {
+    if [ -n "${WG_HEALTH_WATCH_PID:-}" ] && kill -0 "$WG_HEALTH_WATCH_PID" 2>/dev/null; then
+        kill "$WG_HEALTH_WATCH_PID" 2>/dev/null || true
+        wait "$WG_HEALTH_WATCH_PID" 2>/dev/null || true
+    fi
+    WG_HEALTH_WATCH_PID=""
 }
 
 # compose_health_wait_seconds [mode] — timeout for compose_wait_healthy after
@@ -780,6 +885,7 @@ compose_wait_healthy() {
             "${TEST_APP_URL}/api/health" 2>/dev/null || echo "000")
         if [ "$code" = "200" ]; then
             echo -e "${GREEN}WireGate is healthy${NC} (after ${waited}s)"
+            wg_health_watch_start
             return 0
         fi
         sleep 2
@@ -796,6 +902,7 @@ compose_wait_healthy() {
     echo "  HTTP $health_code: $health_body" >&2
     echo "--- Recent wiregate service logs ---" >&2
     compose logs --tail 40 wiregate >&2 2>&1 || true
+    wg_capture_forensics "startup-unhealthy"
     return 1
 }
 
@@ -888,6 +995,7 @@ compose_capture_debug_logs() {
 # runner (the stack is left up by default); invoke explicitly or via the
 # WG_TEARDOWN=1 convenience hook in a suite's cleanup.
 compose_down() {
+    wg_health_watch_stop
     echo "Tearing down the live WireGate stack..."
     compose down -v --remove-orphans 2>/dev/null || compose down --remove-orphans 2>/dev/null || true
 }

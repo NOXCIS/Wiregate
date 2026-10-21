@@ -58,6 +58,16 @@ fi
 
 usermod -aG docker gitlab-runner 2>/dev/null || true
 
+# Shared Rust toolchain home used by CI (.gitlab/ci/rust-env.sh). Lives outside
+# the runner builds volume so nightly pipelines cannot fill the disk by
+# re-downloading toolchains into project dirs.
+if id gitlab-runner >/dev/null 2>&1; then
+  install -d -o gitlab-runner -g gitlab-runner \
+    /opt/wg-ci/rust /opt/wg-ci/rust/cargo /opt/wg-ci/rust/rustup
+else
+  echo "WARN: gitlab-runner user missing — create /opt/wg-ci/rust/{cargo,rustup} manually." >&2
+fi
+
 echo "gitlab-runner status:"
 gitlab-runner status || true
 echo "Toolchain:"

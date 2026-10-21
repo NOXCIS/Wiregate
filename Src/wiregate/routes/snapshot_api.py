@@ -129,14 +129,9 @@ async def create_configuration_backup(
         )
     
     try:
-        # backupConfigurationFile is sync but uses async database operations internally
-        # Run it in a thread pool to avoid blocking
-        import asyncio
-        loop = asyncio.get_event_loop()
-        success, backup_info = await loop.run_in_executor(
-            None, 
-            Configurations[configurationName].backupConfigurationFile
-        )
+        # The backup dumps the database on this event loop; it offloads only
+        # blocking file I/O, so it must not be wrapped in run_in_executor.
+        success, backup_info = await Configurations[configurationName].backupConfigurationFile()
         
         if success:
             backups = Configurations[configurationName].getBackups()

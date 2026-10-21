@@ -57,4 +57,10 @@ export STRESS_CONCURRENCY="${STRESS_CONCURRENCY:-40}"      # parallelism: max in
 export ASYNC_BENCH_CONCURRENCY="${ASYNC_BENCH_CONCURRENCY:-1,10,25,50,100}"
 export ASYNC_BENCH_REQUESTS="${ASYNC_BENCH_REQUESTS:-120}"
 
+# Teardown safety net: if run_all_tests.sh dies before installing its own
+# cleanup, the stack must not outlive this job (fixed ports block the next one).
+source scripts/test_helpers.sh
+cleanup() { compose_down; }
+trap cleanup EXIT
+
 bash scripts/tests/run_all_tests.sh

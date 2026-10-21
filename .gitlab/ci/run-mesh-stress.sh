@@ -21,6 +21,11 @@ export WG_TEARDOWN=0
 
 source scripts/test_helpers.sh
 
+# Guarantee teardown even when a mode fails hard under set -e — leftover
+# stacks hold fixed host ports and poison the next job on this slot.
+cleanup() { compose_down; }
+trap cleanup EXIT
+
 # Space-separated modes; override with WG_DASHBOARD_MODES to run a single mode.
 read -r -a MESH_MODES <<< "${WG_DASHBOARD_MODES:-simple scale}"
 

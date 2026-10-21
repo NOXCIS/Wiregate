@@ -22,6 +22,11 @@ export WG_TEARDOWN=1
 # shellcheck source=../../scripts/test_helpers.sh
 source scripts/test_helpers.sh || { echo "FAILED: source test_helpers.sh" >&2; exit 1; }
 
+# Guarantee teardown even on early exits (bring-up/health/auth failures) —
+# leftover stacks hold fixed host ports and poison the next job on this slot.
+cleanup() { compose_down; }
+trap cleanup EXIT
+
 FAILED=0
 
 # ── Single stack bring-up for all suites ─────────────────────────────────────
@@ -72,18 +77,42 @@ bash scripts/tests/run_all_tests.sh || { echo "FAILED: API suites (scale mode)" 
 # Re-authenticate after mode switch may have invalidated session.
 authenticate 2>/dev/null || { echo "Re-auth failed after scale mode" >&2; FAILED=$((FAILED + 1)); }
 
+# A frozen event loop does not recover for later suites on the same stack.
+# Scale mode already recreated the container above; if it is still dead here,
+# multi-client and mesh would only stack curl timeouts.
+dashboard_accepting() {
+    local code
+    code="$(curl "${CURL_BASE_OPTS[@]}" --max-time 5 -o /dev/null -w '%{http_code}' \
+        "${TEST_APP_URL}/api/health" 2>/dev/null || echo "000")"
+    [ "$code" = "200" ]
+}
+
 # ── 4. Multi-client tunnel test ──────────────────────────────────────────────
 echo ""
 echo "========== 4/5  multi-client tunnel test  =========="
 export WG_TEARDOWN=0
 export NO_LIFECYCLE=1
-bash scripts/multi_client_test.sh || { echo "FAILED: multi-client tunnel test" >&2; FAILED=$((FAILED + 1)); }
+if dashboard_accepting; then
+    bash scripts/multi_client_test.sh || { echo "FAILED: multi-client tunnel test" >&2; FAILED=$((FAILED + 1)); }
+else
+    _kind="$(wg_container_liveness)"
+    wg_capture_forensics "skip-multi-client" || true
+    echo "FAILED: multi-client tunnel test (skipped: dashboard ${_kind})" >&2
+    FAILED=$((FAILED + 1))
+fi
 
 # ── 5. Mesh server cross-node test ───────────────────────────────────────────
 echo ""
 echo "========== 5/5  mesh server test  =========="
 export NO_LIFECYCLE=1
-bash scripts/mesh_server_test.sh || { echo "FAILED: mesh server test" >&2; FAILED=$((FAILED + 1)); }
+if dashboard_accepting; then
+    bash scripts/mesh_server_test.sh || { echo "FAILED: mesh server test" >&2; FAILED=$((FAILED + 1)); }
+else
+    _kind="$(wg_container_liveness)"
+    wg_capture_forensics "skip-mesh-server" || true
+    echo "FAILED: mesh server test (skipped: dashboard ${_kind})" >&2
+    FAILED=$((FAILED + 1))
+fi
 
 # NOTE: Performance benchmarks are intentionally NOT run here.  They are slow
 # (~10 min) and timing-sensitive, so they belong in the scheduled/manual
