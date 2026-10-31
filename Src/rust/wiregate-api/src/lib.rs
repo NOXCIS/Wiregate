@@ -588,4 +588,38 @@ mod tests {
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         assert_eq!(json_body(response).await["status"], false);
     }
+
+    /// `Router::nest` strips `/api` before inner layers run, so a path check on
+    /// `request.uri()` silently disabled the limiter outside `TESTING_MODE`.
+    #[tokio::test]
+    async fn rate_limit_counts_requests_inside_nested_api_router() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut settings = Settings::for_tests(directory.path().to_string_lossy().to_string());
+        settings.testing_mode = false;
+        let state = AppState::in_memory(settings).await.unwrap();
+        let router = build_router(state);
+
+        let mut last_status = StatusCode::OK;
+        for _ in 0..11 {
+            let response = router
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/authenticate")
+                        .header("content-type", "application/json")
+                        .body(Body::from(r#"{"username":"attacker","password":"wrong"}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            last_status = response.status();
+        }
+
+        assert_eq!(
+            last_status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "11th unauthenticated request must be rate limited"
+        );
+    }
 }

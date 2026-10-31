@@ -11,7 +11,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::{ConnectInfo, OriginalUri, Request, State};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
@@ -61,6 +61,20 @@ fn is_api(path: &str) -> bool {
     path == "/api" || path.starts_with("/api/")
 }
 
+/// Full request path as routed from the root router.
+///
+/// `Router::nest` strips the mount prefix (`/api`) from `request.uri()` before
+/// the nested router's layers run. Without `OriginalUri` every API request
+/// would look like `/authenticate`, fail [`is_api`], and silently bypass the
+/// limiter in production (`TESTING_MODE=false`).
+fn request_path(request: &Request) -> String {
+    request
+        .extensions()
+        .get::<OriginalUri>()
+        .map(|OriginalUri(uri)| uri.path().to_string())
+        .unwrap_or_else(|| request.uri().path().to_string())
+}
+
 fn is_auth(path: &str) -> bool {
     path.ends_with("/authenticate")
 }
@@ -71,7 +85,7 @@ pub async fn rate_limit_middleware(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let path = request.uri().path().to_string();
+    let path = request_path(&request);
     let identifier = resolved_ip(&request);
     let peer_is_loopback = peer_ip(&request)
         .map(|ip| ip.is_loopback())
