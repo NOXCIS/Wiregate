@@ -4,7 +4,8 @@
 # Wraps the Rust workspace under Src/rust so `cargo test` results are reported
 # through the same JSON/summary framework as the API suites.  Two logical
 # checks are emitted:
-#   1. Portable workspace tests   (cargo test --workspace) — no special perms.
+#   1. Portable workspace tests   (cargo test --workspace, minus the
+#      Linux-GTK desktop crate) — no special perms.
 #   2. traffic-weir linux-tc tests (feature-gated, needs Linux + tc + root or
 #      CAP_NET_ADMIN via Docker).  Skipped when WG_RUST_TC=0.
 #
@@ -49,14 +50,17 @@ if [ ! -f "$RUST_DIR/Cargo.toml" ]; then
 fi
 
 # ── 1. Portable workspace tests ──────────────────────────────────────────────
-echo "[RUST] cargo test --workspace (portable)..."
-if ( cd "$RUST_DIR" && cargo test --workspace --quiet ) >>"$API_LOG" 2>&1; then
+# wiregate-desktop links GTK/WebKitGTK on Linux; those headers are only present
+# in the desktop builder image (package:desktop:linux), so headless CI excludes
+# that crate. Every other workspace member is still covered here.
+echo "[RUST] cargo test --workspace --exclude wiregate-desktop (portable)..."
+if ( cd "$RUST_DIR" && cargo test --workspace --exclude wiregate-desktop --quiet ) >>"$API_LOG" 2>&1; then
     rust_test_counts "$API_LOG"
     test_pass "Rust workspace tests (portable) — ${RUST_PASSED:-?} passed"
 else
     rust_test_counts "$API_LOG"
     test_fail "Rust workspace tests (portable)" \
-        "cargo test --workspace failed (${RUST_PASSED:-?} passed, ${RUST_FAILED:-?} failed); see test-results/logs/rust.log"
+        "cargo test --workspace (excluding wiregate-desktop) failed (${RUST_PASSED:-?} passed, ${RUST_FAILED:-?} failed); see test-results/logs/rust.log"
 fi
 
 # ── 2. traffic-weir linux-tc tests (need CAP_NET_ADMIN) ──────────────────────

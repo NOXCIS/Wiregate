@@ -46,8 +46,10 @@ tc_run_docker() {
             cargo test -p traffic-weir --features linux-tc -- --test-threads=1'
 }
 
-# Portable unit tests (run everywhere).
-run "Unit tests (all crates)"      cargo test --workspace --quiet
+# Portable unit tests (run everywhere). wiregate-desktop needs GTK/WebKitGTK
+# headers on Linux; the desktop binary is built in package:desktop:linux with
+# the GTK builder image, so it is excluded from this headless gate.
+run "Unit tests (all crates)"      cargo test --workspace --exclude wiregate-desktop --quiet
 
 # tc/IFB integration + security suites (Linux + CAP_NET_ADMIN only).
 if [[ "${WG_RUST_TC:-1}" = "0" ]]; then

@@ -386,7 +386,7 @@ codeql:
       codeql database create codeql-rust-db \
         --language=rust \
         --source-root=Src/rust \
-        --command='cargo build --workspace --manifest-path Src/rust/Cargo.toml' \
+        --command='cargo build --workspace --exclude wiregate-desktop --manifest-path Src/rust/Cargo.toml' \
         || { echo "WARNING: CodeQL Rust database creation failed (non-blocking)"; }
       if [ -d codeql-rust-db ]; then
         codeql database analyze codeql-rust-db \
@@ -461,7 +461,10 @@ lint:rust-clippy:
     - ( cd Src/rust && rustup show && rustup component add clippy )
   script:
     - export PATH="${CARGO_HOME}/bin:${PATH}"
-    - cd Src/rust && cargo clippy --workspace --all-targets -- -D warnings
+    # wiregate-desktop links GTK/WebKitGTK (Linux) and needs those headers on
+    # the host; the desktop binary is built in package:desktop:linux with the
+    # GTK/WebKitGTK builder image, so the headless workspace gates skip it.
+    - cd Src/rust && cargo clippy --workspace --exclude wiregate-desktop --all-targets -- -D warnings
 
 # ── build ────────────────────────────────────────────────────────────────────
 build:docker:
@@ -532,11 +535,10 @@ test-unit:frontend:
     - chmod +x scripts/tests/test_frontend.sh
   script:
     - export PATH="${CARGO_HOME}/bin:${PATH}"
-    - |
-      if ! command -v dx >/dev/null 2>&1; then
-        cargo install dioxus-cli --version 0.7.10 --locked
-      fi
-      dx --version
+    # The `dx` bundle is not installed on the headless runner: dioxus-cli links
+    # OpenSSL and the runner has no pkg-config/headers. build:docker compiles
+    # and validates the release WASM bundle in the web-builder stage; without
+    # `dx` the suite still runs the portable UI tests and the wasm32 check.
     - export WG_TEST_RESULTS_DIR="${CI_PROJECT_DIR}/test-results"
     - mkdir -p test-results/logs
     - bash scripts/tests/test_frontend.sh
