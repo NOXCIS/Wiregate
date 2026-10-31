@@ -22,10 +22,7 @@ use crate::session::{constant_time_equal, generate_token, SessionData, SessionHa
 use crate::state::AppState;
 
 fn save_config(state: &AppState) -> Result<(), ApiError> {
-    state
-        .dashboard
-        .save()
-        .map_err(|error| ApiError::internal(error))
+    state.dashboard.save().map_err(ApiError::internal)
 }
 
 pub async fn handshake() -> Json<ApiResponse<Value>> {

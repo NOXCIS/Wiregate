@@ -25,6 +25,12 @@ pub struct Live {
     pub last_event_at: Signal<f64>,
 }
 
+impl Default for Live {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Live {
     pub fn new() -> Self {
         Self {

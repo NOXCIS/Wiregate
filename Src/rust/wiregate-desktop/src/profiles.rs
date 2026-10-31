@@ -213,10 +213,6 @@ impl ProfileBook {
             .map_err(|error| format!("Unable to save {}: {error}", path.display()))
     }
 
-    pub fn get(&self, id: &str) -> Option<&Profile> {
-        self.profiles.iter().find(|profile| profile.id == id)
-    }
-
     pub fn upsert(&mut self, profile: Profile) {
         if let Some(existing) = self
             .profiles

@@ -34,7 +34,7 @@ pub fn SystemStatusWidget() -> Element {
     });
 
     let pushed = (live.system_status)();
-    let data = pushed.or_else(|| (fetched)());
+    let data = pushed.or((fetched)());
 
     let cpu = data
         .as_ref()

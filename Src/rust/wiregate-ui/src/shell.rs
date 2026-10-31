@@ -96,7 +96,6 @@ pub fn Shell() -> Element {
 
     let on_sign_out = {
         let auth_state = auth.clone();
-        let navigator = navigator;
         move |_| {
             let mut auth_state = auth_state.clone();
             spawn(async move {

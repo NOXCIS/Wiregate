@@ -121,8 +121,8 @@ pub fn PeersPage(configuration: String) -> Element {
     let usage_history = use_signal(Vec::<f64>::new);
     let received_history = use_signal(Vec::<f64>::new);
     let sent_history = use_signal(Vec::<f64>::new);
-    let tcp_routes = use_signal(|| Vec::<Value>::new());
-    let cloudflare_routes = use_signal(|| Vec::<Value>::new());
+    let tcp_routes = use_signal(Vec::<Value>::new);
+    let cloudflare_routes = use_signal(Vec::<Value>::new);
 
     // Add peer
     let mut add_open = use_signal(|| false);

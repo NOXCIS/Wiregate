@@ -156,9 +156,7 @@ impl Auth {
             .as_ref()
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        if let Err(error) = self.refresh_dashboard().await {
-            return Err(error);
-        }
+        self.refresh_dashboard().await?;
         if welcome {
             self.state.set(SessionState::Setup);
             Ok(LoginOutcome::Setup)

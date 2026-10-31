@@ -361,7 +361,7 @@ async fn build_routes(state: &AppState) -> Result<Vec<Value>, ApiError> {
             "tcp_port": port,
             "wireguard_port": row_i64(&row, "wireguard_port"),
             "running": running,
-            "routing_enabled": shared.is_empty() == false,
+            "routing_enabled": !shared.is_empty(),
             "shared_with": shared,
             "use_websocket": row_bool(&row, "use_websocket"),
             "use_tls": row_bool(&row, "use_tls"),
@@ -583,7 +583,7 @@ async fn cloudflare_api(
 async fn cloudflare_settings_json(state: &AppState) -> Value {
     let data = load_settings(&state.settings);
     let env_token =
-        (!state.settings.cf_api_token.is_empty()).then(|| state.settings.cf_api_token.as_str());
+        (!state.settings.cf_api_token.is_empty()).then_some(state.settings.cf_api_token.as_str());
     let stored_token = masked(data.get("api_token_enc").and_then(Value::as_str));
     let api_token = if stored_token.is_empty() {
         masked(env_token)

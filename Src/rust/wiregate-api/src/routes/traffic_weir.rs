@@ -85,7 +85,7 @@ pub async fn set_peer_rate_limit(
         .weir
         .apply(wiregate_system::PeerLimitRequest {
             interface: &interface,
-            protocol: &protocol,
+            protocol,
             peer: &peer_id,
             upload_rate: upload,
             download_rate: download,
@@ -305,7 +305,7 @@ pub async fn remove_peer_rate_limit(
     };
     let outcome = state
         .weir
-        .remove(interface, &protocol, &peer_id, &allowed_ip, &scheduler)
+        .remove(interface, protocol, &peer_id, &allowed_ip, &scheduler)
         .await;
     peer.upload_rate_limit = 0;
     peer.download_rate_limit = 0;

@@ -1311,7 +1311,6 @@ fn LdapSection(api: Arc<ApiClient>, config: Value, on_saved: EventHandler<()>) -
 
     let save = {
         let api = api.clone();
-        let payload = payload.clone();
         move |_| {
             let api = api.clone();
             let body = payload();
@@ -1771,7 +1770,6 @@ fn DatabaseSection(api: Arc<ApiClient>) -> Element {
 
     let save = {
         let api = api.clone();
-        let payload = payload.clone();
         move |_| {
             let api = api.clone();
             let body = payload();

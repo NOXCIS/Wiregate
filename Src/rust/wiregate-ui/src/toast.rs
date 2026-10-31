@@ -26,6 +26,12 @@ pub struct Toasts {
     next_id: Signal<u64>,
 }
 
+impl Default for Toasts {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Toasts {
     pub fn new() -> Self {
         Self {

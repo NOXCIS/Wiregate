@@ -106,7 +106,7 @@ fn main() {
 
 #[component]
 fn DesktopApp() -> Element {
-    let mut book = use_signal(ProfileBook::load);
+    let book = use_signal(ProfileBook::load);
     let mut active = use_signal(|| None::<Active>);
     let mut editor = use_signal(|| None::<Draft>);
     let mut delete_target = use_signal(|| None::<Profile>);
@@ -204,11 +204,11 @@ fn DesktopApp() -> Element {
     };
 
     let mut disconnect = move || active.set(None);
-    let mut edit_profile = move |profile: Profile| {
+    let edit_profile = move |profile: Profile| {
         form_error.set(None);
         editor.set(Some(Draft::from_profile(&profile)));
     };
-    let mut ask_delete = move |profile: Profile| delete_target.set(Some(profile));
+    let ask_delete = move |profile: Profile| delete_target.set(Some(profile));
 
     rsx! {
         document::Stylesheet { href: asset!("/assets/desktop.css") }
@@ -445,10 +445,10 @@ fn ProfileEditor(
     let mut ca_path = use_signal(|| initial.ca_cert_path.clone());
     let mut pinned = use_signal(|| initial.pinned_sha256.clone());
     let mut pin_confirmed = use_signal(|| initial.pin_confirmed);
-    let mut probing = use_signal(|| false);
+    let probing = use_signal(|| false);
     let mut api_key = use_signal(String::new);
     let mut remove_api_key = use_signal(|| initial.remove_api_key);
-    let mut local_error = use_signal(|| None::<String>);
+    let local_error = use_signal(|| None::<String>);
     let api_key_saved = initial.api_key_saved;
     let editing = !initial.is_new;
 
@@ -511,8 +511,8 @@ fn ProfileEditor(
 
     let submit = {
         let mut local_error = local_error;
-        let mut pinned = pinned;
-        let mut pin_confirmed = pin_confirmed;
+        let pinned = pinned;
+        let pin_confirmed = pin_confirmed;
         move |_| {
             if !pinned().trim().is_empty() && !pin_confirmed() {
                 local_error.set(Some(

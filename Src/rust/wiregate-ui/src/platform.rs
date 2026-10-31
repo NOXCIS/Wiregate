@@ -208,9 +208,8 @@ mod native {
 
         fn download_bytes(&self, filename: &str, bytes: &[u8], _mime: &str) {
             let mut dialog = rfd::FileDialog::new().set_file_name(filename);
-            if let Some(downloads) = directories::UserDirs::new()
-                .map(|dirs| dirs.download_dir().map(PathBuf::from))
-                .flatten()
+            if let Some(downloads) =
+                directories::UserDirs::new().and_then(|dirs| dirs.download_dir().map(PathBuf::from))
             {
                 dialog = dialog.set_directory(downloads);
             }

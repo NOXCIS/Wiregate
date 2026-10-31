@@ -182,7 +182,7 @@ fn sorted_files(directory: &Path) -> Vec<(String, std::time::SystemTime)> {
             entries
                 .flatten()
                 .filter(|entry| entry.path().is_file())
-                .filter_map(|entry| {
+                .map(|entry| {
                     let name = entry.file_name().to_string_lossy().to_string();
                     let time = entry
                         .metadata()
@@ -191,7 +191,7 @@ fn sorted_files(directory: &Path) -> Vec<(String, std::time::SystemTime)> {
                             metadata.created().or_else(|_| metadata.modified()).ok()
                         })
                         .unwrap_or(std::time::UNIX_EPOCH);
-                    Some((name, time))
+                    (name, time)
                 })
                 .collect::<Vec<_>>()
         })

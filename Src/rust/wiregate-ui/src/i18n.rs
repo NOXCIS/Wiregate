@@ -117,6 +117,12 @@ pub struct I18n {
     pub dictionary: Signal<Value>,
 }
 
+impl Default for I18n {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl I18n {
     pub fn new() -> Self {
         Self {

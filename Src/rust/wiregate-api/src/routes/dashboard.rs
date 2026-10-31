@@ -140,7 +140,7 @@ pub async fn new_dashboard_api_key(
         .auth
         .create_api_key(expired_at)
         .await
-        .map_err(|error| ApiError::internal(error))?;
+        .map_err(ApiError::internal)?;
     let prefix = new_key.chars().take(8).collect::<String>();
     let keys = state.auth.refresh_api_keys().await?;
     let mut payload = Vec::new();

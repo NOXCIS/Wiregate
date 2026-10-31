@@ -25,7 +25,7 @@ pub enum ConfigError {
 
 pub type Result<T> = std::result::Result<T, ConfigError>;
 
-fn default_value<'a>(settings: &'a Settings, section: &str, key: &str) -> Option<String> {
+fn default_value(settings: &Settings, section: &str, key: &str) -> Option<String> {
     let lower = key.to_ascii_lowercase();
     let value = match (section, lower.as_str()) {
         ("Account", "username") => settings.wgd_user.clone(),

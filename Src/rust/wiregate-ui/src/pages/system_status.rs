@@ -210,7 +210,7 @@ pub fn SystemStatusPage() -> Element {
                                                         key: "{index}",
                                                         core_number: index,
                                                         percentage: *value,
-                                                        align: index + 1 > (per_cpu.len() + 1) / 2,
+                                                        align: index + 1 > per_cpu.len().div_ceil(2),
                                                     }
                                                 }
                                             }

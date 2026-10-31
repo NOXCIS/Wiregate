@@ -57,13 +57,6 @@ fn resolved_ip(request: &Request) -> String {
         .unwrap_or_else(|| "unknown".to_string())
 }
 
-fn is_loopback(identifier: &str) -> bool {
-    identifier
-        .parse::<IpAddr>()
-        .map(|ip| ip.is_loopback())
-        .unwrap_or(false)
-}
-
 fn is_api(path: &str) -> bool {
     path == "/api" || path.starts_with("/api/")
 }

@@ -325,7 +325,7 @@ pub async fn update_tor_plugin(
     prefix.push(format!(
         "ClientTransportPlugin {plugin} exec /usr/local/bin/{plugin}\n"
     ));
-    prefix.extend(lines.drain(..));
+    prefix.append(&mut lines);
     let config = prefix.concat();
     if let Err(error) = save_config(&state, config_type, &config, false).await {
         return Json(fail(format!(

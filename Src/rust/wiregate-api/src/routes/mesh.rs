@@ -454,7 +454,7 @@ pub async fn update_connections_bulk(
 }
 
 async fn read_upload(mut multipart: Multipart) -> Result<(String, String), ApiError> {
-    while let Some(field) = multipart
+    if let Some(field) = multipart
         .next_field()
         .await
         .map_err(|error| ApiError::bad_request(error.to_string()))?
@@ -910,7 +910,7 @@ pub async fn apply_mesh(
                 match apply_peer(&state, &config, b, allowed, preshared, keepalive).await {
                     Ok(detail) => modified.push(json!({
                         "config": a_id,
-                        "action": if detail == "peer added" { "add_peer" } else { "add_peer" },
+                        "action": "add_peer",
                         "peer": node_text(b, "name"),
                         "detail": detail,
                     })),

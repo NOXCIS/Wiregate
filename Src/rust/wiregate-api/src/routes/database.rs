@@ -257,8 +257,7 @@ pub async fn test_database_connections(
             endpoint.host,
             endpoint.db.as_str().unwrap_or_default()
         );
-        let result = sqlx::any::install_default_drivers();
-        let _ = result;
+        sqlx::any::install_default_drivers();
         match sqlx::AnyPool::connect(&url).await {
             Ok(pool) => {
                 let ping = sqlx::query::<sqlx::Any>("SELECT 1").execute(&pool).await;

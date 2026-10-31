@@ -200,7 +200,7 @@ pub fn arr(value: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-pub fn string_at<'a>(value: &'a Value, path: &[&str]) -> String {
+pub fn string_at(value: &Value, path: &[&str]) -> String {
     let mut cursor = value;
     for key in path {
         cursor = match cursor.get(*key) {

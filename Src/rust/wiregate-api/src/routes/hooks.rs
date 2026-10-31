@@ -16,7 +16,7 @@ use crate::auth::AuthUser;
 use crate::error::{fail, ok, ApiError};
 use crate::state::AppState;
 
-fn field<'a>(config: &'a wiregate_domain::Configuration, kind: HookKind) -> &'a str {
+fn field(config: &wiregate_domain::Configuration, kind: HookKind) -> &str {
     match kind {
         HookKind::PreUp => &config.pre_up,
         HookKind::PostUp => &config.post_up,
