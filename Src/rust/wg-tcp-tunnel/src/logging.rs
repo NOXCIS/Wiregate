@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 //! Logging bridge. Mirrors `main.cpp:319-330` which maps the `-v`/`-q` counter
 //! pair to Boost.Log trivial severity filters. We apply the same mapping to
 //! `tracing::Level`.

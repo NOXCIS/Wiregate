@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 //! WebSocket helpers on top of `tokio-tungstenite`.
 //!
 //! The C++ implementation emits/accepts **binary** WebSocket messages only,

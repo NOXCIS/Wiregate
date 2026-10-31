@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 //! Server side: TCP listener that forwards framed UDP packets onto a real
 //! UDP socket.
 //!

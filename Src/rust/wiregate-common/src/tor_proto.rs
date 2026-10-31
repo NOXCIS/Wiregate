@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 // Minimal helpers for talking to the Tor control port.
 //
 // Mirrors `escapeTorPassword` in Src/torflux/torflux.go and the control-port

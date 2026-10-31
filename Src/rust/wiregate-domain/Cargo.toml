@@ -1,0 +1,25 @@
+[package]
+name = "wiregate-domain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+wiregate-types = { path = "../wiregate-types" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+regex.workspace = true
+indexmap.workspace = true
+base64.workspace = true
+x25519-dalek.workspace = true
+rand.workspace = true
+sha2.workspace = true
+chrono.workspace = true
+ipnet.workspace = true
+
+[dev-dependencies]
+configparser.workspace = true

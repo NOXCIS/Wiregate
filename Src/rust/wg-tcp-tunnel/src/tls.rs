@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 //! TLS configuration helpers built around `rustls` / `tokio-rustls`.
 //!
 //! Matches the knobs exposed by the C++ CLI:

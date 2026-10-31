@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 //! wg-tcp-tunnel - Rust port of Src/wg-tcp-tunnel (C++ Boost.Asio implementation).
 //!
 //! This crate provides a UDP-over-TCP tunnel compatible on the wire with the

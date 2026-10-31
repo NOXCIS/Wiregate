@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 // BridgeDB fetch + parse, matching `fetchBridges` in Src/torflux/torflux.go.
 //
 // The regex and HTML-entity replacement are preserved so the stdout line

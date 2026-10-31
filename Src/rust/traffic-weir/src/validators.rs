@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 // Input validators for traffic-weir, newtyped so that every tc argv path is
 // compile-time guaranteed to receive a pre-validated value.
 //

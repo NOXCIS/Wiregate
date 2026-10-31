@@ -1,0 +1,27 @@
+[package]
+name = "wiregate-system"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+wiregate-domain = { path = "../wiregate-domain" }
+wiregate-types = { path = "../wiregate-types" }
+anyhow.workspace = true
+libc.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+regex.workspace = true
+sysinfo.workspace = true
+nix.workspace = true
+sevenz-rust.workspace = true
+chrono.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+uuid.workspace = true

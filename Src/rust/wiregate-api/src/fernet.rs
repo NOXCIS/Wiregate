@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
+//! Minimal Fernet (AES-128-CBC + HMAC-SHA256) implementation.
+//!
+//! WireGate encrypts Cloudflare credentials at rest with Python's
+//! `cryptography.fernet.Fernet`. The `fernet` crate pulled in native OpenSSL,
+//! which made the server binary impossible to build statically for the
+//! musl/Alpine image. This module implements the same token format with pure
+//! Rust primitives:
+//!
+//! ```text
+//! token = base64url(version || timestamp || IV || ciphertext || HMAC-SHA256)
+//! ```
+//!
+//! Existing tokens written by Python decrypt unchanged, and tokens written by
+//! this module are accepted by Python.
+
+use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
+use base64::Engine;
+use hmac::{Hmac, Mac};
+use rand::RngCore;
+use sha2::Sha256;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+type Aes128CbcEnc = cbc::Encryptor<aes::Aes128>;
+type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
+type HmacSha256 = Hmac<Sha256>;
+
+const VERSION: u8 = 0x80;
+const MIN_TOKEN_LEN: usize = 1 + 8 + 16 + 16 + 32;
+
+#[derive(Clone)]
+pub struct Fernet {
+    signing_key: [u8; 16],
+    encryption_key: [u8; 16],
+}
+
+impl std::fmt::Debug for Fernet {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Fernet").finish_non_exhaustive()
+    }
+}
+
+impl Fernet {
+    /// Build a Fernet instance from a URL-safe base64 key (32 bytes decoded).
+    pub fn new(key: &str) -> Option<Self> {
+        let decoded = base64::engine::general_purpose::URL_SAFE
+            .decode(key)
+            .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(key))
+            .ok()?;
+        if decoded.len() != 32 {
+            return None;
+        }
+        let mut signing_key = [0u8; 16];
+        let mut encryption_key = [0u8; 16];
+        signing_key.copy_from_slice(&decoded[..16]);
+        encryption_key.copy_from_slice(&decoded[16..]);
+        Some(Self {
+            signing_key,
+            encryption_key,
+        })
+    }
+
+    fn mac(&self, message: &[u8]) -> [u8; 32] {
+        let mut mac = HmacSha256::new_from_slice(&self.signing_key)
+            .expect("HMAC accepts arbitrary key lengths");
+        mac.update(message);
+        mac.finalize().into_bytes().into()
+    }
+
+    /// Encrypt bytes into a Fernet token (URL-safe base64).
+    pub fn encrypt(&self, plaintext: &[u8]) -> String {
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0);
+        let mut iv = [0u8; 16];
+        rand::rngs::OsRng.fill_bytes(&mut iv);
+        let ciphertext = Aes128CbcEnc::new(&self.encryption_key.into(), &iv.into())
+            .encrypt_padded_vec_mut::<Pkcs7>(plaintext);
+
+        let mut token = Vec::with_capacity(MIN_TOKEN_LEN + ciphertext.len());
+        token.push(VERSION);
+        token.extend_from_slice(&timestamp.to_be_bytes());
+        token.extend_from_slice(&iv);
+        token.extend_from_slice(&ciphertext);
+        let signature = self.mac(&token);
+        token.extend_from_slice(&signature);
+        base64::engine::general_purpose::URL_SAFE.encode(token)
+    }
+
+    /// Decrypt a Fernet token, verifying the MAC before touching ciphertext.
+    pub fn decrypt(&self, token: &str) -> Result<Vec<u8>, &'static str> {
+        let decoded = base64::engine::general_purpose::URL_SAFE
+            .decode(token)
+            .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(token))
+            .map_err(|_| "invalid fernet token encoding")?;
+        if decoded.len() < MIN_TOKEN_LEN {
+            return Err("fernet token is too short");
+        }
+        if decoded[0] != VERSION {
+            return Err("unsupported fernet version");
+        }
+        let (signed, signature) = decoded.split_at(decoded.len() - 32);
+        let expected = self.mac(signed);
+        if !constant_time_equal(&expected, signature) {
+            return Err("invalid fernet signature");
+        }
+
+        let ciphertext = &signed[1 + 8 + 16..];
+        if ciphertext.is_empty() || ciphertext.len() % 16 != 0 {
+            return Err("invalid fernet ciphertext length");
+        }
+        let iv: [u8; 16] = signed[1 + 8..1 + 8 + 16]
+            .try_into()
+            .map_err(|_| "invalid fernet IV")?;
+        Aes128CbcDec::new(&self.encryption_key.into(), &iv.into())
+            .decrypt_padded_vec_mut::<Pkcs7>(ciphertext)
+            .map_err(|_| "invalid fernet padding")
+    }
+}
+
+fn constant_time_equal(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut difference = 0u8;
+    for (left, right) in left.iter().zip(right) {
+        difference |= left ^ right;
+    }
+    difference == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Generated by Python cryptography.fernet with the same key.
+    const KEY: &str = "rGEgI8P2ilO-R6i52_fYiDW0t2dLB4q7a-uhwCYz64g=";
+    const PYTHON_TOKEN: &str =
+        "gAAAAABq3Wa6b6RRZ0VY7T7wRzpBe3IVCFJESi5SaDzGXfR6OGJCn0Om9cUdQNbkRnaRIiINIQINqARhjZF0rV-qcA5neGybBWBSUX8_n7cCy9XBZToNiYQ=";
+
+    #[test]
+    fn decrypts_python_tokens() {
+        let fernet = Fernet::new(KEY).unwrap();
+        assert_eq!(
+            fernet.decrypt(PYTHON_TOKEN).unwrap(),
+            b"cloudflare-token-123"
+        );
+    }
+
+    #[test]
+    fn round_trips_and_rejects_tampering() {
+        let fernet = Fernet::new(KEY).unwrap();
+        let token = fernet.encrypt(b"hello wiregate");
+        assert_eq!(fernet.decrypt(&token).unwrap(), b"hello wiregate");
+
+        let mut bytes = base64::engine::general_purpose::URL_SAFE
+            .decode(&token)
+            .unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        let tampered = base64::engine::general_purpose::URL_SAFE.encode(bytes);
+        assert_eq!(fernet.decrypt(&tampered), Err("invalid fernet signature"));
+    }
+
+    #[test]
+    fn rejects_bad_keys() {
+        assert!(Fernet::new("not-base64").is_none());
+        assert!(Fernet::new("c2hvcnQ=").is_none());
+    }
+}

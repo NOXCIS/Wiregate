@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 //! Canonical log-timestamp normalisation, re-homed from the removed `parity`
 //! crate's `diff_runner` (which compared the Go binaries' output against the
 //! Rust ports byte-for-byte). The Go binaries are gone, so live diffing is no

@@ -1,0 +1,29 @@
+[package]
+name = "wiregate-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+# Dioxus CLI 0.7 derives bundle names from the executable target, so this
+# casing is what produces WireGate.app / WireGate_<version>_<arch>.dmg.
+name = "WireGate"
+path = "src/main.rs"
+
+[dependencies]
+wiregate-ui = { path = "../wiregate-ui" }
+wiregate-types = { path = "../wiregate-types" }
+wiregate-client = { path = "../wiregate-client" }
+dioxus = { workspace = true, features = ["desktop"] }
+dioxus-desktop.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+chrono.workspace = true
+keyring.workspace = true
+rfd.workspace = true
+directories.workspace = true

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 // PeerToClassBase hashing and per-device rate-limit removal.
 //
 // Mirrors Src/traffic_weir/scheduler/removal.go byte-for-byte for the

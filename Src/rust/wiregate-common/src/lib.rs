@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 //! Shared helpers for the WireGate Rust binaries.
 //!
 //! Previously these modules were copied verbatim into each crate (`flags.rs`

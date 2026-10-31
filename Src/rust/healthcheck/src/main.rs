@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 // healthcheck - Rust port of Src/healthcheck/healthcheck.go
 //
 // Checks Dashboard HTTP/HTTPS, Tor control ports (main + DNS) and
@@ -18,8 +21,8 @@ const DASHBOARD_HTTPS_PORT: u16 = 443;
 const DASHBOARD_HTTPS_ALT_PORT: u16 = 6060;
 const TOR_CONTROL_PORT_1: u16 = 9051;
 const TOR_CONTROL_PORT_2: u16 = 9054;
-const SOCKET_TIMEOUT: Duration = Duration::from_secs(5);
-const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+const SOCKET_TIMEOUT: Duration = Duration::from_millis(600);
+const HTTP_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone)]
 struct HealthCheckResult {
@@ -154,73 +157,66 @@ fn check_wireguard_interfaces() -> (bool, String) {
 }
 
 fn check_dashboard() -> HealthCheckResult {
-    let http_url = format!("http://127.0.0.1:{DASHBOARD_HTTP_PORT}/");
-    let (ok, msg) = check_http(&http_url, HTTP_TIMEOUT, false);
-    if ok {
-        return HealthCheckResult {
-            service: "Dashboard (HTTP)".to_string(),
-            status: "healthy".to_string(),
-            message: msg,
-            healthy: true,
-        };
+    // Probe ports before issuing HTTP requests. A refused connection takes a
+    // full connect timeout on musl, and the Docker HEALTHCHECK only allows ten
+    // seconds. The previous ordering could spend that budget on ports 80 and
+    // 443 before ever reaching the real HTTPS listener on 6060.
+    let candidates = [
+        (DASHBOARD_HTTPS_ALT_PORT, "HTTPS"),
+        (DASHBOARD_HTTPS_PORT, "HTTPS"),
+        (DASHBOARD_HTTP_PORT, "HTTP"),
+    ];
+    let mut listening = Vec::new();
+    for (port, scheme) in candidates {
+        if check_port("127.0.0.1", port, SOCKET_TIMEOUT) {
+            listening.push((port, scheme));
+        }
     }
 
-    // The non-root image serves the dashboard as HTTPS on port 80, so a failed
-    // cleartext probe on :80 may mean TLS rather than a dead dashboard.
-    let https_on_http_url = format!("https://127.0.0.1:{DASHBOARD_HTTP_PORT}/");
-    let (ok, msg) = check_http(&https_on_http_url, HTTP_TIMEOUT, true);
-    if ok {
-        return HealthCheckResult {
-            service: "Dashboard (HTTPS)".to_string(),
-            status: "healthy".to_string(),
-            message: format!("{msg} (port {DASHBOARD_HTTP_PORT})"),
-            healthy: true,
-        };
+    for (port, scheme) in &listening {
+        if *scheme == "HTTP" {
+            let url = format!("http://127.0.0.1:{port}/");
+            let (ok, msg) = check_http(&url, HTTP_TIMEOUT, false);
+            if ok {
+                return HealthCheckResult {
+                    service: "Dashboard (HTTP)".to_string(),
+                    status: "healthy".to_string(),
+                    message: msg,
+                    healthy: true,
+                };
+            }
+        }
+        let url = format!("https://127.0.0.1:{port}/");
+        let (ok, msg) = check_http(&url, HTTP_TIMEOUT, true);
+        if ok {
+            return HealthCheckResult {
+                service: "Dashboard (HTTPS)".to_string(),
+                status: "healthy".to_string(),
+                message: msg,
+                healthy: true,
+            };
+        }
+        // A listener on :80 is commonly HTTPS in the non-root image, but an
+        // explicit cleartext server is also valid.
+        if *scheme == "HTTPS" && *port == DASHBOARD_HTTPS_PORT {
+            let fallback = format!("http://127.0.0.1:{port}/");
+            let (ok, msg) = check_http(&fallback, HTTP_TIMEOUT, false);
+            if ok {
+                return HealthCheckResult {
+                    service: "Dashboard (HTTP)".to_string(),
+                    status: "healthy".to_string(),
+                    message: msg,
+                    healthy: true,
+                };
+            }
+        }
     }
 
-    let https_url = format!("https://127.0.0.1:{DASHBOARD_HTTPS_PORT}/");
-    let (ok, msg) = check_http(&https_url, HTTP_TIMEOUT, true);
-    if ok {
-        return HealthCheckResult {
-            service: "Dashboard (HTTPS)".to_string(),
-            status: "healthy".to_string(),
-            message: msg,
-            healthy: true,
-        };
-    }
-
-    let https_alt_url = format!("https://127.0.0.1:{DASHBOARD_HTTPS_ALT_PORT}/");
-    let (ok, msg) = check_http(&https_alt_url, HTTP_TIMEOUT, true);
-    if ok {
-        return HealthCheckResult {
-            service: "Dashboard (HTTPS)".to_string(),
-            status: "healthy".to_string(),
-            message: format!("{msg} (port {DASHBOARD_HTTPS_ALT_PORT})"),
-            healthy: true,
-        };
-    }
-
-    if check_port("127.0.0.1", DASHBOARD_HTTP_PORT, SOCKET_TIMEOUT) {
+    if let Some((port, _)) = listening.first() {
         return HealthCheckResult {
             service: "Dashboard".to_string(),
             status: "warning".to_string(),
-            message: "Port listening but HTTP check failed".to_string(),
-            healthy: false,
-        };
-    }
-    if check_port("127.0.0.1", DASHBOARD_HTTPS_PORT, SOCKET_TIMEOUT) {
-        return HealthCheckResult {
-            service: "Dashboard".to_string(),
-            status: "warning".to_string(),
-            message: "Port listening but HTTPS check failed".to_string(),
-            healthy: false,
-        };
-    }
-    if check_port("127.0.0.1", DASHBOARD_HTTPS_ALT_PORT, SOCKET_TIMEOUT) {
-        return HealthCheckResult {
-            service: "Dashboard".to_string(),
-            status: "warning".to_string(),
-            message: format!("Port {DASHBOARD_HTTPS_ALT_PORT} listening but HTTPS check failed"),
+            message: format!("Port {port} listening but HTTP check failed"),
             healthy: false,
         };
     }

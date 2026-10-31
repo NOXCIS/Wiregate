@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 // tc filter manipulation and `tc filter show` output parsing.
 //
 // Mirrors Src/traffic_weir/scheduler/filters.go: same order of fallback

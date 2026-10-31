@@ -1,0 +1,1685 @@
+/* ==========================================================================
+   WireGate Dioxus compatibility layer
+   --------------------------------------------------------------------------
+   Bootstrap 5.3.8, Bootstrap Icons 1.13.1, animate.css 4.1.1 and the original
+   Vue dashboard.css are loaded before this file. Keep this stylesheet small:
+   only Dioxus mount fixes and the scoped component rules that used to live in
+   the original single-file Vue components belong here.
+   ========================================================================== */
+
+html,
+body,
+#main {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+}
+
+#main {
+    /* Public pages (sign-in, privacy, error pages) can be taller than the
+       viewport; the authenticated shell still fits exactly in 100dvh, so this
+       only enables scrolling where the page content actually overflows. */
+    overflow-y: auto;
+    overflow-x: hidden;
+}
+
+/* App shell. #app wraps the mobile navbar plus the sidebar/content row, so it
+   must be a full-viewport flex column: the navbar keeps its intrinsic height,
+   .main takes whatever remains and becomes the containing block for the
+   mobile sidebar overlay. The second height declaration is a progressive
+   enhancement (browsers without dvh support keep 100vh). */
+#app {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100vh;
+    height: 100dvh;
+}
+
+/* The direct navbar child must never grow or be squeezed below its content. */
+#app > nav.navbar {
+    flex: 0 0 auto;
+}
+
+body {
+    background-color: var(--bs-body-bg);
+    color: var(--bs-body-color);
+}
+
+/* Content column (views/index.vue). Sizing comes from the flex shell above;
+   the removed calc(100dvh - 50px) assumed a 50px navbar, but the real mobile
+   navbar is 72px tall and clipped the bottom 22px of every phone layout. */
+.main {
+    flex: 1 1 0%;
+    min-height: 0;
+    position: relative;
+}
+
+.main > .row {
+    height: 100%;
+    min-height: 0;
+}
+
+.main > .row > main {
+    height: 100%;
+    min-height: 0;
+    overflow-y: auto;
+    margin-bottom: 0;
+    padding-top: 0.5rem;
+}
+
+/* --------------------------------------------------------------------------
+   Nav brand (components/navbar/NavBrand.vue)
+   -------------------------------------------------------------------------- */
+
+.responsive-title-container {
+    display: flex;
+    align-items: center;
+}
+
+.logo-column {
+    display: flex;
+    align-items: center;
+}
+
+.logo-image {
+    width: 50px;
+    height: 50px;
+}
+
+.mobile-logo {
+    width: 40px;
+    height: 40px;
+}
+
+.title-column {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+}
+
+.responsive-title {
+    font-size: clamp(0.8rem, 3vw, 1.2rem);
+    font-weight: 600;
+    line-height: 1.2;
+    word-wrap: break-word;
+    overflow-wrap: break-word;
+    hyphens: auto;
+    margin: 0;
+}
+
+.responsive-subtitle {
+    font-size: clamp(0.6rem, 2.5vw, 0.8rem);
+    line-height: 1.3;
+    white-space: nowrap;
+    overflow: visible;
+    margin: 0;
+    opacity: 0.75;
+}
+
+.nav-brand {
+    min-height: auto;
+    padding: 0.75rem 0.5rem !important;
+    display: flex;
+    align-items: flex-start;
+}
+
+.nav-brand .position-relative {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    max-width: 100%;
+    overflow: visible;
+}
+
+.nav-brand-mobile {
+    padding: 0.5rem 1rem !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.mobile-title {
+    font-size: 1rem;
+    font-weight: 600;
+    line-height: 1.2;
+    color: white;
+}
+
+.mobile-subtitle {
+    font-size: 0.7rem;
+    line-height: 1;
+    color: rgba(255, 255, 255, 0.75);
+}
+
+/* Matrix rain background */
+.matrix-rain-bg {
+    position: relative;
+    overflow: hidden;
+    background: linear-gradient(234deg, #404040 0%, #202020 100%) !important;
+    animation: matrixGradient 8s ease-in-out infinite;
+}
+
+@keyframes matrixGradient {
+    0% {
+        background: linear-gradient(234deg, #404040 0%, #202020 100%) !important;
+    }
+    100% {
+        background: linear-gradient(594deg, #404040 0%, #202020 100%) !important;
+    }
+}
+
+.matrix-canvas {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 1;
+    opacity: 0.3;
+}
+
+.matrix-rain-bg > * {
+    position: relative;
+    z-index: 2;
+}
+
+.nav-brand-mobile.matrix-rain-bg {
+    background: linear-gradient(234deg, #404040 0%, #202020 100%) !important;
+    animation: matrixGradient 8s ease-in-out infinite;
+}
+
+@media screen and (max-width: 480px) {
+    .responsive-title { font-size: 0.8rem; }
+    .responsive-subtitle { font-size: 0.6rem; }
+    .nav-brand { padding: 0.5rem 0.25rem !important; }
+}
+
+@media screen and (min-width: 481px) and (max-width: 576px) {
+    .responsive-title { font-size: 0.9rem; }
+    .responsive-subtitle { font-size: 0.65rem; }
+}
+
+@media screen and (min-width: 577px) and (max-width: 768px) {
+    .responsive-title { font-size: 1.1rem; }
+    .responsive-subtitle { font-size: 0.7rem; }
+}
+
+@media screen and (min-width: 769px) and (max-width: 1199px) {
+    .responsive-title { font-size: 1.2rem; }
+    .responsive-subtitle { font-size: 0.75rem; }
+}
+
+@media screen and (min-width: 1200px) {
+    .responsive-title { font-size: 1.4rem; }
+    .responsive-subtitle { font-size: 0.8rem; }
+}
+
+@media screen and (min-width: 1920px) {
+    .responsive-title { font-size: 1.6rem; }
+    .responsive-subtitle { font-size: 0.9rem; }
+}
+
+@media screen and (max-width: 320px) {
+    .responsive-title { font-size: 0.9rem; }
+    .responsive-subtitle { font-size: 0.55rem; }
+    .nav-brand { padding: 0.25rem 0.1rem !important; }
+}
+
+@media screen and (max-height: 500px) and (orientation: landscape) {
+    .nav-brand { padding: 0.25rem 0.5rem !important; }
+    .nav-brand-mobile { padding: 0.25rem 0.5rem !important; }
+}
+
+/* --------------------------------------------------------------------------
+   Nav links (components/navbar/NavLinks.vue)
+   -------------------------------------------------------------------------- */
+
+.sidebar-heading {
+    font-size: 0.7rem;
+    font-weight: 100;
+}
+
+.icon-broadcast {
+    font-size: 1.3em;
+}
+
+.icon-diagram {
+    font-size: 1.4em;
+}
+
+.icon-cloud-upload {
+    font-size: 1.3em;
+}
+
+.sidebar-section {
+    margin-bottom: 0.5rem;
+}
+
+.sidebar-section .sidebar-heading {
+    cursor: pointer;
+    transition: all 0.2s ease-in-out;
+    border-radius: 0.375rem;
+    margin-bottom: 0.5rem !important;
+    padding: 0.5rem 0.75rem !important;
+}
+
+.sidebar-section .sidebar-heading:hover {
+    background-color: rgba(255, 255, 255, 0.1);
+}
+
+[data-bs-theme="light"] .sidebar-section .sidebar-heading:hover {
+    background-color: rgba(0, 0, 0, 0.1);
+}
+
+.sidebar-section .collapse {
+    transition: all 0.3s ease-in-out;
+}
+
+.sidebar-section .collapse.show {
+    display: block;
+}
+
+.sidebar-section .bi-chevron-right,
+.sidebar-section .bi-chevron-down {
+    transition: transform 0.2s ease-in-out;
+    font-size: 0.8rem;
+}
+
+.nav-conf-link {
+    padding: 0.75rem !important;
+    display: flex;
+    align-items: center;
+}
+
+.configuration-name {
+    font-weight: 500;
+    font-size: 0.9rem;
+    line-height: 1.2;
+    flex: 1;
+}
+
+.nav-conf-link .d-flex {
+    align-items: center;
+}
+
+.nav-conf-link .dot {
+    margin-left: 0 !important;
+    margin-right: 0.5rem !important;
+    flex-shrink: 0;
+}
+
+.protocol-badge-small {
+    font-size: 0.5rem !important;
+    padding: 0.15rem 0.3rem !important;
+    line-height: 1;
+    flex-shrink: 0;
+}
+
+.protocol-badge-small .badge {
+    font-size: 0.5rem !important;
+    padding: 0.15rem 0.3rem !important;
+    line-height: 1;
+}
+
+.protocol-toggle {
+    padding: 0.2rem 0.4rem !important;
+    font-size: 0.7rem !important;
+    border: 1px solid rgba(255, 255, 255, 0.3) !important;
+    background-color: transparent !important;
+    color: rgba(255, 255, 255, 0.7) !important;
+    transition: all 0.2s ease-in-out;
+}
+
+.protocol-toggle:hover {
+    background-color: rgba(255, 255, 255, 0.1) !important;
+    border-color: rgba(255, 255, 255, 0.5) !important;
+    color: white !important;
+}
+
+[data-bs-theme="light"] .protocol-toggle {
+    border: 1px solid rgba(0, 0, 0, 0.3) !important;
+    color: rgba(0, 0, 0, 0.7) !important;
+}
+
+[data-bs-theme="light"] .protocol-toggle:hover {
+    background-color: rgba(0, 0, 0, 0.1) !important;
+    border-color: rgba(0, 0, 0, 0.5) !important;
+    color: #000000 !important;
+}
+
+.tcp-tunnel-icon {
+    color: white;
+}
+
+[data-bs-theme="light"] .tcp-tunnel-icon {
+    color: #000000;
+}
+
+@media screen and (max-width: 768px) {
+    .nav-conf-link { padding: 0.5rem !important; }
+    .configuration-name { font-size: 0.85rem; }
+    .protocol-badge-small { font-size: 0.45rem !important; margin-left: 0.25rem !important; }
+}
+
+@media screen and (min-width: 769px) and (max-width: 991px) {
+    .nav-conf-link { padding: 0.6rem 0.75rem !important; }
+    .configuration-name { font-size: 0.85rem; }
+    .protocol-badge-small { font-size: 0.5rem !important; margin-left: 0.25rem !important; }
+}
+
+@media screen and (min-height: 500px) and (max-height: 600px) {
+    .sidebar-heading { margin-top: 0.5rem !important; margin-bottom: 0.25rem !important; }
+    .sidebar .nav-link { padding: 0.4rem 0.75rem; }
+}
+
+/* Nav user menu */
+.sign-out-link {
+    font-weight: bold;
+}
+
+.version-link {
+    cursor: pointer;
+    transition: color 0.2s ease-in-out;
+    color: #4a4a4a;
+}
+
+.version-link:hover {
+    color: white !important;
+}
+
+/* Sidebar responsive behavior (components/navbar.vue) */
+@media screen and (min-width: 768px) and (max-width: 991px) {
+    .navbar-container {
+        flex: 0 0 25%;
+        max-width: 25%;
+        padding: 0.5rem;
+    }
+    .sidebar {
+        height: calc(100vh - 1rem);
+        max-height: calc(100vh - 1rem);
+        overflow-y: auto;
+        overflow-x: hidden;
+    }
+    .sidebar-sticky { padding-bottom: 1rem; }
+    .nav-link { padding: 0.5rem 0.75rem; font-size: 0.9rem; }
+}
+
+@media screen and (min-width: 992px) {
+    .sidebar {
+        height: calc(100vh - 1rem);
+        max-height: calc(100vh - 1rem);
+        overflow-y: auto;
+        overflow-x: hidden;
+    }
+    .sidebar-sticky { padding-bottom: 1rem; }
+}
+
+/* Mobile-only drawer. The breakpoint stops at 767.98px so exactly 768px falls
+   through to the static tablet column rules above instead of the
+   undismissable overlay. inset: 0 fills the relative .main (the area under the
+   navbar), so no navbar-height calculation is needed. */
+@media screen and (max-width: 767.98px) {
+    .navbar-container {
+        position: absolute;
+        z-index: 1000;
+        inset: 0;
+        height: auto;
+        animation-duration: 0.4s;
+        animation-fill-mode: both;
+        display: none;
+        animation-timing-function: cubic-bezier(0.82, 0.58, 0.17, 0.9);
+    }
+    .navbar-container.active {
+        animation-direction: normal;
+        display: block !important;
+        animation-name: zoomInFade;
+    }
+}
+
+@keyframes zoomInFade {
+    0% { opacity: 0; transform: translateY(60px); filter: blur(3px); }
+    100% { opacity: 1; transform: translateY(0); filter: blur(0); }
+}
+
+@media screen and (max-height: 500px) and (orientation: landscape) {
+    .sidebar {
+        height: calc(100vh - 0.5rem);
+        max-height: calc(100vh - 0.5rem);
+    }
+}
+
+/* Mobile top navigation (App.vue) */
+.navbar-title {
+    font-size: 1.2rem;
+    font-weight: 600;
+    color: white;
+    line-height: 1.2;
+}
+
+.navbar-subtitle {
+    font-size: 0.7rem;
+    color: rgba(255, 255, 255, 0.75);
+    line-height: 1;
+}
+
+.navbar-logo {
+    width: 32px;
+}
+
+.navbar-toggle-btn {
+    line-height: 0;
+    font-size: 2rem;
+}
+
+.loading-bar-top {
+    z-index: 9999;
+    height: 4px;
+}
+
+@media screen and (max-width: 767px) {
+    .navbar-title { font-size: 1rem; }
+    .navbar-subtitle { font-size: 0.65rem; }
+}
+
+@media screen and (min-width: 768px) {
+    .navbar { display: none; }
+}
+
+/* --------------------------------------------------------------------------
+   Message centre (components/messageCentreComponent/message.vue)
+   -------------------------------------------------------------------------- */
+
+.messageCentre {
+    top: 1rem;
+    right: 1rem;
+    width: calc(100% - 2rem);
+    z-index: 9999;
+}
+
+.message {
+    width: 100%;
+}
+
+@media screen and (min-width: 576px) {
+    .message { width: 400px; }
+}
+
+.message .card-header {
+    border: none !important;
+    padding: 0.75rem 1rem;
+}
+
+.message .text-bg-danger {
+    background-color: #dc3545 !important;
+    color: #ffffff !important;
+}
+
+.message .text-bg-success {
+    background-color: #198754 !important;
+    color: #ffffff !important;
+}
+
+.message .text-bg-warning {
+    background-color: #ffc107 !important;
+    color: #000000 !important;
+}
+
+/* --------------------------------------------------------------------------
+   Boot / route loading
+   -------------------------------------------------------------------------- */
+
+.app-loading,
+.page-loading {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 1rem;
+    color: var(--bs-body-color, #f8f9fa);
+    background: #000000;
+}
+
+.app-loading .spinner-border,
+.page-loading .spinner-border {
+    width: 2.5rem;
+    height: 2.5rem;
+}
+
+/* --------------------------------------------------------------------------
+   Shared utility helpers kept from the original templates
+   -------------------------------------------------------------------------- */
+
+.mono,
+.codeFont {
+    font-family: SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+}
+
+.cursor-pointer {
+    cursor: pointer;
+}
+
+.opacity-30 {
+    opacity: 0.3;
+}
+
+.overflow-y-scroll {
+    overflow-y: scroll;
+}
+
+/* Avoid the Bootstrap reboot focus ring fighting the original button styles. */
+.btn:focus-visible,
+.form-control:focus-visible,
+.form-select:focus-visible {
+    outline: none;
+}
+
+/* --------------------------------------------------------------------------
+   Sign-in matrix background (views/signin.vue)
+   -------------------------------------------------------------------------- */
+
+#matrix-rain {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 0;
+    pointer-events: none;
+}
+
+/* Original views/signin.vue scoped rule that was lost in the port. The RSX
+   still carries an inline width: 700px, hence the !important. */
+@media screen and (max-width: 768px) {
+    .login-box {
+        width: 100% !important;
+    }
+
+    .login-box div {
+        width: auto !important;
+    }
+}
+
+/* --------------------------------------------------------------------------
+   Error pages (views/401.vue, 403.vue, 404.vue, 429.vue)
+   -------------------------------------------------------------------------- */
+
+@property --bgdegree {
+    syntax: "<angle>";
+    initial-value: 234deg;
+    inherits: false;
+}
+
+@property --distance2 {
+    syntax: "<percentage>";
+    initial-value: 0%;
+    inherits: false;
+}
+
+.error-page-root.min-vh-100 {
+    background: linear-gradient(var(--bgdegree), #150044 var(--distance2), #002e00 100%);
+    animation: login 8s ease-in-out infinite;
+    /* Centering is done with auto margins on .error-content instead, so a card
+       taller than the viewport stays top-aligned and scrollable rather than
+       being clipped above the scroll origin. */
+    align-items: flex-start;
+}
+
+@keyframes login {
+    0% { --bgdegree: 234deg; }
+    100% { --bgdegree: 594deg; }
+}
+
+.error-page-root .matrix-canvas {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 0;
+    pointer-events: none;
+}
+
+.error-content {
+    position: relative;
+    z-index: 1;
+    background: rgba(0, 0, 0, 0.153);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border-radius: 1rem;
+    padding: 2rem;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    margin: auto;
+}
+
+.error-message h2 {
+    font-weight: 600;
+    color: #ffffff;
+}
+
+.error-message p {
+    color: #cccccc;
+}
+
+.error-actions .btn {
+    border-radius: 0.5rem;
+    padding: 0.75rem 1.5rem;
+    font-weight: 500;
+    transition: all 0.3s ease;
+    backdrop-filter: blur(5px);
+}
+
+.error-actions .btn:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
+}
+
+.error-page-root .card {
+    border-radius: 1rem;
+    background: rgba(0, 0, 0, 0.8);
+    backdrop-filter: blur(10px);
+    border: 1px solid rgba(76, 217, 100, 0.3);
+    position: relative;
+}
+
+.error-page-root .card-title {
+    font-weight: 600;
+    color: #4cd964;
+    text-shadow: 0 0 10px rgba(76, 217, 100, 0.5);
+}
+
+.error-page-root .list-unstyled li {
+    padding: 0.25rem 0;
+    color: #cccccc;
+}
+
+.flag-image {
+    max-width: 300px;
+    padding-left: 10px;
+    height: auto;
+}
+
+@media (max-width: 768px) {
+    .error-actions .btn {
+        display: block;
+        width: 100%;
+        margin-bottom: 1rem;
+        margin-left: 0 !important;
+    }
+    .error-actions .btn:last-child {
+        margin-bottom: 0;
+    }
+    .error-content {
+        padding: 1.5rem;
+        margin: auto 0.5rem;
+        /* The centered flex item used to keep its 350px min-content width, so
+           at 320px it hung 15px off each edge and #main clipped it. */
+        min-width: 0;
+        max-width: calc(100% - 1rem);
+    }
+    .error-content .flag-image {
+        max-width: 100%;
+    }
+}
+
+/* --------------------------------------------------------------------------
+   Privacy policy (views/privacy.vue)
+   -------------------------------------------------------------------------- */
+
+.privacy-page .card {
+    border: 1px solid rgba(0, 0, 0, 0.1);
+}
+
+.privacy-page .card-header {
+    background-color: rgba(0, 0, 0, 0.02);
+    border-bottom: 1px solid rgba(0, 0, 0, 0.1);
+}
+
+.privacy-page .card-body {
+    line-height: 1.8;
+}
+
+.privacy-page section h2 {
+    color: inherit;
+    font-size: 1.5rem;
+    margin-top: 2rem;
+    margin-bottom: 1rem;
+}
+
+.privacy-page section h3 {
+    color: inherit;
+    font-size: 1.2rem;
+    margin-top: 1.5rem;
+    margin-bottom: 0.75rem;
+}
+
+.privacy-page section ul {
+    padding-left: 1.5rem;
+}
+
+.privacy-page section ul li {
+    margin-bottom: 0.5rem;
+}
+
+.privacy-page section p {
+    margin-bottom: 1rem;
+}
+
+/* QR code frame */
+.qr-frame svg {
+    display: block;
+}
+
+.changelog-list li {
+    font-size: 0.9rem;
+    line-height: 1.5;
+}
+
+.spinning {
+    animation: spin 1s linear infinite;
+}
+
+
+/* --------------------------------------------------------------------------
+   Configuration list (components/configurationList.vue)
+   -------------------------------------------------------------------------- */
+
+.configurationListTitle h2 {
+    font-weight: 600;
+}
+
+.filter a {
+    text-decoration: none;
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
+.filter {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+}
+
+.filter::-webkit-scrollbar {
+    height: 4px;
+}
+
+.filter::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.filter::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, 0.3);
+    border-radius: 2px;
+}
+
+.filter::-webkit-scrollbar-thumb:hover {
+    background: rgba(255, 255, 255, 0.5);
+}
+
+@media (max-width: 767.98px) {
+    .filter > div {
+        min-width: min-content;
+    }
+}
+
+.skeleton-card {
+    background: rgba(255, 255, 255, 0.1);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    animation: skeleton-pulse 2s ease-in-out infinite;
+}
+
+.skeleton-line {
+    background: rgba(255, 255, 255, 0.1);
+    border-radius: 4px;
+    animation: skeleton-pulse 2s ease-in-out infinite;
+}
+
+@keyframes skeleton-pulse {
+    0%, 100% { opacity: 0.4; }
+    50% { opacity: 0.8; }
+}
+
+[data-bs-theme="dark"] .skeleton-card {
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+[data-bs-theme="dark"] .skeleton-line {
+    background: rgba(255, 255, 255, 0.05);
+}
+
+.sort-btn-inactive {
+    background-color: #000000 !important;
+    border: 1px solid #ffffff !important;
+    color: #ffffff !important;
+    transition: all 0.2s ease-in-out;
+}
+
+.sort-btn-inactive:hover {
+    background-color: #ffffff !important;
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+}
+
+.sort-btn-active {
+    background-color: #ffffff !important;
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+}
+
+[data-bs-theme="light"] .sort-btn-inactive {
+    background-color: #ffffff !important;
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+}
+
+[data-bs-theme="light"] .sort-btn-inactive:hover {
+    background-color: #000000 !important;
+    border: 1px solid #ffffff !important;
+    color: #ffffff !important;
+}
+
+[data-bs-theme="light"] .sort-btn-active {
+    background-color: #000000 !important;
+    border: 1px solid #ffffff !important;
+    color: #ffffff !important;
+}
+
+.protocol-btn-inactive {
+    background-color: #000000 !important;
+    border: 1px solid #ffffff !important;
+    color: #ffffff !important;
+    transition: all 0.2s ease-in-out;
+}
+
+.protocol-btn-inactive:hover {
+    background-color: #ffffff !important;
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+}
+
+.protocol-btn-active {
+    background-color: #ffffff !important;
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+}
+
+[data-bs-theme="light"] .protocol-btn-inactive {
+    background-color: #ffffff !important;
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+}
+
+[data-bs-theme="light"] .protocol-btn-inactive:hover {
+    background-color: #000000 !important;
+    border: 1px solid #ffffff !important;
+    color: #ffffff !important;
+}
+
+[data-bs-theme="light"] .protocol-btn-active {
+    background-color: #000000 !important;
+    border: 1px solid #ffffff !important;
+    color: #ffffff !important;
+}
+
+.visibility-btn-inactive {
+    background-color: #000000 !important;
+    border: 1px solid #ffffff !important;
+    color: #ffffff !important;
+    transition: all 0.2s ease-in-out;
+}
+
+.visibility-btn-inactive:hover {
+    background-color: #ffffff !important;
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+}
+
+.visibility-btn-active {
+    background-color: #ffffff !important;
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+}
+
+[data-bs-theme="light"] .visibility-btn-inactive {
+    background-color: #ffffff !important;
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+}
+
+[data-bs-theme="light"] .visibility-btn-inactive:hover {
+    background-color: #000000 !important;
+    border: 1px solid #ffffff !important;
+    color: #ffffff !important;
+}
+
+[data-bs-theme="light"] .visibility-btn-active {
+    background-color: #000000 !important;
+    border: 1px solid #ffffff !important;
+    color: #ffffff !important;
+}
+
+/* Compact telemetry strip (systemStatusWidget.vue, cpuCore.vue, storageMount.vue) */
+.systemStatusWidget .progress-bar {
+    width: 0;
+    transition: all 1s cubic-bezier(0.42, 0, 0.22, 1.0);
+}
+
+.square {
+    transition: background-color 0.5s cubic-bezier(0.42, 0, 0.22, 1.0);
+}
+
+.floatingLabel {
+    top: 40px;
+}
+
+/* Peer cards (peer.vue, peerSettingsDropdown.vue) */
+.peerCard {
+    transition: box-shadow 0.1s cubic-bezier(0.82, 0.58, 0.17, 0.9);
+    border: 2px solid #606060 !important;
+    overflow: visible;
+}
+
+.peerCard:hover {
+    box-shadow: var(--bs-box-shadow) !important;
+    border: 2px solid #ffffff !important;
+}
+
+[data-bs-theme="light"] .peerCard {
+    border: 2px solid #e1e1e1 !important;
+}
+
+[data-bs-theme="light"] .peerCard:hover {
+    border: 2px solid #000000 !important;
+}
+
+.peerCard .peer-key,
+.peerCard .peer-allowed-ip {
+    word-break: break-all;
+}
+
+.peerCard .subMenuBtn > a {
+    text-decoration: none;
+}
+
+.peerCard .subMenuBtn.active {
+    background-color: #ffffff20;
+}
+
+.peerCard .dropdown-menu {
+    right: 1rem;
+}
+
+.peerCard .dropdown-item.disabled,
+.peerCard .dropdown-item:disabled {
+    opacity: 0.7;
+}
+
+/* Original views/peers.vue scoped rules that were lost in the port: stack the
+   sort/search toolbar on tablets and let the title buttons span the row on
+   phones (their parent is already a flex-wrap row). */
+@media (max-width: 992px) {
+    .peerSearchContainer {
+        flex-direction: column;
+    }
+}
+
+@media (max-width: 576px) {
+    .titleBtn {
+        flex-basis: 100%;
+    }
+}
+
+/* Settings tabs (settings.vue scoped styles) */
+.nav-pills .nav-link {
+    background-color: #000000 !important;
+    border: 1px solid #ffffff !important;
+    color: #ffffff !important;
+    transition: all 0.2s ease-in-out;
+}
+
+.nav-pills .nav-link:hover {
+    background-color: #ffffff !important;
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+}
+
+.nav-pills .nav-link.active {
+    background-color: #ffffff !important;
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+}
+
+[data-bs-theme="light"] .nav-pills .nav-link {
+    background-color: #ffffff !important;
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+}
+
+[data-bs-theme="light"] .nav-pills .nav-link:hover {
+    background-color: #000000 !important;
+    border: 1px solid #ffffff !important;
+    color: #ffffff !important;
+}
+
+[data-bs-theme="light"] .nav-pills .nav-link.active {
+    background-color: #000000 !important;
+    border: 1px solid #ffffff !important;
+    color: #ffffff !important;
+}
+
+/* System status (systemStatus.vue, process.vue) */
+.process-title {
+    display: block;
+    flex: 1 1 0;
+    min-width: 0;
+    height: 18px;
+    text-overflow: ellipsis;
+    overflow: hidden;
+    white-space: nowrap;
+}
+
+/* Keep the percentage on one line after the flexible, truncating title. */
+.process-percent {
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
+.fadeIn {
+    opacity: 0;
+    animation: fadeIn 0.5s forwards cubic-bezier(0.42, 0, 0.22, 1.0);
+}
+
+@keyframes fadeIn {
+    from {
+        opacity: 0;
+        transform: translateY(30px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0px);
+    }
+}
+
+/* Tor configuration (TorConfiguration.vue, ProcessWidget.vue, TorLogViewer.vue) */
+.bi-arrow-repeat,
+.bi-arrow-clockwise,
+.bi-hourglass-split {
+    display: inline-block;
+    transition: transform 0.4s ease;
+}
+
+.tor-config-btn-inactive {
+    background-color: #000000 !important;
+    border: 1px solid #ffffff !important;
+    color: #ffffff !important;
+    transition: all 0.2s ease-in-out;
+}
+
+.tor-config-btn-inactive:hover {
+    background-color: #ffffff !important;
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+}
+
+.tor-config-btn-active {
+    background-color: #ffffff !important;
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+}
+
+.tor-bridge-btn-inactive {
+    background-color: #000000 !important;
+    border: 1px solid #ffffff !important;
+    color: #ffffff !important;
+    transition: all 0.2s ease-in-out;
+}
+
+.tor-bridge-btn-inactive:hover {
+    background-color: #ffffff !important;
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+}
+
+.tor-bridge-btn-active {
+    background-color: #ffffff !important;
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+}
+
+.tor-plugin-btn-inactive {
+    background-color: #000000 !important;
+    border: 1px solid #ffffff !important;
+    color: #ffffff !important;
+    transition: all 0.2s ease-in-out;
+}
+
+.tor-plugin-btn-inactive:hover {
+    background-color: #ffffff !important;
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+}
+
+.tor-plugin-btn-active {
+    background-color: #ffffff !important;
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+}
+
+.tor-refresh-btn-inactive {
+    background-color: #000000 !important;
+    border: 1px solid #ffffff !important;
+    color: #ffffff !important;
+    transition: all 0.2s ease-in-out;
+}
+
+.tor-refresh-btn-inactive:hover {
+    background-color: #ffffff !important;
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+}
+
+.tor-footer-btn-inactive {
+    background-color: #000000 !important;
+    border: 1px solid #ffffff !important;
+    color: #ffffff !important;
+    transition: all 0.2s ease-in-out;
+}
+
+.tor-footer-btn-inactive:hover {
+    background-color: #ffffff !important;
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+}
+
+[data-bs-theme="light"] .tor-config-btn-inactive {
+    background-color: #ffffff !important;
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+}
+
+[data-bs-theme="light"] .tor-config-btn-inactive:hover {
+    background-color: #000000 !important;
+    border: 1px solid #ffffff !important;
+    color: #ffffff !important;
+}
+
+[data-bs-theme="light"] .tor-config-btn-active {
+    background-color: #000000 !important;
+    border: 1px solid #ffffff !important;
+    color: #ffffff !important;
+}
+
+[data-bs-theme="light"] .tor-bridge-btn-inactive {
+    background-color: #ffffff !important;
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+}
+
+[data-bs-theme="light"] .tor-bridge-btn-inactive:hover {
+    background-color: #000000 !important;
+    border: 1px solid #ffffff !important;
+    color: #ffffff !important;
+}
+
+[data-bs-theme="light"] .tor-bridge-btn-active {
+    background-color: #000000 !important;
+    border: 1px solid #ffffff !important;
+    color: #ffffff !important;
+}
+
+[data-bs-theme="light"] .tor-plugin-btn-inactive {
+    background-color: #ffffff !important;
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+}
+
+[data-bs-theme="light"] .tor-plugin-btn-inactive:hover {
+    background-color: #000000 !important;
+    border: 1px solid #ffffff !important;
+    color: #ffffff !important;
+}
+
+[data-bs-theme="light"] .tor-plugin-btn-active {
+    background-color: #000000 !important;
+    border: 1px solid #ffffff !important;
+    color: #ffffff !important;
+}
+
+[data-bs-theme="light"] .tor-refresh-btn-inactive {
+    background-color: #ffffff !important;
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+}
+
+[data-bs-theme="light"] .tor-refresh-btn-inactive:hover {
+    background-color: #000000 !important;
+    border: 1px solid #ffffff !important;
+    color: #ffffff !important;
+}
+
+[data-bs-theme="light"] .tor-footer-btn-inactive {
+    background-color: #ffffff !important;
+    border: 1px solid #000000 !important;
+    color: #000000 !important;
+}
+
+[data-bs-theme="light"] .tor-footer-btn-inactive:hover {
+    background-color: #000000 !important;
+    border: 1px solid #ffffff !important;
+    color: #ffffff !important;
+}
+
+.process-container small.title,
+.process-container .process-title {
+    display: block;
+    flex: 1 1 0;
+    min-width: 0;
+    height: 18px;
+    text-overflow: ellipsis;
+    overflow: hidden;
+    white-space: nowrap;
+}
+
+.log-container {
+    position: relative;
+    min-height: 300px;
+    max-height: 500px;
+}
+
+.log-content {
+    width: 100%;
+    height: 100%;
+    min-height: 300px;
+    max-height: 500px;
+    overflow-y: auto;
+    background-color: #1e1e1e;
+    color: #f8f8f8;
+    padding: 1rem;
+    margin: 0;
+    font-family: monospace;
+    font-size: 0.85rem;
+    white-space: pre-wrap;
+    word-break: break-all;
+}
+
+.log-content.loading {
+    opacity: 0.6;
+}
+
+.log-overlay {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    background-color: rgba(0, 0, 0, 0.2);
+}
+
+/* TCP tunnel (tlsPipe.vue) */
+.pulse-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    animation: pulse 2s ease-in-out infinite;
+}
+
+@keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.5; }
+}
+
+/* Mesh network builder (meshNetwork.vue and meshComponents) */
+.mesh-steps {
+    padding: 1rem 0;
+}
+
+.step-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.5rem;
+    cursor: pointer;
+    opacity: 0.5;
+    transition: opacity 0.3s ease;
+}
+
+.step-item.active {
+    opacity: 1;
+}
+
+.step-item.current .step-circle {
+    background-color: var(--bs-primary);
+    color: white;
+    box-shadow: 0 0 0 4px rgba(var(--bs-primary-rgb), 0.25);
+}
+
+.step-circle {
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    background-color: var(--bs-secondary-bg);
+    border: 2px solid var(--bs-border-color);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 600;
+    font-size: 1.1rem;
+    transition: all 0.3s ease;
+}
+
+.step-item.active .step-circle {
+    border-color: var(--bs-primary);
+    background-color: var(--bs-primary-bg-subtle);
+}
+
+.step-label {
+    font-size: 0.85rem;
+    font-weight: 500;
+    text-align: center;
+}
+
+.step-line {
+    flex: 1;
+    height: 2px;
+    background-color: var(--bs-border-color);
+    margin: 0 1rem;
+    margin-bottom: 2rem;
+    transition: background-color 0.3s ease;
+}
+
+.step-line.active {
+    background-color: var(--bs-primary);
+}
+
+.config-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    gap: 1rem;
+}
+
+.config-card {
+    border: 2px solid var(--bs-border-color);
+    border-radius: 0.75rem;
+    padding: 1rem;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    background: var(--bs-body-bg);
+}
+
+.config-card:hover {
+    border-color: var(--bs-primary);
+    background: var(--bs-primary-bg-subtle);
+}
+
+.config-card.selected {
+    border-color: var(--bs-primary);
+    background: var(--bs-primary-bg-subtle);
+    box-shadow: 0 0 0 3px rgba(var(--bs-primary-rgb), 0.15);
+}
+
+.config-card-inner {
+    display: flex;
+    flex-direction: column;
+}
+
+.config-name {
+    font-weight: 600;
+    color: var(--bs-body-color);
+}
+
+.config-details {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 1rem;
+}
+
+.detail-item {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.85rem;
+    color: var(--bs-secondary-color);
+}
+
+.detail-item i {
+    font-size: 0.9rem;
+}
+
+.status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background-color: var(--bs-secondary);
+}
+
+.status-dot.active {
+    background-color: var(--bs-success);
+    box-shadow: 0 0 6px var(--bs-success);
+}
+
+.topology-canvas-container {
+    position: relative;
+    min-height: 400px;
+    background: var(--bs-body-bg);
+    cursor: crosshair;
+}
+
+.topology-canvas {
+    display: block;
+}
+
+.topology-instructions {
+    background: var(--bs-secondary-bg);
+}
+
+.instruction-item {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-size: 0.85rem;
+    color: var(--bs-secondary-color);
+}
+
+.instruction-item i {
+    font-size: 1rem;
+}
+
+.connection-line {
+    stroke: var(--bs-primary);
+    stroke-width: 3;
+    stroke-linecap: round;
+    cursor: pointer;
+    transition: stroke-width 0.2s ease;
+}
+
+.connection-line:hover {
+    stroke-width: 5;
+    stroke: var(--bs-danger);
+}
+
+.node-group {
+    cursor: grab;
+    transition: transform 0.1s ease;
+}
+
+.node-group:active {
+    cursor: grabbing;
+}
+
+.node-circle {
+    fill: var(--bs-body-bg);
+    stroke: var(--bs-primary);
+    stroke-width: 3;
+    transition: all 0.2s ease;
+}
+
+.node-group.selected .node-circle {
+    stroke-width: 5;
+    filter: drop-shadow(0 0 8px var(--bs-primary));
+}
+
+.node-group:hover .node-circle {
+    stroke-width: 4;
+}
+
+.connection-count-circle {
+    fill: var(--bs-secondary);
+}
+
+.connection-count-text {
+    fill: white;
+    font-size: 12px;
+    font-weight: bold;
+    text-anchor: middle;
+    dominant-baseline: middle;
+}
+
+.node-icon {
+    font-size: 24px;
+    text-anchor: middle;
+    dominant-baseline: middle;
+}
+
+.node-name {
+    font-size: 12px;
+    font-weight: 600;
+    text-anchor: middle;
+    fill: var(--bs-body-color);
+}
+
+.node-address {
+    font-size: 10px;
+    text-anchor: middle;
+    fill: var(--bs-secondary-color);
+}
+
+.connection-matrix summary {
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.matrix-cell {
+    cursor: pointer;
+    transition: background-color 0.2s ease;
+    width: 40px;
+    height: 40px;
+}
+
+.matrix-cell:hover:not(.disabled) {
+    background-color: var(--bs-primary-bg-subtle);
+}
+
+.matrix-cell.connected {
+    background-color: var(--bs-success-bg-subtle);
+}
+
+.matrix-cell.disabled {
+    background-color: var(--bs-secondary-bg);
+    cursor: not-allowed;
+}
+
+.summary-stat {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    padding: 1rem;
+    border-radius: 0.75rem;
+    background: var(--bs-secondary-bg);
+}
+
+.stat-icon {
+    width: 48px;
+    height: 48px;
+    border-radius: 0.5rem;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.5rem;
+}
+
+.stat-content {
+    flex: 1;
+}
+
+.stat-value {
+    font-size: 1.75rem;
+    font-weight: 700;
+    line-height: 1;
+}
+
+.stat-label {
+    font-size: 0.85rem;
+    color: var(--bs-secondary-color);
+    margin-top: 0.25rem;
+}
+
+.upload-zone {
+    border: 2px dashed var(--bs-border-color);
+    border-radius: 1rem;
+    padding: 3rem 2rem;
+    text-align: center;
+    transition: all 0.3s ease;
+    background: var(--bs-secondary-bg);
+}
+
+.upload-zone:focus-within {
+    border-color: var(--bs-primary);
+    background: var(--bs-primary-bg-subtle);
+}
+
+.upload-prompt i {
+    font-size: 3rem;
+    color: var(--bs-secondary-color);
+    margin-bottom: 1rem;
+}
+
+.file-icon {
+    width: 48px;
+    height: 48px;
+    border-radius: 0.5rem;
+    background: var(--bs-primary-bg-subtle);
+    color: var(--bs-primary);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.5rem;
+}
+
+@media (max-width: 768px) {
+    .step-label {
+        font-size: 0.75rem;
+    }
+
+    .step-circle {
+        width: 36px;
+        height: 36px;
+        font-size: 0.9rem;
+    }
+
+    .step-line {
+        margin: 0 0.5rem;
+    }
+}
+
+@media (max-width: 576px) {
+    .config-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
+/* Ping and traceroute (ping.vue, traceroute.vue) */
+.pingPlaceholder {
+    width: 100%;
+    height: 79.98px;
+}
+
+.ping-enter-from,
+.ping-leave-to {
+    opacity: 0;
+    filter: blur(3px);
+}

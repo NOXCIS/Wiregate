@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 // Tor control port client helpers: AUTHENTICATE (cookie) / SIGNAL NEWNYM /
 // SIGNAL HUP / SIGNAL HALT / GETINFO circuit-status.
 //

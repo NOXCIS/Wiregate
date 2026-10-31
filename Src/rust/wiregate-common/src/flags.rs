@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 // Minimal Go-style flag parser.
 //
 // Mirrors the subset of `flag` package semantics that our Go binaries rely on:

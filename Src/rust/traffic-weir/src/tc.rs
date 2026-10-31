@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 // Thin wrapper around invoking `/sbin/tc`.
 //
 // Matches `exec.Command(config.TCPath, ...)` usage: no shell, UTF-8 lossy

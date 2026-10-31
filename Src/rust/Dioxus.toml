@@ -1,0 +1,27 @@
+[application]
+name = "WireGate"
+
+[bundle]
+identifier = "org.wiregate.desktop"
+publisher = "WireGate"
+icon = ["assets/icon.png"]
+copyright = "Copyright (C) 2026 NOXCIS"
+category = "Utility"
+short_description = "WireGuard control plane and desktop client"
+long_description = "Manage WireGuard and AmneziaWG interfaces, peers, backups, tunnels, and system health from one cross-platform desktop application."
+resources = ["../../LICENSE", "../../NOTICE"]
+
+[web.app]
+title = "WireGate"
+
+[web.watcher]
+reload_html = true
+watch_path = ["wiregate-ui/src", "wiregate-web/src", "wiregate-ui/assets"]
+
+[web.resource]
+style = []
+script = []
+
+[web.resource.dev]
+style = []
+script = []

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 // Per-peer class creation, rate validation and 64-bit rate detection.
 //
 // Mirrors Src/traffic_weir/scheduler/scheduler.go. The global mutex is kept

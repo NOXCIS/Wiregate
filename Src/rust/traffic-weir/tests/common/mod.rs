@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 // Shared test helpers - port of Src/traffic_weir/tests/test_helper.go
 // Integration tests spawn the built binary as a blackbox so they exercise
 // argv parsing, exit codes and log output the same way production does.

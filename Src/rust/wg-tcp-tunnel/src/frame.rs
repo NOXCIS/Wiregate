@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 //! UDP-over-TCP framing.
 //!
 //! The wire format is fixed by the C++ implementation

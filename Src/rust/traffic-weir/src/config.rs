@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 // Mirror of Src/traffic_weir/config/config.go.
 //
 // Constants, runtime-mutable scheduler globals and the SystemCapabilities

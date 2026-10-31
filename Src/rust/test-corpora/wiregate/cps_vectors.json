@@ -1,0 +1,32 @@
+[
+  {
+    "pattern": "<b 0x474554><c><r 16>",
+    "seed": "iface_I1",
+    "scrambled": "<b 0x474577><c><r 13><rd 22>",
+    "size": 42
+  },
+  {
+    "pattern": "<b 0x0102030405060708><t><rc 24>",
+    "seed": "peer_I2",
+    "scrambled": "<b 0x0102032505060708><t><rc 21>",
+    "size": 33
+  },
+  {
+    "pattern": "<b 0xdeadbeef><rd 12>",
+    "seed": "iface_I3",
+    "scrambled": "<b 0x4dadbeef><rd 11>",
+    "size": 15
+  },
+  {
+    "pattern": "<b 0x00><c><r 1>",
+    "seed": "iface_I4",
+    "scrambled": "<b 0x5f><c><r 1>",
+    "size": 6
+  },
+  {
+    "pattern": "<b 0xabababababababababababababababababababababababababababababababababababababababab><r 100>",
+    "seed": "large_I5",
+    "scrambled": "<b 0x9bababababababe8abababab00abababababababababababababababababecababababababababab><r 89>",
+    "size": 129
+  }
+]

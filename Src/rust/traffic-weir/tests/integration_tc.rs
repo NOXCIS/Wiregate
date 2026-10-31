@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 // Integration tests that require a live Linux kernel + `tc` + `ip` + IFB
 // module. Gated behind the `linux-tc` feature so `cargo test` on a
 // dev laptop stays quiet. In CI these run inside the tester docker image

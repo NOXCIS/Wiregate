@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 //! Go-parity log-format functions shared across WireGate Rust binaries.
 //!
 //! Each crate has its own sink (stdout, file, global logger) but the

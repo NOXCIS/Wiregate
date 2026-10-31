@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 //! Per-socket tuning. Mirrors `utils.hpp` (`socket_optimize_for_tunnel`,
 //! `socket_set_keep_alive_idle`) from the C++ implementation:
 //!

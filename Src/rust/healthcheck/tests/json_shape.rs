@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 // JSON-shape parity test for the healthcheck binary.
 //
 // Spawns the built binary with --json and asserts the output parses as the

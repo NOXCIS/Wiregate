@@ -1,0 +1,38 @@
+[package]
+name = "wiregate-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+wiregate-types = { path = "../wiregate-types" }
+wiregate-client = { path = "../wiregate-client" }
+wiregate-domain = { path = "../wiregate-domain" }
+ipnet.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+dioxus.workspace = true
+dioxus-router.workspace = true
+chrono.workspace = true
+qrcode.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+gloo-net.workspace = true
+gloo-storage.workspace = true
+gloo-timers = { version = "0.3", features = ["futures"] }
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+js-sys.workspace = true
+web-sys.workspace = true
+getrandom = { version = "0.2", features = ["js"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tokio.workspace = true
+arboard.workspace = true
+notify-rust.workspace = true
+webbrowser.workspace = true
+rfd.workspace = true
+directories.workspace = true

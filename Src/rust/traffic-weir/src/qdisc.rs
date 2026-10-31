@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 // Root qdisc lifecycle management - port of Src/traffic_weir/qdisc/qdisc.go.
 
 use std::process::Command;

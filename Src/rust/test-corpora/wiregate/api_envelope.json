@@ -1,0 +1,39 @@
+{
+  "status": true,
+  "message": null,
+  "data": [
+    {
+      "Status": false,
+      "Name": "wg0",
+      "PrivateKey": "AAEBAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fIA==",
+      "PublicKey": "",
+      "Address": "10.66.66.1/24",
+      "ListenPort": "51820",
+      "PreUp": "",
+      "PreDown": "",
+      "PostUp": "",
+      "PostDown": "",
+      "SaveConfig": true,
+      "DataUsage": {"Total": 0.0, "Sent": 0.0, "Receive": 0.0},
+      "ConnectedPeers": 0,
+      "TotalPeers": 2,
+      "Protocol": "wireguard",
+      "HasTor": false,
+      "Jc": "",
+      "Jmin": "",
+      "Jmax": "",
+      "S1": "",
+      "S2": "",
+      "H1": "",
+      "H2": "",
+      "H3": "",
+      "H4": "",
+      "I1": "",
+      "I2": "",
+      "I3": "",
+      "I4": "",
+      "I5": "",
+      "CPSAdaptation": {}
+    }
+  ]
+}

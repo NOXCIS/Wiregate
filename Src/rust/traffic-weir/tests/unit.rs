@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 // Pure-logic unit tests - port of Src/traffic_weir/tests/unit_test.go using
 // the production validators instead of the Go tests' inlined re-implementations.
 

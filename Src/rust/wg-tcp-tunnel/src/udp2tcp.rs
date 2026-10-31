@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 //! Client side: UDP listener that forwards packets to a TCP tunnel, with a
 //! per-source connection pool so each WireGuard peer gets its own TCP
 //! session (and therefore its own return path on the server side).

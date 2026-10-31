@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 // Golden parser tests for `tc filter show` output.
 //
 // Captures both the flower and u32 output shapes that RemoveFilter and

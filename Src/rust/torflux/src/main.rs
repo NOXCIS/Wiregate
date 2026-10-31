@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 // torflux - Rust port of Src/torflux/torflux.go.
 //
 // CLI:

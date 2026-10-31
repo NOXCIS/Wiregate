@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 // IFB (Intermediate Functional Block) device management.
 //
 // Port of Src/traffic_weir/ifb/ifb.go. Preserves the exact unique error

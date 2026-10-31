@@ -1,6 +1,9 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 // traffic-weir CLI entry point. Mirrors the control flow of
 // Src/traffic_weir/main.go byte-for-byte so existing call sites in
-// Src/wiregate/* and the sudoers allowlist do not need to change.
+// other WireGate crates and the sudoers allowlist do not need to change.
 
 use std::panic::{self, AssertUnwindSafe};
 use std::process::{Command, ExitCode};

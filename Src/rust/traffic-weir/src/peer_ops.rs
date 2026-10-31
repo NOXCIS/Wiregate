@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 // Per-peer tc shaping — shared by single-peer CLI and -batch stdin mode.
 
 use std::process::Command;

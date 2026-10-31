@@ -1,0 +1,18 @@
+[package]
+name = "wiregate-web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "wiregate-web"
+path = "src/main.rs"
+
+[dependencies]
+wiregate-ui = { path = "../wiregate-ui" }
+dioxus = { workspace = true, features = ["web"] }
+wasm-bindgen.workspace = true
+console_error_panic_hook = "0.1"

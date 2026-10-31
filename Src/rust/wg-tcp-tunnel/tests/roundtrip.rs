@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 //! End-to-end integration tests.
 //!
 //! These run both `tcp2udp` (server) and `udp2tcp` (client) as in-process

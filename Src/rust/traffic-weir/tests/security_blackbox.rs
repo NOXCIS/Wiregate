@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 // Blackbox security tests. Port of Src/traffic_weir/tests/security_test.go.
 //
 // The cases that only test argument/validator rejection run everywhere (no tc

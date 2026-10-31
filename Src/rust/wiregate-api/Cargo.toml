@@ -1,0 +1,64 @@
+[package]
+name = "wiregate-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+wiregate-types = { path = "../wiregate-types" }
+wiregate-domain = { path = "../wiregate-domain" }
+wiregate-store = { path = "../wiregate-store" }
+wiregate-system = { path = "../wiregate-system" }
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+bytes.workspace = true
+indexmap.workspace = true
+uuid.workspace = true
+tracing.workspace = true
+axum.workspace = true
+axum-extra.workspace = true
+axum-server.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+http.workspace = true
+mime.workspace = true
+url.workspace = true
+serde_urlencoded.workspace = true
+percent-encoding.workspace = true
+chrono.workspace = true
+bcrypt.workspace = true
+totp-rs.workspace = true
+rand.workspace = true
+base64.workspace = true
+sha2.workspace = true
+md-5 = "0.10"
+hmac.workspace = true
+aes-gcm.workspace = true
+subtle.workspace = true
+aes.workspace = true
+cbc.workspace = true
+ldap3.workspace = true
+lettre.workspace = true
+minijinja.workspace = true
+maud.workspace = true
+qrcode.workspace = true
+image.workspace = true
+rustls.workspace = true
+rcgen.workspace = true
+regex.workspace = true
+ipnet.workspace = true
+configparser.workspace = true
+sqlx.workspace = true
+reqwest.workspace = true
+redis.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 NOXCIS
+
 //! Command-line arguments.
 //!
 //! Flags mirror `Src/wg-tcp-tunnel/src/main.cpp` so `WgTcpTunnelManager.py`
