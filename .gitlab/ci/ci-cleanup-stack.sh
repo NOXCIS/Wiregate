@@ -41,9 +41,19 @@ fi
 avail_pct="$(df --output=pcent / 2>/dev/null | tr -dc '0-9' || echo 0)"
 echo "Disk usage before prune: ${avail_pct}%"
 docker volume prune -af >/dev/null 2>&1 || true
-docker builder prune -af >/dev/null 2>&1 || true
 docker image prune -f >/dev/null 2>&1 || true
-# If still tight (>85% used), drop dangling images aggressively too.
+# Never wipe the BuildKit cache here. Every compose job rebuilds the
+# production image, so the cached `cargo install dioxus-cli` and release
+# Rust layers are what keep those rebuilds to seconds. A wholesale
+# `builder prune -af` in before_script forced an ~8 minute cold build per
+# job and churned the very disk it was supposed to save. Only trim when the
+# volume is critically full, keeping the most recent layers.
+if [ "${avail_pct:-0}" -ge 90 ]; then
+    echo "Disk critically full — trimming build cache (keeping 4GB)."
+    docker builder prune -af --keep-storage 4GB >/dev/null 2>&1 || \
+        docker builder prune -af >/dev/null 2>&1 || true
+fi
+# If still tight (>85% used), drop unused images aggressively too.
 avail_pct="$(df --output=pcent / 2>/dev/null | tr -dc '0-9' || echo 0)"
 if [ "${avail_pct:-0}" -gt 85 ]; then
     echo "Disk still >85% — pruning unused images."
