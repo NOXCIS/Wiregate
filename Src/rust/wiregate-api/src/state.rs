@@ -260,11 +260,12 @@ impl AppState {
                     return;
                 }
             }
-            tracing::debug!(attempt, "configuration registry changed during reload; retrying");
+            tracing::debug!(
+                attempt,
+                "configuration registry changed during reload; retrying"
+            );
         }
-        tracing::warn!(
-            "configuration registry not replaced: mutations kept landing during reload"
-        );
+        tracing::warn!("configuration registry not replaced: mutations kept landing during reload");
     }
 
     async fn load_registry_from_disk(
