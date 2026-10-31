@@ -89,8 +89,15 @@ if err_output=$(cd "$hook_cwd" && "$QUICK_CMD" up "$iface" 2>&1); then
 fi
 
 # wg-quick failed — work around container / setconf issues we can handle here.
+#
+# "File exists" is a route collision, not a configuration error: mesh peers put
+# single-host AllowedIPs routes for the same tunnel addresses on every member
+# interface, and only one interface can own a given prefix in the main table.
+# wg-quick aborts (and deletes the interface) on the second add; the direct
+# setup path below installs the interface and applies routes best-effort, so
+# the remaining members still come up and peer handshakes work.
 if printf '%s' "$err_output" | grep -qiE \
-    'resolvconf|init system|src_valid_mark|permission denied|Missing WireGuard|Unknown device type|Protocol not supported|amneziawg-go|Message too large|Segmentation fault|Configuration parsing error|Line unrecognized|world accessible'; then
+    'resolvconf|init system|src_valid_mark|permission denied|Missing WireGuard|Unknown device type|Protocol not supported|amneziawg-go|Message too large|Segmentation fault|Configuration parsing error|Line unrecognized|world accessible|RTNETLINK answers: File exists|Address already in use'; then
     printf '%s: %s-quick failed, using direct setup (%s)\n' \
         "$(basename "$0")" "$variant" \
         "$(printf '%s' "$err_output" | head -1)" >&2

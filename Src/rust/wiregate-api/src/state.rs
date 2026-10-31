@@ -3,6 +3,7 @@
 
 //! Shared application state.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
@@ -222,6 +223,20 @@ impl AppState {
     pub async fn reload_configurations(&self) {
         let directory = self.conf_dir();
         let defaults = self.peer_defaults();
+        // Keep the previous in-memory copies so a transient read failure (for
+        // example a config file rewritten root-owned by `wg-quick save`) does
+        // not silently drop a live configuration from the registry.
+        let previous: HashMap<String, Configuration> = self
+            .configs
+            .read()
+            .map(|registry| {
+                registry
+                    .list()
+                    .into_iter()
+                    .map(|config| (config.name.clone(), config.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut registry = ConfigRegistry::new();
         if let Ok(entries) = std::fs::read_dir(&directory) {
             for entry in entries.flatten() {
@@ -247,8 +262,43 @@ impl AppState {
                         config.status = self.wg.interface_up(name).await;
                         let _ = registry.insert(config);
                     }
-                    Err(error) => {
-                        tracing::warn!(configuration = name, %error, "failed to load configuration");
+                    Err(_) => {
+                        // The entry can legitimately disappear (manual delete,
+                        // snapshot restore); never resurrect a file-less one.
+                        if !path.exists() {
+                            tracing::debug!(
+                                configuration = name,
+                                "configuration file removed during reload"
+                            );
+                            continue;
+                        }
+                        // `wg-quick up/down` runs as root and may leave the file
+                        // mode 0600 root-owned; repair it and retry once before
+                        // deciding the configuration is really unreadable.
+                        let _ = self.wg.fix_config_permissions(name).await;
+                        match Configuration::from_file(name, path.clone(), &defaults) {
+                            Ok(mut config) => {
+                                self.hydrate_peer_state(&mut config).await;
+                                config.status = self.wg.interface_up(name).await;
+                                let _ = registry.insert(config);
+                            }
+                            Err(error) => {
+                                if let Some(existing) = previous.get(name) {
+                                    tracing::warn!(
+                                        configuration = name,
+                                        %error,
+                                        "failed to reload configuration; keeping previous copy"
+                                    );
+                                    let _ = registry.insert(existing.clone());
+                                } else {
+                                    tracing::warn!(
+                                        configuration = name,
+                                        %error,
+                                        "failed to load configuration"
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
             }

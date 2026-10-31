@@ -372,6 +372,10 @@ pub async fn toggle_configuration(
     } else {
         state.wg.up(name, variant).await.map(|_| true)
     };
+    // `wg-quick up/down` (and the SaveConfig rewrite) runs as root, so the
+    // config file can come back root-owned. Repair it immediately: a later
+    // registry reload that cannot read the file must not drop the config.
+    let _ = state.wg.fix_config_permissions(name).await;
     match result {
         Ok(status) => {
             let mut updated = config;
