@@ -6,6 +6,9 @@ metadata:
 data:
   UVICORN_WORKERS: "1"
   UVICORN_LOG_LEVEL: "INFO"
+  # v3 dashboard implementation. The image also ships the legacy Python engine
+  # during the cutover; set to "python" to roll back without rebuilding.
+  WIREGATE_ENGINE: "rust"
   DASHBOARD_MODE: "production"
   DASHBOARD_TYPE: "scale"
   ALLOWED_ORIGINS: "*"

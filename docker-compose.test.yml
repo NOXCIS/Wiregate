@@ -42,6 +42,9 @@ services:
       # simple = SQLite; scale = PostgreSQL + Redis.  Overridden per mode by
       # scripts/tests/run_all_tests.sh (default: both modes, sequentially).
       DASHBOARD_TYPE: ${DASHBOARD_TYPE:-simple}
+      # WireGate 3.x ships only the Rust server; kept for older tooling that
+      # still exports WIREGATE_ENGINE.
+      WIREGATE_ENGINE: ${WIREGATE_ENGINE:-rust}
 
   # TCP passthrough for API suites when docker publish of wiregate:6060 is broken
   # on the host (TLS reset) while the dashboard is healthy on the compose network.
@@ -160,6 +163,7 @@ services:
       POSTGRES_DB: wiregate_b
       REDIS_DB: "1"
       TESTING_MODE: "true"
+      WIREGATE_ENGINE: ${WIREGATE_ENGINE:-rust}
     ports:
       - "6061:6060/tcp"
     sysctls:

@@ -31,7 +31,7 @@ scrub_rule() {
     local chain="$1"
     local flags="$2"
   local match="$3"
-    while /usr/sbin/iptables -D "$chain" ! -o lo ! -d 127.0.0.1 ! -s 127.0.0.1 \
+    while sudo /usr/sbin/iptables -D "$chain" ! -o lo ! -d 127.0.0.1 ! -s 127.0.0.1 \
         -p tcp --tcp-flags "$flags" "$match" -j DROP 2>/dev/null; do :; done
 }
 

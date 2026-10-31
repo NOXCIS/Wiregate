@@ -14,7 +14,6 @@
 *.md
 Docs/
 README*
-LICENSE
 SECURITY*
 
 # Development files
@@ -58,6 +57,7 @@ yarn-error.log*
 dist/
 build/
 *.egg-info/
+Src/rust/target/
 .eggs/
 
 # OS generated files

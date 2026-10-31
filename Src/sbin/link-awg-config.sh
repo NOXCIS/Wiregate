@@ -40,3 +40,11 @@ resolved=$(resolve_and_verify_prefix "$src" "/etc/wireguard") || exit 1
 
 mkdir -p "$dest_dir"
 /bin/ln -sf "$src" "$dest"
+
+# wg-quick/awg-quick resolve relative PreUp/PostUp hooks against their cwd.
+# Keep ./iptable-rules/... working from both config directories. Done here
+# (as root) because /etc/amnezia is not writable by the wiregate user.
+if [ -d /WireGate/iptable-rules ]; then
+    /bin/ln -sfn /WireGate/iptable-rules /etc/wireguard/iptable-rules
+    /bin/ln -sfn /WireGate/iptable-rules "$dest_dir/iptable-rules"
+fi

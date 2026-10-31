@@ -1,0 +1,125 @@
+name: Desktop installers
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-installers-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  DIOXUS_CLI_VERSION: "0.7.10"
+
+jobs:
+  build:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS arm64
+            os: macos-14
+            types: macos,dmg
+            artifact: wiregate-macos-arm64
+          - label: macOS x86_64
+            os: macos-13
+            types: macos,dmg
+            artifact: wiregate-macos-x86_64
+          - label: Linux x86_64
+            os: ubuntu-24.04
+            types: deb,appimage
+            artifact: wiregate-linux-x86_64
+          - label: Windows x86_64
+            os: windows-2022
+            types: msi,nsis
+            artifact: wiregate-windows-x86_64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: Src/rust -> target
+          shared-key: desktop-${{ matrix.artifact }}
+
+      - name: Install Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev \
+            libgtk-3-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev \
+            libayatana-appindicator3-dev librsvg2-dev patchelf file \
+            libfuse2 libxdo-dev
+
+      - name: Install Dioxus CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! cargo binstall --version >/dev/null 2>&1; then
+            cargo install cargo-binstall --locked
+          fi
+          cargo binstall --no-confirm "dioxus-cli@${DIOXUS_CLI_VERSION}" \
+            || cargo install dioxus-cli --version "${DIOXUS_CLI_VERSION}" --locked
+          dx --version
+
+      - name: Build installers
+        shell: bash
+        run: bash scripts/build-desktop-installer.sh --types "${{ matrix.types }}"
+
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            Src/rust/dist/desktop/**/*.dmg
+            Src/rust/dist/desktop/**/*.deb
+            Src/rust/dist/desktop/**/*.rpm
+            Src/rust/dist/desktop/**/*.AppImage
+            Src/rust/dist/desktop/**/*.msi
+            Src/rust/dist/desktop/**/*-setup.exe
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Publish installers
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download installers
+        uses: actions/download-artifact@v4
+        with:
+          path: installers
+          merge-multiple: true
+
+      - name: Generate checksums
+        run: |
+          cd installers
+          find . -maxdepth 2 -type f ! -name SHA256SUMS -print0 \
+            | sort -z \
+            | xargs -0 sha256sum > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: WireGate ${{ github.ref_name }}
+          draft: true
+          prerelease: false
+          generate_release_notes: true
+          files: installers/**

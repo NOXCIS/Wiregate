@@ -5,7 +5,7 @@ set -euo pipefail
 #
 # Why this exists:
 #   The dashboard runs as the `wiregate` user and needs to display *what Tor
-#   is actually running* (including vanguards' SAVECONF-applied HSLayer2Nodes
+#   is actually running* (including Tor SAVECONF-applied HSLayer2Nodes
 #   / HSLayer3Nodes / NumEntryGuards / NumDirectoryGuards lines). Tor itself
 #   rewrites the live torrc with mode 0600 after every SAVECONF call, so the
 #   `wiregate` user cannot read the file directly even when it is in group

@@ -30,7 +30,7 @@ if [ ! -f "$SRC" ]; then
 fi
 
 mkdir -p "$PUBLISH_DIR"
-# Nuitka non-root images remove /bin/cp; use cat to copy.
+# The minimal runtime image has no /bin/cp; use cat to copy.
 tmp="${DEST}.tmp.$$"
 cat "$SRC" > "$tmp"
 /bin/chown tor:tor "$tmp"
@@ -41,9 +41,9 @@ cat "$SRC" > "$tmp"
 # wiregate.sh just wrote into SRC. This catches silent failures of the
 # atomic-rename (e.g. if /bin/mv or /bin/chown go missing in a future
 # image-minimisation pass) which would otherwise leave a stale torrc in
-# DEST and make vanguards / torflux / healthcheck fail to authenticate
+# DEST and make torflux / healthcheck fail to authenticate
 # with no obvious cause. We use `grep` rather than a full file diff
-# because `cmp`/`diff` are not present in the minimal Nuitka image.
+# because `cmp`/`diff` are not present in the minimal runtime image.
 #
 # Three auth lines are required:
 #   `CookieAuthentication 1` enables the auth method,

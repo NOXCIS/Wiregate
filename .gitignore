@@ -56,6 +56,7 @@ dist/
 
 /Src/static/app/dist/
 /Src/static/app/node_modules/
+/scripts/ui/node_modules/
 
 /Src/db/*
 !/Src/db/wsgi.ini

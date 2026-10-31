@@ -8,7 +8,7 @@ set -euo pipefail
 # Usage: kill-dashboard.sh <pid> <TERM|KILL>
 #
 # The script verifies via /proc/<pid>/comm that the target is one of the
-# wiregate-owned binaries (`wiregate`, `vanguards`, `wiregate.sh`,
+# wiregate-owned binaries (`wiregate-server`, `wiregate.sh`,
 # `wg-tcp-tunnel`).  PID 1 is hard-rejected to prevent the wiregate user
 # from killing the init process.
 . /WireGate/sbin/lib/common.sh
@@ -49,7 +49,7 @@ fi
 comm=$(/bin/cat "$comm_file" 2>/dev/null | /bin/head -n1 || true)
 
 case "$comm" in
-    wiregate|vanguards|wiregate.sh|wg-tcp-tunnel|torflux|traffic-weir|tor) ;;
+    wiregate|wiregate-server|vanguards|wiregate.sh|wg-tcp-tunnel|torflux|traffic-weir|tor) ;;
     *)
         printf '%s: refusing to signal pid %s (comm=%s not in allow-list)\n' \
             "$(basename "$0")" "$pid" "$comm" >&2

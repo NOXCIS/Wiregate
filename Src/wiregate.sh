@@ -160,18 +160,18 @@ fit_awg_cps_in_configs() {
 # =============================================================================
 # Standardized SSL Certificate Retrieval
 # =============================================================================
-# This function mirrors the Python SSLCertManager priority logic:
+# This function mirrors the Rust TLS discovery priority logic:
 # 1. Environment variables (SSL_CERTFILE/SSL_KEYFILE)
 # 2. Standard locations (/WireGate/SSL_CERT, ./SSL_CERT, ./configs/ssl, /etc/ssl/wiregate)
 #
-# Note: SSL is ALWAYS enabled. If no certificates are found here, the Python
-# code will auto-generate self-signed certificates.
+# Note: TLS is enabled by default. If no certificates are found here,
+# wiregate-server auto-generates a self-signed pair.
 #
 # Usage:
 #   if find_ssl_certificates; then
 #       echo "Cert: $SSL_CERT_FILE, Key: $SSL_KEY_FILE"
 #   else
-#       echo "No certificates found (Python will auto-generate)"
+#       echo "No certificates found (server will auto-generate)"
 #   fi
 #
 # Sets global variables:
@@ -221,7 +221,7 @@ find_ssl_certificates() {
         fi
     done
     
-    # No certificates found - Python will auto-generate self-signed certs
+    # No certificates found - wiregate-server will generate a self-signed pair
     echo "[SSL] No SSL certificates found (self-signed will be auto-generated)"
     return 1
 }
@@ -333,7 +333,7 @@ equals='============================================================'
 log_dir="./log"
 export WGD_IPTABLES_DNS=1.1.1.1
 WGD_TOR_PROXY="${WGD_TOR_PROXY:-false}"
-# Dashboard listen port (HTTPS); the Python entrypoint reads the same env var.
+# Dashboard listen port (HTTPS); wiregate-server reads the same env var.
 WGD_REMOTE_ENDPOINT_PORT="${WGD_REMOTE_ENDPOINT_PORT:-6060}"
 
 
@@ -341,7 +341,9 @@ WGD_REMOTE_ENDPOINT_PORT="${WGD_REMOTE_ENDPOINT_PORT:-6060}"
 # Pure bash (no dirname): minimal containers may not ship coreutils on PATH.
 _wiregate_script="${BASH_SOURCE[0]:-$0}"
 WIREGATE_ROOT="$(cd "${_wiregate_script%/*}" && pwd)"
-WGD_CONF_PATH="${WGD_CONF_PATH:-/etc/wireguard}"
+# WGD_CONF_PATH is the canonical name; accept the legacy WGDCONF_PATH spelling
+# used by .env/K8s so overriding the config directory keeps working.
+WGD_CONF_PATH="${WGD_CONF_PATH:-${WGDCONF_PATH:-/etc/wireguard}}"
 WGD_TOR_PLUGIN="${WGD_TOR_PLUGIN:-obfs4}"
 # WGD_TOR_PLUGIN is interpolated into the generated torrc and into an
 # `exec /usr/local/bin/<plugin>` line, so an unvalidated value would allow
@@ -622,7 +624,7 @@ _make_torrc_base() {
     echo -e "MaxMemInQueues 128 MB \n" >> "$stage_path"
 
     echo -e "ControlPort ${control_port} \n" >> "$stage_path"
-    # All Tor control-port consumers (vanguards, torflux, healthcheck) run as
+    # All Tor control-port consumers (torflux, healthcheck) run as
     # the `tor` user and authenticate via the cookie file. There is no
     # HashedControlPassword line and no cleartext password anywhere in env or
     # argv. The cookie path is also reported by Tor over PROTOCOLINFO, so
@@ -716,6 +718,10 @@ make_dns_torrc() {
 _run_oneshot_vanguards() {
     local vg_port=$1
     local vg_state=$2
+    if [ ! -x /WireGate/vanguards ]; then
+        echo "[TOR-VANGUARDS] /WireGate/vanguards is not installed; skipping vanguards update."
+        return 0
+    fi
     sudo -u tor /WireGate/vanguards --one_shot_vanguards --state "${vg_state}" \
         --control_port "${vg_port}" &
 }
@@ -1003,30 +1009,21 @@ check_dashboard_status(){
 
 dashboard_start() {
     printf "%s\n" "$equals"
-    
-    # SSL is ALWAYS enabled. The Python code will:
-    # 1. Use custom certs from SSL_CERTFILE/SSL_KEYFILE env vars (if set)
-    # 2. Search standard locations for certs
-    # 3. Auto-generate self-signed certs if none found
-    
-    echo "[WIREGATE] Starting dashboard with SSL (always enabled)..."
-    
-    # Check for existing certificates (informational only)
-    if find_ssl_certificates; then
-        # Pass explicit paths if found (highest priority)
-        ./wiregate --certfile "$SSL_CERT_FILE" --keyfile "$SSL_KEY_FILE" &
-    else
-        echo "[WIREGATE] No certificates found - self-signed will be auto-generated"
-        echo "[WIREGATE] To use custom certificates, set SSL_CERTFILE/SSL_KEYFILE or place"
-        echo "[WIREGATE] cert.pem and key.pem in: /WireGate/SSL_CERT/, ./configs/ssl/, etc."
-        ./wiregate &
+
+    # WireGate 3.x is the Rust server only. The Rust binary owns TLS
+    # discovery/generation, background workers and signal handling;
+    # wiregate.sh still performs the privileged interface/Tor bring-up above.
+    if [ "${WIREGATE_ENGINE:-rust}" != "rust" ]; then
+        echo "[WIREGATE] WIREGATE_ENGINE=${WIREGATE_ENGINE} is no longer supported; starting the Rust server."
     fi
-    
-    local wiregate_pid=$!
-    echo "$wiregate_pid" > "$PID_FILE"
-    CHILD_PIDS+=("$wiregate_pid")
-    echo "[WIREGATE] Started HTTPS server (PID: $wiregate_pid)"
+    echo "[WIREGATE] Starting Rust dashboard server..."
+    ./wiregate-server &
+    local rust_pid=$!
+    echo "$rust_pid" > "$PID_FILE"
+    CHILD_PIDS+=("$rust_pid")
+    echo "[WIREGATE] Started Rust HTTPS server (PID: $rust_pid)"
     echo "[WIREGATE] Access via: https://your-domain:${WGD_REMOTE_ENDPOINT_PORT}"
+    return 0
 }
 dashboard_stop () {
     printf "%s\n" "$equals"  
@@ -1159,7 +1156,12 @@ init_tor_vanguards() {
     printf "%s\n" "$equals"
     printf "[TOR] Starting Tor & VanGuards ...\n"
     printf "%s\n" "$equals"
-    
+
+    if [ ! -x /WireGate/vanguards ]; then
+        echo "[TOR-VANGUARDS] vanguards helper not installed; Tor starts without vanguard path selection."
+        return 0
+    fi
+
     # Wait for both Tor log files to be created
     retries=0
     max_file_wait=60  # Wait up to 60 seconds for log files to appear
@@ -1171,7 +1173,7 @@ init_tor_vanguards() {
     done
     
     if [[ ! -f "/var/log/tor/log" ]] || [[ ! -f "/var/log/tor/dnslog" ]]; then
-        echo "[TOR-VANGUARDS] One or both Tor log files not found after waiting. Skipping vanguards.py start."
+        echo "[TOR-VANGUARDS] One or both Tor log files not found after waiting. Skipping vanguards start."
         return
     fi
 
@@ -1315,18 +1317,8 @@ start_core() {
 	fi
 	
 	# wg-quick / awg-quick evaluate PostUp/PreDown relative to the caller's cwd.
-	# Symlink iptable-rules beside configs so ./iptable-rules/... hooks resolve
-	# under both ${WGD_CONF_PATH} (wg-quick) and /etc/amnezia/amneziawg (awg-quick).
-	local awg_conf_path="/etc/amnezia/amneziawg"
-	if [ -d "${WIREGATE_ROOT}/iptable-rules" ]; then
-		if [ ! -e "${WGD_CONF_PATH}/iptable-rules" ]; then
-			ln -sfn "${WIREGATE_ROOT}/iptable-rules" "${WGD_CONF_PATH}/iptable-rules"
-		fi
-		mkdir -p "$awg_conf_path"
-		if [ ! -e "${awg_conf_path}/iptable-rules" ]; then
-			ln -sfn "${WIREGATE_ROOT}/iptable-rules" "${awg_conf_path}/iptable-rules"
-		fi
-	fi
+	# The privileged link-awg-config.sh helper mirrors each .conf (and the
+	# iptable-rules directory) into /etc/amnezia/amneziawg below.
 
 	# Re-assign config_files to ensure it includes any newly created configurations
 	local config_files=$(secure_exec find ${WGD_CONF_PATH} -type f -name "*.conf")
@@ -1403,7 +1395,10 @@ start_core() {
 # when TESTING_MODE runs the API suites from the host.
 testing_mode_scrub_iptables() {
     [[ "${TESTING_MODE:-}" == "true" ]] || return 0
-    sudo /WireGate/sbin/testing-mode-iptables.sh
+    # The helper escalates only its iptables calls via the scoped
+    # /usr/sbin/iptables sudoers grant; it must run unprivileged so it can
+    # refresh the wiregate-owned hook templates.
+    /WireGate/sbin/testing-mode-iptables.sh || true
 }
 set_proxy () {
     # Default to the non-Tor post scripts; only "true" opts into tor-post.
@@ -1722,17 +1717,6 @@ run_pre_start_setup() {
     fi
 
 }
-metal_install() {
-    printf "%s\n" "$equals"
-    printf "[WIREGATE] Metal Install\n"
-    printf "%s\n" "$equals"
-    sudo make install
-    sudo make clean
-    printf "%s\n" "$equals"
-    printf "[WIREGATE] Metal Install Complete\n"
-    printf "%s\n" "$equals"
-    run_pre_install_setup
-}
 
 if [ "$#" != 1 ]; then
     help
@@ -1753,9 +1737,7 @@ else
             printf "%s\n" "$dashes"
         fi
     elif [ "$1" = "install" ]; then
-        run_pre_install_setup 
-    elif [ "$1" = "metal_install" ]; then
-        metal_install
+        run_pre_install_setup
     fi
 fi
 

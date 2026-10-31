@@ -1,0 +1,21 @@
+# Linux desktop installer builder used by GitLab CI.
+#
+# Includes the GTK/WebKitGTK development headers wry needs plus the Dioxus CLI.
+# The image is tagged locally by the CI job; Docker layer caching keeps rebuilds
+# cheap when only the project sources change.
+FROM rust:1.90-bookworm
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential pkg-config libssl-dev \
+        libgtk-3-dev libwebkit2gtk-4.1-dev libjavascriptcoregtk-4.1-dev \
+        libayatana-appindicator3-dev librsvg2-dev patchelf file \
+        libfuse2 libxdo-dev \
+        ca-certificates curl git \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG DIOXUS_CLI_VERSION=0.7.10
+RUN cargo install dioxus-cli --version "${DIOXUS_CLI_VERSION}" --locked \
+    && dx --version
+
+WORKDIR /src
