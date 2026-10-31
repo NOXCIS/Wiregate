@@ -35,6 +35,10 @@ pub struct AppState {
     pub dashboard: Arc<DashboardConfig>,
     pub auth: Arc<AuthService>,
     pub configs: RwLock<ConfigRegistry>,
+    /// Serializes configuration creation so the duplicate-name/port/address
+    /// probe (read lock) and the insert (write lock) cannot interleave between
+    /// concurrent requests (TOCTOU).
+    pub create_lock: tokio::sync::Mutex<()>,
     pub wg: WgBackend,
     pub hooks: HookStore,
     pub weir: wiregate_system::TrafficWeirController,
@@ -89,6 +93,7 @@ impl AppState {
             dashboard,
             auth,
             configs: RwLock::new(ConfigRegistry::new()),
+            create_lock: tokio::sync::Mutex::new(()),
             wg,
             hooks,
             weir,
@@ -133,6 +138,7 @@ impl AppState {
             dashboard,
             auth,
             configs: RwLock::new(ConfigRegistry::new()),
+            create_lock: tokio::sync::Mutex::new(()),
             wg,
             hooks,
             weir,

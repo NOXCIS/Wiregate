@@ -220,6 +220,10 @@ async fn remove_awg_symlink(name: &str) {
 }
 
 async fn add_configuration_inner(state: &AppState, data: &Value) -> Result<(), ApiError> {
+    // Serialize creates end-to-end: the duplicate probe below runs under a read
+    // lock, so without this guard two concurrent POSTs can both pass the check
+    // and insert the same name/port/address (TOCTOU).
+    let _create_guard = state.create_lock.lock().await;
     for key in ["ConfigurationName", "Address", "ListenPort"] {
         if data.get(key).is_none() {
             return Err(ApiError::bad_request(
