@@ -16,7 +16,7 @@ rust_root="$(cd "$here/../../../Src/rust" && pwd)"
 
 (cd "$rust_root" && cargo build --release --bin traffic-weir)
 
-out="$rust_root/target/release/traffic-weir"
+out="${CARGO_TARGET_DIR:-$rust_root/target}/release/traffic-weir"
 
 if [[ -x "$out" ]]; then
     cp -f "$out" "$here/traffic-weir"

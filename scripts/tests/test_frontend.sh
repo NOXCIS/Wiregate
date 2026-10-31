@@ -67,7 +67,7 @@ fi
 if command -v dx >/dev/null 2>&1; then
     echo "[WEB] dx build --platform web --package wiregate-web --release..."
     if ( cd "$RUST_DIR" && dx build --platform web --package wiregate-web --release ) >>"$API_LOG" 2>&1; then
-        WEB_OUT="$RUST_DIR/target/dx/wiregate-web/release/web/public"
+        WEB_OUT="${CARGO_TARGET_DIR:-$RUST_DIR/target}/dx/wiregate-web/release/web/public"
         if [ -f "$WEB_OUT/index.html" ] && \
            find "$WEB_OUT/assets" -maxdepth 1 -type f -name '*.wasm' | grep -q .; then
             test_pass "Dioxus web release bundle (index.html + WASM assets)"

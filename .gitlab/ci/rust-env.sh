@@ -28,6 +28,17 @@ fi
 
 export CARGO_HOME RUSTUP_HOME
 
+# One shared build directory for every host job. The shell runner has four
+# build slots; per-slot target dirs duplicated multi-GB artifacts and filled
+# the 38 GB disk mid-pipeline. Jobs are serialized per runner by resource_group,
+# so a single warm target keeps builds incremental without the duplication.
+WG_CI_CARGO_TARGET_DIR="${WG_CI_CARGO_TARGET_DIR:-${WG_CI_RUST_ROOT}/target}"
+if mkdir -p "${WG_CI_CARGO_TARGET_DIR}" 2>/dev/null &&
+   [ -w "${WG_CI_CARGO_TARGET_DIR}" ]; then
+    CARGO_TARGET_DIR="${WG_CI_CARGO_TARGET_DIR}"
+    export CARGO_TARGET_DIR
+fi
+
 # Install stable only when absent — with a shared home the nightly
 # rustup-init re-sync is pure disk churn.
 if [ ! -x "${CARGO_HOME}/bin/cargo" ]; then

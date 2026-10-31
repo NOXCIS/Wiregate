@@ -8,6 +8,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CRATE_ROOT="$ROOT/Src/rust"
 OUT_DIR="${WIREGATE_WEB_DIST:-$ROOT/Src/static/app/dist}"
 COLLECT_DIR="$CRATE_ROOT/dist/web"
+# Respect a shared CI target dir (CARGO_TARGET_DIR); local builds use the default.
+TARGET_DIR="${CARGO_TARGET_DIR:-$CRATE_ROOT/target}"
 
 if ! command -v dx >/dev/null 2>&1; then
   echo "error: the Dioxus CLI (dx) is required; install it with 'cargo install dioxus-cli --version 0.7.10 --locked'" >&2
@@ -17,10 +19,10 @@ fi
 cd "$CRATE_ROOT"
 # Dioxus leaves content-hashed assets from previous builds in the output tree;
 # remove them so the published bundle only contains the current build.
-rm -rf "$CRATE_ROOT/target/dx/wiregate-web/release/web/public"
+rm -rf "$TARGET_DIR/dx/wiregate-web/release/web/public"
 dx build --platform web --package wiregate-web --release
 
-BUILT="$CRATE_ROOT/target/dx/wiregate-web/release/web/public"
+BUILT="$TARGET_DIR/dx/wiregate-web/release/web/public"
 if [[ ! -f "$BUILT/index.html" ]]; then
   echo "error: expected Dioxus web build at $BUILT" >&2
   exit 1

@@ -187,6 +187,11 @@ preflight:disk:
                   find "$builds_root" -type d \
                     \( -name target -o -name llvm-cov-target \) \
                     -prune -exec rm -rf {} + 2>/dev/null || true
+                  shared_target="${WG_CI_CARGO_TARGET_DIR:-${WG_CI_RUST_ROOT:-/opt/wg-ci/rust}/target}"
+                  if [ -d "$shared_target" ] && [ "${usage:-100}" -ge 85 ]; then
+                    echo "Dropping shared cargo target ${shared_target} (${usage}% full)"
+                    rm -rf "${shared_target}/debug" "${shared_target}/llvm-cov-target" 2>/dev/null || true
+                  fi
                 else
                   echo "cargo/rustc active — skipping cargo target sweep"
                 fi
@@ -468,11 +473,6 @@ lint:rust-clippy:
   timeout: 45m
   # Toolchain homes live outside the build dir (.gitlab/ci/rust-env.sh) —
   # only the incremental target dir stays cached.
-  cache:
-    key: "rust-${CI_COMMIT_REF_SLUG}"
-    paths:
-      - Src/rust/target/
-    policy: pull-push
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
     - . .gitlab/ci/rust-env.sh
@@ -508,11 +508,6 @@ test-unit:rust:
   timeout: 45m
   # Toolchain homes live outside the build dir (.gitlab/ci/rust-env.sh) —
   # only the incremental target dir stays cached.
-  cache:
-    key: "rust-${CI_COMMIT_REF_SLUG}"
-    paths:
-      - Src/rust/target/
-    policy: pull-push
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
     - sh .gitlab/ci/docker-setup.sh
@@ -539,11 +534,6 @@ test-unit:frontend:
     - docker
   rules: *mr_or_main_push
   timeout: 45m
-  cache:
-    key: "rust-${CI_COMMIT_REF_SLUG}"
-    paths:
-      - Src/rust/target/
-    policy: pull-push
   variables:
     CI_DEPS: bash
   before_script:
@@ -583,11 +573,6 @@ test-unit:traffic-weir:
   timeout: 30m
   # Toolchain homes live outside the build dir (.gitlab/ci/rust-env.sh) —
   # only the incremental target dir stays cached.
-  cache:
-    key: "rust-traffic-weir-${CI_COMMIT_REF_SLUG}"
-    paths:
-      - Src/rust/target/
-    policy: pull-push
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
     - . .gitlab/ci/rust-env.sh
@@ -607,11 +592,6 @@ test-unit:traffic-weir-coverage:
   timeout: 30m
   # Toolchain homes live outside the build dir (.gitlab/ci/rust-env.sh) —
   # only the incremental target dir stays cached.
-  cache:
-    key: "rust-traffic-weir-${CI_COMMIT_REF_SLUG}"
-    paths:
-      - Src/rust/target/
-    policy: pull-push
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
     - . .gitlab/ci/rust-env.sh
@@ -641,11 +621,6 @@ test-unit:traffic-weir-build:
   timeout: 30m
   # Toolchain homes live outside the build dir (.gitlab/ci/rust-env.sh) —
   # only the incremental target dir stays cached.
-  cache:
-    key: "rust-traffic-weir-${CI_COMMIT_REF_SLUG}"
-    paths:
-      - Src/rust/target/
-    policy: pull-push
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
     - . .gitlab/ci/rust-env.sh
