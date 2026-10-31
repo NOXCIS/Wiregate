@@ -739,6 +739,26 @@ compose() {
 # tests always run against current sources, exactly as the production image
 # ships.  Extra args are passed through (e.g. service names, --no-build).
 # When COMPOSE_PROFILES includes ``mesh``, waits for wiregate-node-b as well.
+# ci_disk_guard — emergency-only reclaim before a compose build in CI.
+# preflight:disk keeps the volume healthy at pipeline start; this catches a
+# host that filled up mid-pipeline (ENOSPC makes redis/postgres unhealthy and
+# aborts the stack bring-up).  Keep recent layers when the Docker version
+# supports --keep-storage so the rebuild stays incremental.
+ci_disk_guard() {
+    [ -n "${CI:-}" ] || return 0
+    command -v docker >/dev/null 2>&1 || return 0
+    local usage
+    usage=$(df -Pk "$ROOT_DIR" 2>/dev/null | awk 'NR==2 {gsub("%",""); print $5}')
+    [ -n "$usage" ] || return 0
+    if [ "$usage" -ge 85 ]; then
+        echo "Disk ${usage}% full — trimming stale build cache before compose build" >&2
+        docker builder prune -af --keep-storage 6GB >/dev/null 2>&1 || \
+            docker builder prune -af >/dev/null 2>&1 || true
+        docker image prune -af --filter until=24h >/dev/null 2>&1 || true
+        df -h "$ROOT_DIR" 2>/dev/null | tail -1 >&2 || true
+    fi
+}
+
 compose_up() {
     echo "=== Bringing up live WireGate stack (docker compose) ==="
     [ -n "${DASHBOARD_TYPE:-}" ] && echo "    DASHBOARD_TYPE=${DASHBOARD_TYPE}"
@@ -749,6 +769,7 @@ compose_up() {
     # only way to guarantee the suite exercises the commit under test.  (The
     # old "skip the rebuild in CI" shortcut silently tested stale binaries.)
     if [ -n "${CI:-}" ]; then
+        ci_disk_guard
         compose build wiregate
         compose up -d "$@"
     else

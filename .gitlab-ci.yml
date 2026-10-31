@@ -205,15 +205,20 @@ preflight:disk:
             if command -v docker >/dev/null 2>&1; then
               echo "=== docker storage before reclaim ==="
               docker system df || true
-              # BuildKit cache mounts (cargo target/, wasm target/) are kept
-              # for 24h, so a canceled build's multi-GB cache survives and
-              # the next build dies with ENOSPC mid-compile. At >=75% drop
-              # the cache unconditionally — it is rebuilt on demand and the
-              # runner has no room for a 24h grace window.
-              docker builder prune -af || true
-              docker image prune -af || true
+              # Keep warm BuildKit layers: a wholesale `builder prune -a`
+              # forces every compose suite to cold-build the Rust image,
+              # which fills the 38 GB volume and costs ~15 min per job.
+              # Only stale (>24h) cache and dangling images are reclaimed
+              # here; compose_up has an emergency guard for mid-pipeline
+              # pressure.
+              docker image prune -f || true
+              docker builder prune -f --filter until=24h || true
               echo "=== docker storage after reclaim ==="
               docker system df || true
+            fi
+            if [ "${usage:-100}" -ge 85 ] && command -v docker >/dev/null 2>&1; then
+              echo "Build volume still ${usage}% full — pruning unused docker images"
+              docker image prune -af || true
             fi
             usage="$(df -Pk . | awk 'NR==2 {gsub("%",""); print $5}')"
             echo "Build volume usage after prune: ${usage:-?}%"
