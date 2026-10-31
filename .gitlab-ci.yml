@@ -155,8 +155,11 @@ preflight:disk:
   stage: preflight
   tags:
     - docker
+  # Serialize the reclaim pass with this host's heavy jobs: pruning BuildKit
+  # cache while another pipeline is compiling would break that build.
+  resource_group: docker-ci-host-$CI_RUNNER_ID
   rules: *mr_or_main_push
-  timeout: 5m
+  timeout: 10m
   variables:
     WG_CI_DISK_THRESHOLD: "90"
   script:
@@ -200,12 +203,17 @@ preflight:disk:
               fi
             fi
             if command -v docker >/dev/null 2>&1; then
-              docker image prune -f || true
-              docker builder prune -f --filter until=24h || true
-            fi
-            if [ "${usage:-100}" -ge 85 ] && command -v docker >/dev/null 2>&1; then
-              echo "Build volume still ${usage}% full — pruning unused docker images"
+              echo "=== docker storage before reclaim ==="
+              docker system df || true
+              # BuildKit cache mounts (cargo target/, wasm target/) are kept
+              # for 24h, so a canceled build's multi-GB cache survives and
+              # the next build dies with ENOSPC mid-compile. At >=75% drop
+              # the cache unconditionally — it is rebuilt on demand and the
+              # runner has no room for a 24h grace window.
+              docker builder prune -af || true
               docker image prune -af || true
+              echo "=== docker storage after reclaim ==="
+              docker system df || true
             fi
             usage="$(df -Pk . | awk 'NR==2 {gsub("%",""); print $5}')"
             echo "Build volume usage after prune: ${usage:-?}%"
