@@ -48,7 +48,10 @@ regex = "1"
 chrono = { version = "0.4", features = ["clock", "std", "serde"] }
 fnv = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# float_roundtrip keeps `last_activity` (f64) bit-exact across the encrypted
+# session JSON round-trip; the default fast float parser is not correctly
+# rounded and made session_cipher_round_trip flaky.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 libc = "0.2"
 anyhow = "1"
 thiserror = "2"

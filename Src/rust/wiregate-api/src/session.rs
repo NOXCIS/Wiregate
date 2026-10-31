@@ -532,6 +532,22 @@ mod tests {
         assert!(cipher.decrypt("not-a-session").is_none());
     }
 
+    /// Regression: serde_json's default number parser is not correctly
+    /// rounded, so this timestamp decoded one ULP low and made
+    /// `session_cipher_round_trip` intermittently fail. Keep the
+    /// `float_roundtrip` feature enabled or this test will catch it.
+    #[test]
+    fn session_timestamp_json_round_trip_is_bit_exact() {
+        let value: f64 = 1_793_439_388.859_794_1;
+        let encoded = serde_json::to_string(&value).unwrap();
+        let decoded: f64 = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(
+            value.to_bits(),
+            decoded.to_bits(),
+            "encoded={encoded} decoded={decoded:?}"
+        );
+    }
+
     #[test]
     fn cookie_parser_handles_multiple_values() {
         let cookies = "session=abc; authToken=def; theme=dark";
