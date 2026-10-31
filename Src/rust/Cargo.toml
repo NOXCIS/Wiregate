@@ -127,6 +127,15 @@ notify-rust = "4"
 directories = "6"
 webbrowser = "1"
 
+# CI runners are disk-constrained and build several jobs per host. Full DWARF
+# roughly doubles target dirs; line tables keep backtraces useful at a fraction
+# of the size. Test/coverage builds do not need more than this.
+[profile.dev]
+debug = 1
+
+[profile.test]
+debug = 1
+
 [profile.release]
 opt-level = 3
 lto = "fat"
