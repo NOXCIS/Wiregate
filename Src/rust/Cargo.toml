@@ -118,7 +118,10 @@ js-sys = "0.3"
 web-sys = { version = "0.3", features = ["Window", "Document", "HtmlInputElement", "HtmlTextAreaElement", "HtmlSelectElement", "HtmlCanvasElement", "CanvasRenderingContext2d", "Blob", "BlobPropertyBag", "FormData", "Url", "Clipboard", "Navigator", "Notification", "File", "FileList", "HtmlAnchorElement", "Element", "HtmlElement", "Location", "Storage", "Event", "EventTarget", "KeyboardEvent", "MouseEvent", "Window", "Document", "DomRect", "MediaQueryList"] }
 dioxus-desktop = "0.7.3"
 keyring = "4"
-rfd = "0.15"
+# Use the XDG desktop portal backend only. rfd's default `wayland` feature links
+# libwayland through pkg-config, which the headless CI runners do not have, and
+# `wiregate-ui` is unit-tested natively there (see scripts/tests/test_frontend.sh).
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 arboard = "3"
 notify-rust = "4"
 directories = "6"

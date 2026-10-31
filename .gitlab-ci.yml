@@ -531,7 +531,10 @@ test-unit:frontend:
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
     - . .gitlab/ci/rust-env.sh
-    - rustup target add wasm32-unknown-unknown
+    # Src/rust/rust-toolchain.toml pins 1.90.0; add the wasm target for that
+    # toolchain (running from the crate root makes rustup honour the pin,
+    # otherwise the target lands in `stable` and cargo can't find core/std).
+    - ( cd Src/rust && rustup target add wasm32-unknown-unknown )
     - chmod +x scripts/tests/test_frontend.sh
   script:
     - export PATH="${CARGO_HOME}/bin:${PATH}"

@@ -42,7 +42,15 @@ else
 fi
 
 # ── 2. Browser entrypoint wasm compile check ─────────────────────────────────
-if rustup target list --installed 2>/dev/null | grep -qx wasm32-unknown-unknown; then
+# `Src/rust/rust-toolchain.toml` pins the compiler version, so ask rustup from
+# the crate root: a target installed for `stable` is invisible to the pinned
+# toolchain and cargo would fail with "can't find crate for `core`".
+if ! ( cd "$RUST_DIR" && rustup target list --installed 2>/dev/null | grep -qx wasm32-unknown-unknown ); then
+    echo "[WEB] installing wasm32-unknown-unknown for the pinned toolchain..."
+    ( cd "$RUST_DIR" && rustup target add wasm32-unknown-unknown ) >>"$API_LOG" 2>&1 || true
+fi
+
+if ( cd "$RUST_DIR" && rustup target list --installed 2>/dev/null | grep -qx wasm32-unknown-unknown ); then
     echo "[WEB] cargo check -p wiregate-web --target wasm32-unknown-unknown..."
     if ( cd "$RUST_DIR" && cargo check -p wiregate-web --target wasm32-unknown-unknown --quiet ) >>"$API_LOG" 2>&1; then
         test_pass "Browser entrypoint compiles for wasm32"
