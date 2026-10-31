@@ -742,16 +742,14 @@ compose() {
 compose_up() {
     echo "=== Bringing up live WireGate stack (docker compose) ==="
     [ -n "${DASHBOARD_TYPE:-}" ] && echo "    DASHBOARD_TYPE=${DASHBOARD_TYPE}"
-    # In CI the image was pre-built by build:docker earlier in THIS pipeline —
-    # reuse it and skip the redundant rebuild.  Two guards matter:
-    #   - test the -q OUTPUT (the exit code is always 0, so the old check
-    #     never failed and CI never rebuilt);
-    #   - scheduled nightlies run no build:docker job (its rules exclude
-    #     schedule), so they must NOT trust a stale wiregate:prod tag left by
-    #     a previous pipeline — they build here to test current sources.
-    if [ -n "${CI:-}" ] &&
-       [ "${CI_PIPELINE_SOURCE:-}" != "schedule" ] &&
-       [ -n "$(docker images -q wiregate:prod 2>/dev/null)" ]; then
+    # Never trust an existing wiregate:prod tag on a self-hosted runner: it may
+    # have been left by a previous pipeline, and compose jobs with
+    # `needs: build:docker (optional)` can start before THIS pipeline's image
+    # is ready.  Rebuilding here is cheap when layers are cached, and it is the
+    # only way to guarantee the suite exercises the commit under test.  (The
+    # old "skip the rebuild in CI" shortcut silently tested stale binaries.)
+    if [ -n "${CI:-}" ]; then
+        compose build wiregate
         compose up -d "$@"
     else
         compose up -d --build "$@"
