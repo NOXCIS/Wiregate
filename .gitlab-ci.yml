@@ -18,6 +18,7 @@ stages:
   - post-security
   - benchmark
   - stress
+  - package
   - report
 
 variables:
@@ -216,7 +217,7 @@ preflight:disk:
     - sh .gitlab/ci/docker-setup.sh
 
 # ── SAST: Semgrep multi-language static analysis ──────────────────────────────
-# Covers Python, JavaScript, Shell, Dockerfile, YAML.  Emits SARIF for GitLab
+# Covers Rust, Shell, Dockerfile, YAML and the Dioxus source tree.  Emits SARIF for GitLab
 # MR diff annotations.  Non-blocking while we triage the initial findings.
 sast:semgrep:
   stage: security
@@ -282,9 +283,7 @@ secret_detection:
       secret_detection: gl-secret-detection-report.json
 
 # ── Dependency / CVE Scanning ─────────────────────────────────────────────────
-# Python: pip-audit checks requirements.txt against the PyPA advisory DB.
 # Rust:   cargo-audit checks Cargo.lock against the RustSec advisory DB.
-# JS:     npm audit checks package-lock against the GitHub advisory DB.
 dependency_scanning:
   stage: security
   extends: .security_scan
@@ -292,21 +291,6 @@ dependency_scanning:
   allow_failure: true
   timeout: 30m
   script:
-    # Python (pip-audit) — requirements-dev.txt is the only Python deps file
-    - |
-      REQ_FILE="Src/wiregate/tests/requirements-dev.txt"
-      if [ -f "$REQ_FILE" ]; then
-        echo "=== Python dependency scan (pip-audit) ==="
-        docker run --rm \
-          -v "${CI_PROJECT_DIR}:/src" -w /src \
-          python:3.13-slim sh -c "
-            pip install --quiet pip-audit \
-            && pip-audit -r /src/$REQ_FILE --format json \
-              -o /src/pip-audit.json
-          " || echo "WARNING: pip-audit failed (non-blocking)"
-      else
-        echo "=== Python dependency scan skipped (no $REQ_FILE) ==="
-      fi
     # Rust (cargo-audit)
     - |
       if [ -f Src/rust/Cargo.lock ]; then
@@ -322,24 +306,11 @@ dependency_scanning:
             fi
           " || echo "WARNING: cargo-audit failed (non-blocking)"
       fi
-    # JavaScript (npm audit)
-    - |
-      if [ -f Src/static/app/package.json ]; then
-        echo "=== JavaScript dependency scan (npm audit) ==="
-        docker run --rm \
-          -v "${CI_PROJECT_DIR}:/src" -w /src/Src/static/app \
-          node:20-slim sh -c "
-            npm install --quiet --package-lock-only 2>/dev/null || true
-            npm audit --json > /src/npm-audit.json 2>/dev/null
-          " || echo "WARNING: npm audit failed (non-blocking)"
-      fi
   artifacts:
     when: always
     expire_in: 1 week
     paths:
-      - pip-audit.json
       - cargo-audit.json
-      - npm-audit.json
 
 # ── Container Scanning (Trivy) ────────────────────────────────────────────────
 # Scans the built wiregate:prod Docker image for OS and application CVEs.
@@ -409,44 +380,28 @@ codeql:
         rm -f /tmp/codeql-bundle.tar.gz
       fi
       export PATH="${CODEQL_HOME}/codeql:${PATH}"
-    # Python analysis
+    # Rust analysis
     - |
-      echo "=== CodeQL: Python ==="
-      codeql database create codeql-python-db \
-        --language=python \
-        --source-root=Src/wiregate \
-        || { echo "WARNING: CodeQL Python database creation failed (non-blocking)"; }
-      if [ -d codeql-python-db ]; then
-        codeql database analyze codeql-python-db \
+      echo "=== CodeQL: Rust ==="
+      codeql database create codeql-rust-db \
+        --language=rust \
+        --source-root=Src/rust \
+        --command='cargo build --workspace --manifest-path Src/rust/Cargo.toml' \
+        || { echo "WARNING: CodeQL Rust database creation failed (non-blocking)"; }
+      if [ -d codeql-rust-db ]; then
+        codeql database analyze codeql-rust-db \
           --format=sarif-latest \
-          --output=codeql-python.sarif \
-          python-code-scanning.qls \
-          || { echo "WARNING: CodeQL Python analysis failed (non-blocking)"; }
-      fi
-    # JavaScript analysis
-    - |
-      if [ -d Src/static/app ]; then
-        echo "=== CodeQL: JavaScript ==="
-        codeql database create codeql-js-db \
-          --language=javascript \
-          --source-root=Src/static/app \
-          || { echo "WARNING: CodeQL JS database creation failed (non-blocking)"; }
-        if [ -d codeql-js-db ]; then
-          codeql database analyze codeql-js-db \
-            --format=sarif-latest \
-            --output=codeql-js.sarif \
-            javascript-code-scanning.qls \
-            || { echo "WARNING: CodeQL JS analysis failed (non-blocking)"; }
-        fi
+          --output=codeql-rust.sarif \
+          rust-code-scanning.qls \
+          || { echo "WARNING: CodeQL Rust analysis failed (non-blocking)"; }
       fi
   artifacts:
     when: always
     expire_in: 1 week
     paths:
-      - codeql-python.sarif
-      - codeql-js.sarif
+      - codeql-rust.sarif
     reports:
-      sast: codeql-python.sarif
+      sast: codeql-rust.sarif
 
 # ── lint ─────────────────────────────────────────────────────────────────────
 lint:syntax:
@@ -464,23 +419,6 @@ lint:syntax:
     - chmod +x .gitlab/ci/lint.sh
   script:
     - bash .gitlab/ci/lint.sh
-
-# ── lint: Python static gate (ruff) ──────────────────────────────────────────
-# REQUIRED gate on a small, high-signal rule subset (syntax errors + undefined
-# names) that the tree already passes clean.  ruff runs in a pinned
-# python:3.13-slim container (the shell runner has docker but no pip).
-lint:ruff:
-  stage: lint
-  tags:
-    - docker
-  rules: *mr_or_main_push
-  timeout: 15m
-  before_script:
-    - sh .gitlab/ci/install-ci-deps.sh
-    - sh .gitlab/ci/docker-setup.sh
-    - chmod +x .gitlab/ci/lint-python.sh
-  script:
-    - bash .gitlab/ci/lint-python.sh
 
 # ── lint: Rust fmt / clippy (non-blocking — pre-existing backlog) ────────────
 # The Rust workspace is not currently maintained rustfmt-clean, and clippy has
@@ -579,87 +517,35 @@ test-unit:frontend:
   tags:
     - docker
   rules: *mr_or_main_push
-  timeout: 30m
+  timeout: 45m
   cache:
-    key: "frontend-${CI_COMMIT_REF_SLUG}"
+    key: "rust-${CI_COMMIT_REF_SLUG}"
     paths:
-      - Src/static/app/node_modules/
-      - .pnpm-store/
+      - Src/rust/target/
     policy: pull-push
   variables:
-    PNPM_HOME: "${CI_PROJECT_DIR}/.pnpm"
     CI_DEPS: bash
   before_script:
     - sh .gitlab/ci/install-ci-deps.sh
-    - |
-      # Prefer the host's global pnpm (/usr/local/bin/pnpm on docker-ci).
-      # Fall back to corepack only if pnpm is not already on PATH.
-      if command -v pnpm >/dev/null 2>&1; then
-        echo "Using pnpm: $(command -v pnpm) ($(pnpm --version))"
-      elif command -v corepack >/dev/null 2>&1; then
-        corepack enable 2>/dev/null || true
-        (cd Src/static/app && corepack prepare --activate) 2>/dev/null || true
-      fi
-      if command -v pnpm >/dev/null 2>&1; then
-        pnpm config set store-dir "${CI_PROJECT_DIR}/.pnpm-store" 2>/dev/null || true
-      else
-        echo "pnpm not available — frontend test script will skip gracefully."
-      fi
+    - . .gitlab/ci/rust-env.sh
+    - rustup target add wasm32-unknown-unknown
     - chmod +x scripts/tests/test_frontend.sh
   script:
+    - export PATH="${CARGO_HOME}/bin:${PATH}"
+    - |
+      if ! command -v dx >/dev/null 2>&1; then
+        cargo install dioxus-cli --version 0.7.10 --locked
+      fi
+      dx --version
     - export WG_TEST_RESULTS_DIR="${CI_PROJECT_DIR}/test-results"
     - mkdir -p test-results/logs
     - bash scripts/tests/test_frontend.sh
-  coverage: '/Lines\s*:\s*([0-9.]+)%/'
   artifacts:
     when: always
     expire_in: 1 week
     paths:
       - test-results/api-tests-frontend.json
-      - test-results/frontend-junit.xml
-      - test-results/frontend-coverage.xml
-      - test-results/frontend-lcov.info
       - test-results/logs/frontend.log
-    reports:
-      junit: test-results/frontend-junit.xml
-      coverage_report:
-        coverage_format: cobertura
-        path: test-results/frontend-coverage.xml
-
-# ── test-unit: Python pure-logic suite (pytest) ──────────────────────────────
-# Fast, no live stack — runs pytest in a pinned python:3.13-slim container
-# (shell runner has docker but no pip).  Emits JUnit + Cobertura for the GitLab
-# MR test/coverage tabs and a harness suite-JSON for report:aggregate.
-test-unit:python:
-  stage: test-unit
-  needs:
-    - job: preflight:disk
-      artifacts: false
-  tags:
-    - docker
-  rules: *mr_or_main_push
-  timeout: 20m
-  before_script:
-    - sh .gitlab/ci/install-ci-deps.sh
-    - sh .gitlab/ci/docker-setup.sh
-    - chmod +x scripts/tests/test_python_unit.sh
-  script:
-    - export WG_TEST_RESULTS_DIR="${CI_PROJECT_DIR}/test-results"
-    - mkdir -p test-results/logs
-    - bash scripts/tests/test_python_unit.sh
-  coverage: '/^TOTAL.+?([0-9.]+%)$/'
-  artifacts:
-    when: always
-    expire_in: 1 week
-    paths:
-      - test-results/api-tests-python.json
-      - test-results/python-junit.xml
-      - test-results/python-coverage.xml
-    reports:
-      junit: test-results/python-junit.xml
-      coverage_report:
-        coverage_format: cobertura
-        path: test-results/python-coverage.xml
 
 # ── test-unit: traffic-weir Rust crate (shell runner — Rust installed on host) ──
 test-unit:traffic-weir:
@@ -984,9 +870,6 @@ report:aggregate:
     - job: test-unit:frontend
       optional: true
       artifacts: true
-    - job: test-unit:python
-      optional: true
-      artifacts: true
     - job: test-unit:traffic-weir
       optional: true
       artifacts: false
@@ -1036,3 +919,62 @@ report:aggregate:
       coverage_report:
         coverage_format: cobertura
         path: report/coverage/cobertura.xml
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Desktop installers (Linux)
+# ══════════════════════════════════════════════════════════════════════════════
+# macOS and Windows installers are produced by
+# .github/workflows/desktop-installers.yml on native runners. This job covers
+# the Linux .deb using a cached builder image with GTK/WebKitGTK headers and
+# the Dioxus CLI. Runs on version tags and can be started manually from the
+# default branch / oxidized.
+package:desktop:linux:
+  stage: package
+  tags:
+    - docker
+  resource_group: docker-ci-host-$CI_RUNNER_ID
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v/
+      when: on_success
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+      allow_failure: true
+    - if: $CI_COMMIT_BRANCH == "oxidized"
+      when: manual
+      allow_failure: true
+    - when: never
+  timeout: 2h
+  cache:
+    key: "desktop-linux-${CI_COMMIT_REF_SLUG}"
+    paths:
+      - .ci/desktop-cargo/
+      - Src/rust/target/
+  before_script:
+    - sh .gitlab/ci/install-ci-deps.sh
+    - sh .gitlab/ci/fix-perms.sh workspace
+    - chmod +x scripts/build-desktop-installer.sh
+    - mkdir -p .ci/desktop-cargo/registry .ci/desktop-cargo/git dist/desktop-installers
+  script:
+    - docker build -f docker/Dockerfile.desktop-builder -t wiregate-desktop-builder:ci .
+    - |
+      docker run --rm \
+        -v "$CI_PROJECT_DIR:/src" \
+        -v "$CI_PROJECT_DIR/.ci/desktop-cargo/registry:/usr/local/cargo/registry" \
+        -v "$CI_PROJECT_DIR/.ci/desktop-cargo/git:/usr/local/cargo/git" \
+        -w /src \
+        wiregate-desktop-builder:ci \
+        bash -lc 'bash scripts/build-desktop-installer.sh --types deb'
+    - |
+      set -e
+      find Src/rust/dist/desktop -maxdepth 2 -type f -name '*.deb' -exec cp {} dist/desktop-installers/ \;
+      cd dist/desktop-installers
+      sha256sum ./*.deb > SHA256SUMS
+      cat SHA256SUMS
+  after_script:
+    - sh .gitlab/ci/fix-perms.sh workspace || true
+  artifacts:
+    name: "wiregate-desktop-linux-${CI_COMMIT_SHORT_SHA}"
+    when: on_success
+    expire_in: 4 weeks
+    paths:
+      - dist/desktop-installers/

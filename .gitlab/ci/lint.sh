@@ -1,5 +1,5 @@
 #!/bin/bash
-# Static checks: bash syntax on scripts, Python compile on wiregate modules.
+# Static checks: bash syntax across repository shell entrypoints and helpers.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -12,12 +12,14 @@ while IFS= read -r -d '' script; do
         echo "FAIL: $script" >&2
         fail=1
     fi
-done < <(find scripts .gitlab -name '*.sh' -print0)
+done < <(find scripts .gitlab Src -name '*.sh' -not -path '*/venv/*' -print0)
 [ "$fail" -eq 0 ] || exit 1
 
-echo "=== python3 -m py_compile on Src/wiregate ==="
-while IFS= read -r -d '' py; do
-    python3 -m py_compile "$py"
-done < <(find Src/wiregate -name '*.py' -print0)
+echo "=== Rust manifest check ==="
+if command -v cargo >/dev/null 2>&1; then
+    ( cd Src/rust && cargo metadata --no-deps --format-version 1 >/dev/null )
+else
+    echo "cargo not on PATH; skipping metadata check (Rust jobs cover it)."
+fi
 
 echo "Lint checks passed."

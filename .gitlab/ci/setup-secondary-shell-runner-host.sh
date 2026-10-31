@@ -50,11 +50,7 @@ fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends \
-  build-essential rustc cargo nodejs npm git curl ca-certificates
-
-if ! command -v pnpm >/dev/null 2>&1; then
-  npm install -g pnpm@10
-fi
+  build-essential rustc cargo git curl ca-certificates jq
 
 usermod -aG docker gitlab-runner 2>/dev/null || true
 
@@ -71,4 +67,4 @@ fi
 echo "gitlab-runner status:"
 gitlab-runner status || true
 echo "Toolchain:"
-command -v cc rustc cargo node pnpm docker
+command -v cc rustc cargo docker jq
