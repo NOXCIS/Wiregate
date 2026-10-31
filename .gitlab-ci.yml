@@ -172,17 +172,35 @@ preflight:disk:
           echo "WARN: could not parse disk usage — continuing" ;;
         *)
           if [ "$usage" -ge 75 ]; then
-            echo "Build volume ${usage}% full — pruning dangling images and stale build cache"
+            echo "Build volume ${usage}% full — reclaiming stale build artifacts"
             if [ -n "${CI_PROJECT_DIR:-}" ]; then
               builds_root="$(cd "${CI_PROJECT_DIR}/../../../.." 2>/dev/null && pwd || true)"
               if [ -n "$builds_root" ] && [ -d "$builds_root" ]; then
                 echo "=== largest entries under ${builds_root} ==="
                 du -xhd 1 "$builds_root" 2>/dev/null | sort -h | tail -n 8 || true
+                # Every shell slot keeps a multi-GB cargo target dir. When no
+                # compiler is running they are leftovers from earlier
+                # pipelines; a rerun restores them from the job cache, so drop
+                # them before they fill the volume mid-pipeline (ENOSPC).
+                if ! pgrep -u "$(id -u)" -x cargo >/dev/null 2>&1 &&
+                   ! pgrep -u "$(id -u)" -x rustc >/dev/null 2>&1; then
+                  find "$builds_root" -type d \
+                    \( -name target -o -name llvm-cov-target \) \
+                    -prune -exec rm -rf {} + 2>/dev/null || true
+                else
+                  echo "cargo/rustc active — skipping cargo target sweep"
+                fi
+                usage="$(df -Pk . | awk 'NR==2 {gsub("%",""); print $5}')"
+                echo "Build volume usage after artifact sweep: ${usage:-?}%"
               fi
             fi
             if command -v docker >/dev/null 2>&1; then
               docker image prune -f || true
               docker builder prune -f --filter until=24h || true
+            fi
+            if [ "${usage:-100}" -ge 85 ] && command -v docker >/dev/null 2>&1; then
+              echo "Build volume still ${usage}% full — pruning unused docker images"
+              docker image prune -af || true
             fi
             usage="$(df -Pk . | awk 'NR==2 {gsub("%",""); print $5}')"
             echo "Build volume usage after prune: ${usage:-?}%"
