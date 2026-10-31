@@ -205,13 +205,12 @@ preflight:disk:
             if command -v docker >/dev/null 2>&1; then
               echo "=== docker storage before reclaim ==="
               docker system df || true
-              # Keep warm BuildKit layers: a wholesale `builder prune -a`
-              # forces every compose suite to cold-build the Rust image,
-              # which fills the 38 GB volume and costs ~15 min per job.
-              # Only stale (>24h) cache and dangling images are reclaimed
-              # here; compose_up has an emergency guard for mid-pipeline
-              # pressure.
-              docker image prune -f || true
+              # Unused images are the safe large win (base images re-pull on
+              # demand). Keep warm BuildKit layers: a wholesale
+              # `builder prune -a` forces every compose suite to cold-build
+              # the Rust image, which fills the 38 GB volume and costs
+              # ~15 min per job.
+              docker image prune -af || true
               docker builder prune -f --filter until=24h || true
               echo "=== docker storage after reclaim ==="
               docker system df || true
@@ -505,6 +504,18 @@ build:docker:
   timeout: 2h
   script:
     - 'command -v docker >/dev/null 2>&1 || { echo "Docker not available on this runner — build:docker requires a runner with docker/compose."; exit 1; }'
+    # Exporting the final image needs a few GB of headroom beyond the build
+    # cache. Unused images are expendable (base layers re-pull); the BuildKit
+    # cache is not, because nuking it forces a 15-minute cold Rust rebuild.
+    - |
+      usage="$(df -Pk . | awk 'NR==2 {gsub("%",""); print $5}')"
+      if [ "${usage:-0}" -ge 70 ]; then
+        echo "Build volume ${usage}% full — pruning unused images before build"
+        docker image prune -af || true
+        docker container prune -f || true
+        docker system df || true
+        df -h .
+      fi
     - 'docker compose -f docker-compose.yml -f docker-compose.test.yml -f docker-compose.ci.yml build --progress=plain wiregate'
     - docker images wiregate:prod --format 'table {{.Repository}}:{{.Tag}}\t{{.ID}}\t{{.Size}}' | head -5 || true
 

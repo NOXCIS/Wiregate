@@ -754,7 +754,8 @@ ci_disk_guard() {
         echo "Disk ${usage}% full — trimming stale build cache before compose build" >&2
         docker builder prune -af --keep-storage 6GB >/dev/null 2>&1 || \
             docker builder prune -af >/dev/null 2>&1 || true
-        docker image prune -af --filter until=24h >/dev/null 2>&1 || true
+        docker image prune -af >/dev/null 2>&1 || true
+        docker container prune -f >/dev/null 2>&1 || true
         df -h "$ROOT_DIR" 2>/dev/null | tail -1 >&2 || true
     fi
 }
