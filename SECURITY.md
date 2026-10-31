@@ -4,12 +4,13 @@ Versions currently being supported with security updates.
 
 | Version | Supported          |
 | ------- | ------------------ |
-| orangutan-v2.0.0+ | :white_check_mark: |
+| 3.0.0+ (Rust + Dioxus) | :white_check_mark: |
+| orangutan-v2.0.0 – 2.0.1 | :warning: security fixes only |
 | < orangutan-v2.0.0 | :x:                |
 
 ## Container Hardening (non-root images)
 
-The `Dockerfile.nonroot` and `Dockerfile.nonroot.Nuitka` images implement
+The `Dockerfile.nonroot` image (and the identical default `Dockerfile`) implements
 defence-in-depth around the privileged operations that a WireGuard +
 Tor server inherently needs.  The design notes below document the
 trust model so that operators understand both what the image protects
@@ -17,9 +18,9 @@ against and the explicit trade-offs that remain.
 
 ### Runtime user model
 
-* The container runs as the non-root user `wiregate` (UID 1000).
+* The container runs as the non-root user `wiregate` (UID 1001).
 * `tini` (statically linked) is PID 1; it reaps zombies (orphaned
-  `tor` / `torflux` / `vanguards` grandchildren) and forwards
+  `tor` / `torflux` children) and forwards
   `SIGTERM` / `SIGINT` to `entrypoint.sh` for clean shutdown.
 * Capabilities are added selectively in `docker-compose.yml`:
   `NET_ADMIN` for WireGuard / iptables / tc, `SYS_MODULE` for
@@ -43,19 +44,25 @@ inline-scoped helpers in `/etc/sudoers.d/wiregate`:
 
 | Helper                          | Purpose                                            |
 | ------------------------------- | -------------------------------------------------- |
-| `ip-netlink.sh <sub> <if> [addr]`| Scoped ip addr show / flush / add; validates iface|
-| `run-wg-hook.sh <path>`        | Execute hook script; validates path + sh -n        |
-| `fix-permissions.sh`            | Idempotent chown/chmod of hard-coded WireGate paths|
-| `fix-config-perms.sh <basename>`| Per-config fixup; basename whitelisted via regex   |
-| `link-awg-config.sh <basename>` | Create `/etc/amnezia/amneziawg/<x>` symlink        |
-| `kill-dashboard.sh <pid> <sig>` | Signal only allow-listed comm names; rejects PID 1 |
-| `clean-tor-log.sh`              | `rm -f` hard-coded Tor circuit log                 |
-| `init-tor-dirs.sh`              | Create / chown / chmod `/var/{lib,log}/tor`        |
-| `chmod-conf-path.sh`            | `chmod -R 755` only inside `/etc/wireguard`        |
-| `wg-quick-up.sh   <wg/awg> <if>`| Bring interface up; variant + ifname whitelisted   |
-| `wg-quick-down.sh <wg/awg> <if>`| Bring interface down; same constraints             |
-| `publish-tor-config.sh main\|dns`| Stage torrc atomically into `/etc/tor/`           |
-| `cat-tor-config.sh main\|dns`   | Read torrc (root-owned 0600) for the dashboard     |
+| `ip-netlink.sh <sub> <if> [addr]`| Scoped `ip addr` show / flush / add; validates iface |
+| `run-wg-hook.sh <path>`         | Execute a hook script; validates path + `sh -n`     |
+| `fix-permissions.sh`            | Idempotent chown/chmod of hard-coded WireGate paths |
+| `fix-config-perms.sh <basename>`| Per-config fixup; basename whitelisted via regex    |
+| `link-awg-config.sh <basename>` | Create `/etc/amnezia/amneziawg/<x>` symlink         |
+| `kill-dashboard.sh <pid> <sig>` | Signal only allow-listed comm names; rejects PID 1  |
+| `clean-tor-log.sh`              | `rm -f` hard-coded Tor circuit log                  |
+| `init-tor-dirs.sh`              | Create / chown / chmod `/var/{lib,log}/tor`         |
+| `chmod-conf-path.sh`            | `chmod -R 755` only inside `/etc/wireguard`         |
+| `wg-quick-up.sh <wg/awg> <if>`  | Bring interface up; variant + ifname whitelisted    |
+| `wg-quick-down.sh <wg/awg> <if>`| Bring interface down; same constraints              |
+| `testing-mode-iptables.sh`      | Apply the fixed testing-mode rule set               |
+| `publish-tor-config.sh main\|dns`| Stage torrc atomically into `/etc/tor/`            |
+| `cat-tor-config.sh main\|dns`   | Read torrc (root-owned 0600) for the dashboard      |
+
+Direct grants are limited to the WireGuard/AmneziaWG binaries, `traffic-weir`,
+`torflux`, `modprobe` for three named modules, `lsmod`, and running `/usr/bin/tor`
+as the `tor` user. The server and native helpers are Rust binaries; there is no
+Python interpreter or helper in the runtime image.
 
 Every helper:
 
@@ -71,33 +78,25 @@ privileged syscall runs.
 
 ### Supply-chain pinning
 
-* Base images are pinned by SHA-256 digest (`python:3.12-alpine3.23@sha256:…`,
-  `node:iron-alpine3.23@sha256:…`, `alpine:3.23.2@sha256:…`).  The
-  scratch-based `minimal-base` stage no longer copies its shell and
-  musl/openssl runtime libraries from a floating `alpine:latest`; those
-  `COPY --from=` instructions now source from the digest-pinned
-  `utils_extractor` (alpine:3.23.2) stage so they cannot drift.
-* Python dependencies are resolved from `Src/requirements.in` into a
-  hash-pinned `Src/requirements.lock` (generated via
-  `pip-compile --generate-hashes`).  The Dockerfile installs from the
-  lock with `pip install --require-hashes`, so pip refuses any
-  package whose downloaded sdist/wheel does not match the committed
-  hash — blocking PyPI typosquats and on-path tampering even on a
-  hostile mirror.
-* `pnpm` is pinned via the `packageManager` field of
-  `Src/static/app/package.json`, which includes a `+sha512.<hex>`
-  integrity tag verified by Corepack on activation.
-* Alpine APK installation uses HTTPS for the small curated mirror
-  list in `scripts/select-mirror.sh`.  This complements (not
-  replaces) APK's signed-index verification.
-* The Rust toolchain image (`rust:1.90-alpine`) is digest-pinned in all
-  four Dockerfiles.  Run `scripts/pin-rust-image.sh [tag]` to refresh
-  the digest when upgrading the Rust version.
-* Nuitka `--assume-yes-for-downloads` has been removed from all build
-  paths.  The build toolchain (ccache, clang, gcc) comes from the
-  digest-pinned Alpine base image + apk packages only.  Nuitka RUN
-  lines redirect stdin from `/dev/null` as a belt-and-suspenders
-  against interactive prompts.
+* Base images are pinned by SHA-256 digest: `rust:1.90-bookworm`,
+  `rust:1.90-alpine`, and `alpine:3.23.2` in `Dockerfile.nonroot`. Both build
+  stages use those digests; there is no floating `alpine:latest` or
+  `python:latest` source. Run `scripts/pin-rust-image.sh [tag]` to refresh the
+  Rust digests when upgrading the toolchain.
+* The Dioxus CLI is installed from crates.io at the workspace version
+  (`0.7.10`) with `--locked`, so its transitive dependencies come from the
+  committed `Cargo.lock`.
+* Rust dependencies are locked by `Src/rust/Cargo.lock`; release binaries are
+  built with `cargo build --release` in the digest-pinned builder stage and only
+  the resulting static binaries are copied into the final image.
+* Alpine APK installation uses HTTPS for the curated mirror list in
+  `scripts/select-mirror.sh`. This complements (not replaces) APK's
+  signed-index verification.
+* `cloudflared` is downloaded by exact version and verified by SHA-256 before it
+  is copied into the final image. The server runs it with `--no-autoupdate`.
+* The final image has no package manager, compiler, pip, npm, or Python
+  runtime. Removing the build toolchain from the runtime materially reduces the
+  post-exploitation surface compared with the V2 images.
 
 ### Cloudflare Zero Trust tunnel
 
@@ -109,8 +108,7 @@ privileged syscall runs.
 * `cloudflared` is spawned with the tunnel token via the `TUNNEL_TOKEN`
   environment variable — never argv — so the token does not appear in
   `/proc` or process listings.
-* `redact_secrets()` in
-  `Src/wiregate/modules/Utilities/CloudflareTunnelManager.py` masks
+* `redact_secrets()` in `Src/rust/wiregate-system/src/tunnel.rs` masks
   JWTs and `Authorization` / `cf-access-token` / `Bearer` material in
   log and error output before it is persisted or surfaced.
 * The cloudflared binary ships in `Dockerfile.nonroot` from a
@@ -141,14 +139,12 @@ privileged syscall runs.
   `--no-autoupdate` so the container cannot self-update.  **Clients do not
   need cloudflared at all**: `wg-tcp-tunnel --web-socket --tls` dials
   Cloudflare `tcp://` ingress natively (validated against a live tunnel,
-  2026-08-11 — see `Docs/CLOUDFLARE_ZERO_TRUST.md`).  The legacy `Dockerfile`
-  variants do not bundle cloudflared; if they are ever used to run the
-  dashboard-managed tunnels, they must adopt the same pinned stage first.
-* The Rust toolchain image used by the `rust-builder` stage
-  (`rust:1.90-alpine`) is now pinned by SHA-256 digest
-  (`rust:1.90-alpine@sha256:b4b54b176a74db7e5c68fdfe6029be39a02ccbcfe72b6e5a3e18e2c61b57ae26`)
-  in all four Dockerfiles.  Use `scripts/pin-rust-image.sh` to refresh
-  the digest on CI when upgrading the Rust toolchain version.
+  2026-08-11 — see `Docs/CLOUDFLARE_ZERO_TRUST.md`).  The default `Dockerfile`
+  is a byte-for-byte copy of `Dockerfile.nonroot` and bundles the same pinned
+  cloudflared stage.
+* Both Rust toolchain images (web and server builders) are pinned by SHA-256
+  digest. Use `scripts/pin-rust-image.sh` to refresh them on CI when upgrading
+  the toolchain version.
 * `Src/sbin/cat-tor-config.sh` and the broader `/etc/tor` layout
   rely on the `tor` group being readable by `wiregate`.  Group
   membership is set at image build time; if you bind-mount a Tor

@@ -1,6 +1,6 @@
 # WireGate Docker Configuration Guide
 
-A comprehensive guide for configuring and deploying WireGate with Docker Compose, including WireGuard, AmneziaWG, Tor integration, and dashboard management.
+A comprehensive guide for configuring and deploying WireGate 3.0 (Rust server + Dioxus dashboard) with Docker Compose, including WireGuard, AmneziaWG, Tor integration, and dashboard management.
 
 ## Table of Contents
 
@@ -50,7 +50,7 @@ sysctl -p
 # Allow required ports
 ufw allow 44333/udp
 ufw allow 4430:4433/udp
-ufw allow 8000/tcp
+ufw allow 8443/tcp
 ```
 
 ---
@@ -75,8 +75,8 @@ ufw allow 8000/tcp
    ```
 
 4. **Access the dashboard**:
-   - Local: `http://localhost:8000`
-   - Remote: `http://your-server-ip:8000`
+   - Local: `https://localhost:8443`
+   - Remote: `https://your-server-ip:8443`
 
 ---
 
@@ -151,7 +151,7 @@ ufw allow 8000/tcp
 | `/lib/modules:/lib/modules:ro` | AmneziaWG kernel modules | Yes |
 | `pf_conf:/WireGate/iptable-rules/` | iptables firewall scripts | Yes |
 | `conf:/etc/wireguard` | WireGuard & AmneziaWG configs | Yes |
-| `db:/WireGate/db` | Database, dashboard & WSGI files | Yes |
+| `db:/WireGate/db` | SQLite database and dashboard settings | Yes |
 | `./configs/ssl:/WireGate/SSL_CERT` | SSL certificates | Optional |
 | `./configs/dnscrypt:/WireGate/dnscrypt` | Dnscrypt configuration | Optional |
 | `./configs/tor:/etc/tor/` | Tor configuration files | Optional |
@@ -230,7 +230,7 @@ services:
       -c config_file=/etc/postgresql/postgresql.conf
 
   wiregate:
-    image: noxcis/wiregate:orangutan-v2.0.0
+    image: noxcis/wiregate:3.0.0
     container_name: wiregate
     hostname: wiregate
     cap_add:
@@ -259,7 +259,7 @@ services:
     ports:
       - 44333:44333/udp
       - "4430-4433:4430-4433/udp"  # UDP Interface Listen Ports For Zones
-      - 8000:80/tcp  # Comment out for full network lockdown
+      - "8443:443/tcp"  # Comment out for full network lockdown
     sysctls:
       - net.ipv4.ip_forward=1
       - net.ipv4.conf.all.src_valid_mark=1
@@ -350,8 +350,8 @@ configs/
    The certificate files will be automatically detected at `/WireGate/SSL_CERT/` inside the container.
    Alternatively, use environment variables for custom paths:
    ```bash
-   UVICORN_CERTFILE=/custom/path/cert.pem
-   UVICORN_KEYFILE=/custom/path/key.pem
+   SSL_CERTFILE=/custom/path/cert.pem
+   SSL_KEYFILE=/custom/path/key.pem
    ```
 
 4. **Tor Configuration** (Optional):
@@ -639,8 +639,8 @@ latency-monitor-threshold 100
 
 ```bash
 # Example iptables rules for additional security
-iptables -A INPUT -p tcp --dport 8000 -s 192.168.0.0/16 -j ACCEPT
-iptables -A INPUT -p tcp --dport 8000 -j DROP
+iptables -A INPUT -p tcp --dport 8443 -s 192.168.0.0/16 -j ACCEPT
+iptables -A INPUT -p tcp --dport 8443 -j DROP
 iptables -A INPUT -p udp --dport 44333 -j ACCEPT
 iptables -A INPUT -p udp --dport 4430:4433 -j ACCEPT
 ```
@@ -650,8 +650,7 @@ iptables -A INPUT -p udp --dport 4430:4433 -j ACCEPT
 WireGate uses a standardized SSL certificate retrieval system that searches for certificates in the following priority order:
 
 1. **Environment variables** (highest priority):
-   - `UVICORN_CERTFILE` / `UVICORN_KEYFILE`
-   - `SSL_CERTFILE` / `SSL_KEYFILE` (alternative)
+   - `SSL_CERTFILE` / `SSL_KEYFILE`
 
 2. **Standard locations** (searched in order):
    - `/WireGate/SSL_CERT/cert.pem` & `key.pem` (Docker mount point)
@@ -670,9 +669,8 @@ Or use environment variables for custom paths:
 
 ```yaml
 environment:
-  UVICORN_SSL: "true"
-  UVICORN_CERTFILE: /custom/path/cert.pem
-  UVICORN_KEYFILE: /custom/path/key.pem
+  SSL_CERTFILE: /custom/path/cert.pem
+  SSL_KEYFILE: /custom/path/key.pem
 ```
 
 ---
@@ -691,7 +689,7 @@ environment:
 docker logs wiregate
 
 # Verify capabilities
-docker run --rm --cap-add=NET_ADMIN --cap-add=SYS_MODULE noxcis/wiregate:orangutan-v2.0.0
+docker run --rm --cap-add=NET_ADMIN --cap-add=SYS_MODULE noxcis/wiregate:3.0.0
 
 # Check kernel modules
 lsmod | grep wireguard
@@ -708,7 +706,7 @@ sysctl net.ipv4.ip_forward
 sysctl net.ipv6.conf.all.forwarding
 
 # Verify port binding
-netstat -tulpn | grep :8000
+netstat -tulpn | grep :8443
 netstat -tulpn | grep :44333
 
 # Check firewall

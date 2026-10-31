@@ -1,8 +1,8 @@
 # Distroless WireGuard Images (Reusing WireGate Dockerfile Patterns)
 
-The main image is built with **Dockerfile.nonroot.Nuitka**, which uses a **scratch-based, BusyBox-free** minimal base and copies only required binaries and libraries. You can reuse the same patterns to build **distroless WireGuard** images (sidecars, gateways, or bases for other apps).
+The main image is built with **Dockerfile.nonroot**, which uses a **scratch-based, BusyBox-free** minimal base and copies only required binaries and libraries. You can reuse the same patterns to build **distroless WireGuard** images (sidecars, gateways, or bases for other apps).
 
-## Reusable Building Blocks (from Dockerfile.nonroot.Nuitka)
+## Reusable Building Blocks (from Dockerfile.nonroot)
 
 | Stage / idea | Purpose |
 |--------------|--------|
@@ -38,7 +38,7 @@ That image:
 
 ## Using This Pattern Elsewhere
 
-1. **Copy** `docker-wireguard/Dockerfile.wireguard` (and optionally the **minimal-base / bedrock** stages from **Dockerfile.nonroot.Nuitka**).
+1. **Copy** `docker-wireguard/Dockerfile.wireguard` (and optionally the **minimal-base / bedrock** stages from **Dockerfile.nonroot**).
 2. **wireguard-deps** stage: install only `wireguard-tools`, `iproute2`, `iptables`, `ip6tables` in Alpine (digest-pinned).
 3. **Final stage**: `FROM bedrock` (or your own scratch-based stage with `/dev/net/tun`), then `COPY --from=wireguard-deps` only the bins and libs you need.
 4. **Non-root**: Add a user in minimal-base (e.g. `wiregate:x:1001:1001::/etc/wireguard:/bin/false`) and run as that user; for `wg`/`wg-quick` you’ll need either `CAP_NET_ADMIN` + device access or `sudo` with a tight sudoers whitelist (as in the main WireGate Dockerfile).

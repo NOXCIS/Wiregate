@@ -2511,7 +2511,7 @@ curl -X GET http://localhost:8080/api/signout \
 
 ## Thread Pool API
 
-The Thread Pool API provides high-performance parallel processing capabilities for bulk operations using Python's ThreadPoolExecutor.
+The Thread Pool API exposes the compatibility status and bulk-command surface. In WireGate 3.0 these operations run on the Tokio runtime inside `wiregate-server`; the response shape is retained for existing clients.
 
 ### Get Thread Pool Status
 ```
@@ -2651,7 +2651,7 @@ Executes multiple WireGuard commands in parallel using the thread pool.
 
 ## Process Pool API
 
-The Process Pool API provides CPU-intensive parallel processing capabilities using Python's ProcessPoolExecutor for tasks that benefit from true parallelism.
+The Process Pool API exposes compatibility endpoints for CPU-intensive bulk operations. In WireGate 3.0 the work is scheduled by the Rust server on the Tokio runtime; no Python process pool exists.
 
 ### Get Process Pool Status
 ```

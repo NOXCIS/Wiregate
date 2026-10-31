@@ -4,24 +4,23 @@
 
 | Version | Supported | Security Features |
 | ------- | --------- | ----------------- |
-| orangutan-v2.0.0+ | ✅ | Full Security Suite (production V2) |
-| blowfish-beta-v3.0.0+ | ⚠️ | Legacy beta — upgrade to Orangutan |
-| sol-beta-v2.3.3+ | ⚠️ | Legacy beta — upgrade to Orangutan |
-| vidar (stable) | ❌ | Superseded by Orangutan V2 |
-| < vidar | ❌ | No longer supported |
+| 3.0.0+ (Rust + Dioxus) | ✅ | Current release |
+| orangutan-v2.0.0 – 2.0.1 | ⚠️ | Security fixes only; upgrade to 3.0 |
+| blowfish-beta-v3.0.0 | ⚠️ | Legacy beta — upgrade |
+| sol-beta-v2.3.3 and older | ❌ | No longer supported |
 
 ## Security Features
 
 WireGate implements comprehensive security controls:
 
-- **Distributed Rate Limiting** - Redis-backed with burst protection
-- **Brute Force Protection** - PostgreSQL-based attempt tracking with automatic lockout
-- **CSRF Protection** - Token-based validation on all state-changing operations
-- **Secure Command Execution** - Whitelist-based with argument validation
+- **Rate Limiting** - Per-client sliding windows for login and API routes, with 429 `retry_after`
+- **Brute Force Protection** - Persisted attempt tracking in SQLite/PostgreSQL with automatic lockout
+- **CSRF Protection** - Constant-time token validation on authenticated state-changing requests
+- **Secure Command Execution** - No shell, allow-listed programs and validated arguments
 - **Input Validation** - SQL injection, path traversal, CRLF, and command injection prevention
-- **Security Headers** - CSP, HSTS, X-Frame-Options, and more
+- **Security Headers** - `nosniff`, `X-Frame-Options: DENY`, referrer policy, CORP, permissions policy
 - **File Upload Security** - Extension filtering, size limits, content validation
-- **Session Management** - Secure cookies, timeouts, activity tracking
+- **Session Management** - AES-256-GCM cookies, HttpOnly/SameSite/Secure, token binding, timeouts
 
 For detailed implementation, see [IMPLEMENTATION.md](./IMPLEMENTATION.md).
 

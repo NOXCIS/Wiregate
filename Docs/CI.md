@@ -13,16 +13,17 @@ Project: [gitlab.com/Noxcis/Wiregate](https://gitlab.com/Noxcis/Wiregate)
 
 | Stage | Job | Local equivalent | Trigger |
 |-------|-----|------------------|---------|
-| **lint** | `lint:syntax` | `bash -n scripts/**/*.sh`; `python3 -m py_compile Src/wiregate/**/*.py` | Every MR / push to `main` or `oxidized` |
+| **lint** | `lint:syntax` | `bash .gitlab/ci/lint.sh` (shell syntax + Rust manifest check) | Every MR / push to `main` or `oxidized` |
 | **build** | `build:docker` | `docker compose -f docker-compose.yml -f docker-compose.test.yml build wiregate` | Every MR / push |
 | **test-unit** | `test-unit:rust` | `bash scripts/tests/test_rust.sh` | Every MR / push |
-| **test-unit** | `test-unit:frontend` | `bash scripts/tests/test_frontend.sh` | Every MR / push |
+| **test-unit** | `test-unit:frontend` | `bash scripts/tests/test_frontend.sh` (Dioxus UI tests + WASM build) | Every MR / push |
 | **test-api** | `test-api:simple` | `WG_DASHBOARD_MODES=simple WG_SKIP_UNIT=1 WG_TEARDOWN=1 bash scripts/tests/run_all_tests.sh` | Every MR / push |
 | **test-api-scale** | `test-api:scale` | Same runner with `WG_DASHBOARD_MODES=scale` | Every MR / push (`allow_failure: true`) |
 | **benchmark** | `benchmark:simple` | `bash scripts/benchmark/run_all_benchmarks.sh simple` | Every MR / push (`allow_failure: true`, ~2 min) |
 | **stress** | `stress:hammer` | `WG_RUN_STRESS=1 WG_SKIP_UNIT=1 bash scripts/tests/run_all_tests.sh` | **Manual only** (multi-hour at default tunables) |
 | **stress** | `stress:mesh` | `COMPOSE_PROFILES=mesh bash .gitlab/ci/run-mesh-stress.sh` | **Manual only** |
 | **test-api** | `test-api:cloudflare` | `WG_CF_E2E=1 bash scripts/tests/run_suite.sh cloudflare_tunnel` against a simple-mode stack | **Manual only** (requires masked `CF_API_TOKEN` / `CF_ACCOUNT_ID` / `CF_ZONE_ID` CI variables; `allow_failure`) |
+| **package** | `package:desktop:linux` | `bash scripts/build-desktop-installer.sh --types "deb,appimage"` | Version tags (automatic) or manual on the default branch |
 | **report** | `report:aggregate` | `bash .gitlab/ci/generate-report.sh` | Every MR / push (`when: always`, runs last) |
 
 Only **stress** jobs (`stress:hammer`, `stress:mesh`) are manual; all other jobs run on every MR / push to `main` or `oxidized`.
@@ -43,8 +44,12 @@ or DinD service is used.
 Host prerequisites:
 
 - `git`, `bash`, `curl`, `python3`, `docker`, `docker compose`
-- `node` + `pnpm` (via corepack) for `test-unit:frontend`
+- Rust 1.90+ with `cargo`, `rustup`, and the `wasm32-unknown-unknown` target
+- Dioxus CLI 0.7.10 (`test-unit:frontend` installs it when missing)
 - `gitlab-runner` user in the `docker` group
+
+`python3` is used only by test/report harness scripts; it is not part of the
+WireGate image or application runtime.
 
 Example `config.toml` excerpt:
 

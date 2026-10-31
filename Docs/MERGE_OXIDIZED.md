@@ -1,6 +1,8 @@
 # Merging `oxidized` into `main`
 
-Status: **ready for MR** — docs updated for `orangutan-v2.0.1`; open merge request targets `main`.
+> **Historical note (WireGate 3.0):** this page records the V2 `oxidized` branch merge and is kept for release archaeology. Current builds are pure Rust + Dioxus; use [INSTALLATION.md](INSTALLATION.md), [ARCHITECTURE.md](ARCHITECTURE.md), and [CI.md](CI.md) instead.
+
+Status: **historical** — the V2 `orangutan-v2.0.1` merge completed; commands below reference removed Python/Vue build paths.
 
 Checklist for landing the oxidized branch. Run these steps from a clean working tree on `oxidized`.
 
@@ -25,8 +27,8 @@ bash scripts/tests/test_rust.sh
 # 6. Traffic-weir unit/integration tests
 bash scripts/tests/traffic_weir/run-all-tests.sh
 
-# 7. Optional: Nuitka production image build
-DOCKER_BUILDKIT=1 docker build -f Dockerfile.nonroot.Nuitka -t wiregate:oxidized-test .
+# 7. Optional: production image build (historical V2 path)
+# DOCKER_BUILDKIT=1 docker build -f Dockerfile.nonroot -t wiregate:oxidized-test .
 ```
 
 Tear down when finished:
@@ -48,7 +50,7 @@ Resolve any conflicts (likely in Dockerfiles, compose files, or frontend lockfil
 ## Post-merge
 
 1. **Tag the release**: `orangutan-v2.0.1` matches `Settings.dashboard_version` and [CHANGELOG.md](CHANGELOG.md).
-2. **Publish Docker images** as `noxcis/wiregate:orangutan-v2.0.1` and `noxcis/wiregate:latest`, built from `Dockerfile.nonroot.Nuitka` (recommended) or `Dockerfile.nonroot` (compose default).
+2. **Publish Docker images** as `noxcis/wiregate:orangutan-v2.0.1` and `noxcis/wiregate:latest`, built from `Dockerfile.nonroot`.
 3. **Update Docker Hub** readme if the published tag changes — see [DockerHubReadMe.md](DockerHubReadMe.md).
 4. **Delete the branch** after merge: `git push origin --delete oxidized` (when ready).
 
@@ -60,7 +62,7 @@ Resolve any conflicts (likely in Dockerfiles, compose files, or frontend lockfil
 | Bare-metal build | `make go-bins` → `make rust-bins`; requires Rust toolchain |
 | Python deps | Install from hash-pinned `requirements.lock`, not `requirements.txt` |
 | Health probe | Containers use `/WireGate/healthcheck --dashboard` instead of `curl` |
-| License | Apache 2.0 (was MIT on older `main` README) |
+| License | GPL-3.0-or-later |
 
 ## Additive changes in oxidized (v2.0.1)
 

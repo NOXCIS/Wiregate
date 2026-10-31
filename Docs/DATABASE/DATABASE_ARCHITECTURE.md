@@ -1,23 +1,25 @@
 # WireGate Database System Architecture
 
-This document provides a comprehensive overview of the WireGate database system architecture, including the hybrid PostgreSQL + Redis setup, migration system, and data flow patterns.
+This document describes the WireGate 3.0 persistence layer: SQLx repositories over SQLite or PostgreSQL, optional Redis caching, dynamic per-configuration tables, and the additive schema bootstrap that upgrades V2 databases in place.
 
 ## Overview
 
-WireGate uses a sophisticated **hybrid database architecture** that combines PostgreSQL as the primary database with Redis as a high-performance cache layer. This design provides optimal performance, scalability, and reliability while maintaining backward compatibility with legacy SQLite systems.
+WireGate supports two deployment modes. **Simple mode** uses SQLite and requires no external service. **Scale mode** uses PostgreSQL for shared persistence and optionally Redis for shared cache state. Both modes use the same repository code (`wiregate-store`) and the same V2-compatible table layout.
 
 ## Architecture Components
 
 ### 1. Application Layer
 
 ```
-┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐
-│   Vue.js Frontend│    │   Flask API     │    │  Core Modules   │    │  Configuration  │
-│                 │    │   Routes        │    │                 │    │  Management     │
-│ • DatabaseSettings│◄──►│ • /api/database│◄──►│ • DataBaseManager│◄──►│ • DashboardConfig│
-│ • LDAPSettings   │    │ • /api/ldap    │    │ • Core.py       │    │ • ConfigEnv.py  │
-│ • EmailSettings  │    │ • /api/email   │    │ • ShareLink.py  │    │                 │
-└─────────────────┘    └─────────────────┘    └─────────────────┘    └─────────────────┘
+┌──────────────────────┐   ┌──────────────────────┐   ┌──────────────────────┐
+│ Dioxus UI (web/desktop)│  │ wiregate-api (axum) │   │ wiregate-store       │
+│ • Database settings  │◄─►│ • /api/database/*   │◄─►│ • Store / PeerRepository│
+│ • LDAP / email       │   │ • /api/ldap, /email │   │ • schema bootstrap   │
+└──────────────────────┘   └──────────────────────┘   └──────────┬───────────┘
+                                                                  │
+                                             SQLx AnyPool ────────┼──────────► SQLite / PostgreSQL
+                                                                  │
+                                             Cache (optional) ────┴──────────► Redis / in-process
 ```
 
 ### 2. Database Layer - Hybrid Architecture
@@ -78,12 +80,16 @@ WireGate uses a sophisticated **hybrid database architecture** that combines Pos
 
 -- Additional tables per configuration
 {config_name}_restrict_access  -- Restricted peers
-{config_name}_transfer         -- Transfer logs
-{config_name}_deleted          -- Deleted peers
+{config_name}_transfer         -- Transfer history
+{config_name}_deleted          -- Deleted-peer tombstones
+{config_name}_cps_metrics      -- CPS adaptation samples
 
 -- System tables
-DashboardAPIKeys               -- API key management
-Migration tracking             -- Migration status and timestamps
+PeerJobs / PeerJobLogs         -- Scheduled jobs and execution logs
+DashboardAPIKeys               -- API key management (unquoted in PostgreSQL)
+PeerShareLinks                 -- Share-link tokens and expiry
+brute_force_attempts           -- Login lockout counters
+tlspipe_routes / wgtcptunnel_routes / cloudflare_tunnels
 ```
 
 #### Redis Cache Keys
@@ -96,58 +102,53 @@ wiregate:cache:{table_name}              -- Table-level cache
 
 ### Read Operations
 ```
-Frontend Request → API Route → DataBaseManager → Redis Cache Check
-                                                      │
-                                                      ▼
-                                              Cache Hit? ──Yes──► Return Cached Data
-                                                      │
-                                                      No
-                                                      ▼
-                                              PostgreSQL Query ──► Return Data
-                                                      │
-                                                      ▼
-                                              Update Redis Cache
+API handler → Store/PeerRepository → optional cache lookup
+                                           │
+                                           ├─ hit ──► return cached value
+                                           │
+                                           └─ miss ─► SQLx query (SQLite/PostgreSQL)
+                                                        │
+                                                        └─► cache populated ─► return value
 ```
 
 ### Write Operations
 ```
-Frontend Request → API Route → DataBaseManager → PostgreSQL Write
-                                                      │
-                                                      ▼
-                                              Invalidate Redis Cache
-                                                      │
-                                                      ▼
-                                              Update Redis Cache (Optional)
+API handler → Store/PeerRepository → SQLx write (SQLite/PostgreSQL)
+                                           │
+                                           └─► cache entries invalidated
 ```
 
-## Migration System
+Repositories translate the API-facing camel-case column names to each backend's
+real schema. PostgreSQL folds unquoted identifiers to lowercase, so `select_expression`
+aliases them back; SQLite and PostgreSQL booleans/timestamps are normalized in the
+same layer.
 
-### SQLite to PostgreSQL Migration
-The system includes automatic migration from legacy SQLite databases to PostgreSQL:
+## Upgrade and Mode Changes
 
-#### Migration Process
-1. **Detection**: Auto-detect SQLite files in common locations
-2. **Schema Mapping**: Convert SQLite schemas to PostgreSQL equivalents
-3. **Data Transfer**: Migrate data with type conversion
-4. **Validation**: Verify data integrity post-migration
-5. **Tracking**: Record migration status and timestamps
+### V2 database upgrade (in place)
 
-#### Supported SQLite Files
-- `wgdashboard.db` - Main dashboard data
-- `wgdashboard_job.db` - Job queue data
-- `wgdashboard_log.db` - Logging data
+`Store::connect` runs an additive bootstrap on startup:
 
-#### Migration Locations
-- `./db/`
-- `./Src/db/`
-- `/etc/wireguard/`
-- `~/.wiregate/`
+1. Create missing fixed tables (jobs, API keys, settings, sessions, share links,
+   snapshots, and related dashboard state).
+2. Add missing columns to existing fixed tables.
+3. Create the dynamic tables for each configuration:
+   `{config_name}`, `{config_name}_restrict_access`, `{config_name}_transfer`,
+   `{config_name}_deleted`, and `{config_name}_cps_metrics`.
 
-### Migration Types
-- **Auto Migration**: Detect current state and migrate accordingly
-- **Redis to Hybrid**: Migrate from Redis-only to hybrid architecture
-- **Hybrid to PostgreSQL**: Migrate from hybrid to PostgreSQL-only
-- **PostgreSQL to Hybrid**: Migrate from PostgreSQL-only to hybrid
+It never drops or rewrites existing rows. The golden test
+`upgrades_v2_sqlite_database_without_losing_rows` in `wiregate-store/src/db.rs`
+loads the captured V2 schema, inserts legacy peer/job/API-key rows, reopens the
+database through the current store, and verifies all rows survive.
+
+### Switching between simple and scale mode
+
+The storage backend is selected at startup from `DASHBOARD_TYPE` and the
+PostgreSQL/Redis settings. WireGate 3.0 does **not** automatically convert a
+SQLite database into PostgreSQL (or the reverse). To change modes, export the
+configuration and peer data, start the new backend, and import it through the
+normal configuration/peer APIs. Keep the old database volume until the new
+deployment is verified.
 
 ## Configuration
 
@@ -226,9 +227,8 @@ redis:
 - `GET /api/database/stats` - Get database statistics
 - `POST /api/database/test` - Test database connections
 
-### Migration Management
-- `POST /api/database/migrate` - Perform database migration
-- `POST /api/database/clear-cache` - Clear database cache
+### Cache Management
+- `POST /api/database/clear-cache` - Clear the cache layer
 
 ### Health Monitoring
 - `GET /api/health` - System health status
@@ -264,7 +264,6 @@ redis:
 
 ### Logging
 - **Database Operations**: All database operations logged
-- **Migration Events**: Migration progress and status
 - **Error Handling**: Comprehensive error logging
 - **Performance Metrics**: Query execution times
 
@@ -272,7 +271,7 @@ redis:
 - **PostgreSQL**: Automated database backups
 - **Redis**: AOF persistence and RDB snapshots
 - **Configuration**: Version-controlled config files
-- **Migration State**: Preserved migration history
+- **Schema Compatibility**: Additive bootstrap keeps V2 rows readable across upgrades
 
 ## Security Considerations
 
@@ -295,7 +294,7 @@ redis:
 
 ### Common Issues
 1. **Connection Failures**: Check network connectivity and credentials
-2. **Migration Errors**: Verify SQLite file integrity and permissions
+2. **Upgrade Errors**: Verify SQLite file integrity and permissions
 3. **Cache Issues**: Clear Redis cache or restart Redis container
 4. **Performance Problems**: Check query optimization and cache hit rates
 
@@ -307,7 +306,7 @@ pg_isready -h postgres -p 5432 -U wiregate_user -d wiregate
 # Test Redis connection
 redis-cli -h redis -p 6379 -a wiregate_redis_password ping
 
-# Check migration status
+# Inspect the schema version/tables
 curl http://localhost:10086/api/database/stats
 
 # Clear cache

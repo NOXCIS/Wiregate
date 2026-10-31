@@ -47,13 +47,29 @@ Key capabilities:
 
 | Layer | Components |
 |-------|------------|
-| **Dashboard** | Python 3.12 / FastAPI, Vue 3 + Vite frontend |
-| **Native services** | Rust (`healthcheck`, `torflux`, `traffic-weir`, `wg-tcp-tunnel`) |
-| **Packaging** | Nuitka or PyInstaller one-file binaries (`wiregate`, `vanguards`) |
-| **Container** | Scratch-based minimal image, non-root `wiregate` user (UID 1000) |
+| **Server** | Rust 1.90 / Axum + Tokio, SQLx, rustls |
+| **Web dashboard** | Dioxus 0.7 compiled to WebAssembly (no Node runtime) |
+| **Desktop app** | Dioxus 0.7 + native WebView (macOS, Linux, Windows) |
+| **Native services** | Rust (`wiregate-server`, `healthcheck`, `torflux`, `traffic-weir`, `wg-tcp-tunnel`) |
+| **Packaging** | Multi-stage scratch-based Rust image, non-root `wiregate` user (UID 1001); `.dmg`, `.deb`, `.AppImage`, `.msi` installers |
 | **Database** | SQLite (simple mode) or PostgreSQL + Redis (scale mode) |
 
-The **Orangutan** release is WireGate **V2** — the current production line. It replaces the former Go/C++ native helpers with a unified Rust workspace under `Src/rust/` and hardens the production image with hash-pinned Python dependencies, digest-pinned base images, and scoped sudo helpers.
+WireGate **3.0** is the Rust release: the Python/FastAPI server and Vue/Vite frontend have been replaced by one Rust workspace under `Src/rust/`. The final container contains no Python or Node runtime. The database schema and HTTP/WebSocket API remain compatible with the Orangutan V2 line, so existing deployments upgrade in place (users sign in once after the upgrade because session internals changed).
+
+### Repository Layout
+
+| Path | Contents |
+|------|----------|
+| `Src/rust/wiregate-server` | Axum/TLS server, SPA host, background workers |
+| `Src/rust/wiregate-api` | REST/WebSocket/SSE routes and auth |
+| `Src/rust/wiregate-store` | SQLx SQLite/PostgreSQL repositories and schema bootstrap |
+| `Src/rust/wiregate-domain` | Config/peer model and lossless WireGuard/AmneziaWG parser |
+| `Src/rust/wiregate-system` | Privileged operations, archives, process supervision |
+| `Src/rust/wiregate-ui` | Shared Dioxus components and pages |
+| `Src/rust/wiregate-web` | Browser/WASM entrypoint |
+| `Src/rust/wiregate-desktop` | Native desktop entrypoint, profiles, keyring |
+| `Src/rust/wiregate-client` | Native HTTP/WebSocket client used by desktop |
+| `Src/wiregate.sh`, `Src/sbin` | Privileged container bootstrap and scoped sudo helpers |
 
 ---
 
@@ -61,15 +77,15 @@ The **Orangutan** release is WireGate **V2** — the current production line. It
 
 ### Core Features
 - **WireGuard & AmneziaWG Support** - Standard WireGuard and obfuscated AmneziaWG protocols
-- **Modern Web Dashboard** - Vue.js-based UI for configuration and peer management
+- **Modern Web & Desktop Dashboard** - Shared Dioxus UI in the browser and as a native desktop app
 - **Zone-Based Access Control** - Four permission zones (Admin, Members, LAN Users, Guest)
 - **Multi-Language Support** - 13+ languages supported
 
 ### Security & Privacy
 - **Tor Integration** - Optional Tor exit proxy with pluggable transports (Snowflake, WebTunnel, Obfs4)
-- **Tor Vanguards** - Enhanced Tor security with guard node protection
+- **Tor Guard Protection (V2 only)** - The legacy Python `vanguards` helper is not shipped in 3.0; keep Orangutan V2 if guard-discovery protection is required
 - **Non-Root Container** - Run as unprivileged user for enhanced security
-- **Rate Limiting** - Distributed rate limiting with Redis support
+- **Rate Limiting** - Per-client API and login windows, brute-force lockout, and compatible status/metrics endpoints (process-local in 3.0)
 - **LDAP/Active Directory** - Enterprise authentication integration
 - **2FA/TOTP Support** - Two-factor authentication
 
@@ -163,21 +179,20 @@ flowchart TB
 
 ### Non-Root Mode
 
-Production images run as the unprivileged `wiregate` user (UID 1000). Choose a Dockerfile based on your Python packaging preference:
-
-| Dockerfile | Python build | Notes |
-|------------|--------------|-------|
-| `Dockerfile.nonroot.Nuitka` | Nuitka (recommended) | Best runtime performance; basis for distroless patterns |
-| `Dockerfile.nonroot` | PyInstaller | Default in `docker-compose.yml`; familiar one-file layout |
-| `Dockerfile.nonroot.PyOIDizer` | PyOxidizer | Experimental; embeds CPython in a Rust-built binary |
-| `Dockerfile.Nuitka` | Nuitka (root build) | Legacy root-user variant |
+Production images run as the unprivileged `wiregate` user (UID 1001). `Dockerfile.nonroot` is the canonical definition; `Dockerfile` is the same image for tooling that expects the default name. Both build the Dioxus WASM client and the Rust server in multi-stage builds and copy only static binaries into the final scratch-based image.
 
 ```bash
-# Recommended production build (Nuitka + non-root)
-DOCKER_BUILDKIT=1 docker build -f Dockerfile.nonroot.Nuitka -t wiregate:latest .
+# Production build
+DOCKER_BUILDKIT=1 docker build -f Dockerfile.nonroot -t wiregate:latest .
 
-# Default compose stack (PyInstaller + non-root)
+# Default compose stack
 docker compose build wiregate
+
+# Desktop installers for the current OS (macOS .dmg, Linux .deb/.AppImage, Windows .msi/.exe)
+bash scripts/build-desktop-installer.sh
+
+# Web client only, copied to Src/static/app/dist for a local server run
+bash scripts/build-web.sh
 ```
 
 The container still requires `NET_ADMIN` and `SYS_MODULE` capabilities. Privileged operations (WireGuard, iptables, tc, Tor) are delegated through scoped sudo helpers — see [SECURITY.md](SECURITY.md) for the trust model.
@@ -362,7 +377,8 @@ The API implements rate limiting to prevent abuse. Default: 100 requests per min
 | [Installation Guide](Docs/INSTALLATION.md) | Docker, Kubernetes, and bare-metal installation |
 | [Configuration Guide](Docs/CONFIGURATION.md) | Complete environment variable reference |
 | [Tor Setup](Docs/TOR_SETUP.md) | Tor integration and configuration |
-| [Architecture](Docs/ARCHITECTURE.md) | Middleware, async tasks, build/runtime layout |
+| [Architecture](Docs/ARCHITECTURE.md) | Rust workspace, API layers, runtime layout |
+| [Desktop App](Docs/DESKTOP.md) | Desktop profiles, TLS trust, packaging and release CI |
 | [API Documentation](Docs/API_DOCUMENTATION.md) | REST API reference |
 | [Database Architecture](Docs/DATABASE/DATABASE_ARCHITECTURE.md) | Database design and modes |
 | [Security](Docs/SECURITY/SECURITY.md) | Application security features and hardening |
@@ -421,4 +437,4 @@ Contributions are welcome! Feel free to fork the repository, make changes, and s
 
 ## License
 
-This project is licensed under the Apache License 2.0 - see the [LICENSE](LICENSE) file for details.
+This project is licensed under the GNU General Public License v3.0 or later - see the [LICENSE](LICENSE) and [NOTICE](NOTICE) files for details.

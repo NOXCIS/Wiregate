@@ -131,6 +131,67 @@ COMPOSE_PROFILES=mesh bash scripts/mesh_server_test.sh   # + cross-node end-to-e
 bash scripts/integration_test.sh                  # frontend + core API + CRUD smoke
 ```
 
+### Docker-first UI verification
+
+The responsive/console sweep runs against the same `wiregate:prod` image and
+Compose stack as the API suites. It signs in through the real `/signin` form, so
+the session cookie, TLS, CSP nonce, and Axum static server are all exercised. Do
+not use a Python mock or a standalone `dx serve` bundle as acceptance evidence.
+
+```bash
+# 1. Build the production image (Dockerfile.nonroot, including the Dioxus WASM stage).
+docker compose -f docker-compose.yml -f docker-compose.test.yml build wiregate
+
+# 2. Run the simple/SQLite stack with the TCP dashboard proxy on :6080.
+DASHBOARD_TYPE=simple WGD_TOR_PROXY=false \
+  docker compose -f docker-compose.yml -f docker-compose.test.yml \
+  up -d --no-build wiregate postgres redis dashboard-proxy
+
+# 3. Install the harness's only dependency (playwright-core) and sweep.
+cd scripts/ui
+npm ci
+npm run sweep
+```
+
+`scripts/ui/responsive-sweep.mjs` uses the Chrome already installed on the host
+(`channel: 'chrome'`); `playwright-core` does not download a browser. It reads
+`WGD_USER` / `WGD_PASS` from the environment or the repo `.env`.
+
+Coverage:
+
+- every authenticated shell route, both configuration routes, `/signin`,
+  `/share`, `/privacy`, and `/401`, `/403`, `/429`, `/404`;
+- 320, 390, 576, 768, 992, and 1440px;
+- `document.documentElement.scrollWidth <= innerWidth` and
+  `main.scrollWidth <= main.clientWidth` on every page;
+- console errors, CSP violations, uncaught page errors, failed requests, and
+  `/api/` responses with HTTP 5xx;
+- the mobile drawer at every sub-768px breakpoint: it opens, contains the
+  sign-out entry, has no horizontal scroll, and closes on navigation;
+- at 768px the static 25% sidebar is used and the mobile toggle is gone.
+
+Target a single route or breakpoint while iterating:
+
+```bash
+cd scripts/ui
+WG_UI_WIDTHS=390 WG_UI_ROUTES=/configuration/GUESTS/peers npm run sweep
+```
+
+Results land in `test-results/ui/report.json` (machine-readable) and
+`test-results/ui/summary.txt`; screenshots land in
+`test-results/ui/screenshots/`. The command exits non-zero on any layout or
+runtime failure.
+
+`/share` and `/privacy` are deliberately server-rendered fallbacks from
+`wiregate-server/src/site.rs` so they work without the SPA; the sweep verifies
+those responses too.
+
+On macOS, the full WireGuard data plane still needs a Linux host or a Docker VM
+with `/dev/net/tun` and the matching WireGuard kernel modules available. The UI sweep itself only
+needs the dashboard proxy on `:6080`. If the full stack cannot start, fix the
+Docker/TUN configuration or run the sweep on a Linux runner — do not silently
+fall back to a mock.
+
 ---
 
 ## The test overlay
@@ -170,6 +231,7 @@ COMPOSE_PROFILES=mesh docker compose -f docker-compose.yml -f docker-compose.tes
 | `scripts/tests/test_rate_limit.sh` | traffic-weir rate-limit API + `tc` qdisc inspection against the live binary (optional iperf3 enforcement). |
 | `scripts/tests/test_cloudflare_tunnel.sh` | Live Cloudflare Zero Trust suite (opt-in via `WG_CF_E2E=1`): provisions an isolated scratch config, enables/disables a Cloudflare tunnel via the API, verifies status, loopback binding, idempotent re-enable, and peer-config directives. Self-skips without `WG_CF_E2E=1`. |
 | `scripts/tests/test_async_load.sh` | Async concurrency benchmark (`scripts/benchmark_async_concurrency.py`): throughput + latency (p50/p95/p99) at ramping concurrency; informational, not pass/fail. |
+| `scripts/ui/responsive-sweep.mjs` | Docker-first responsive, drawer, console, CSP, and error sweep against the live Compose URL (see [Docker-first UI verification](#docker-first-ui-verification)). |
 | `scripts/tests/traffic_weir/` | traffic-weir Rust unit and integration tests (independent of the live stack). |
 | `docker-compose.test.yml` | Test overlay (sidecars + optional mesh node). |
 | `Dockerfile.test-client` | Alpine client image with `wireguard-tools`, `amneziawg`, and `iperf3`. |

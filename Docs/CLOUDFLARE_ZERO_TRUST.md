@@ -187,7 +187,7 @@ script passes `--no-autoupdate`.
   same key. `cloudflared` is spawned with `TUNNEL_TOKEN` env — no `/proc`
   exposure.
 - **Log redaction**: `redact_secrets()` in
-  `Src/wiregate/modules/Utilities/CloudflareTunnelManager.py` masks JWTs and
+  `redact_secrets()` in `wiregate-system/src/tunnel.rs` masks JWTs and
   `Authorization`/`cf-access-token`/`Bearer` material in logs.
 - **Least privilege**: token template above; `verify` surfaces scope info.
 - **Network posture**: Cloudflare-exposed wg-tcp-tunnel servers bind

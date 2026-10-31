@@ -1,5 +1,18 @@
 # WireGate Changelog
 
+## 3.0.0 — Rust + Dioxus
+- **Full rewrite** — the Python/FastAPI server and Vue/Vite frontend are replaced by one Rust workspace under `Src/rust/`; production images contain no Python or Node runtime
+- **Server** — Axum + Tokio with rustls, SQLx, the V2 REST/WebSocket/SSE contract, encrypted sessions, CSRF, API keys, TOTP, LDAP, rate limits, and background workers
+- **Web dashboard** — Dioxus 0.7 compiled to WebAssembly, served by the Rust server with an SPA history fallback
+- **Desktop app** — native Dioxus client for macOS, Linux, and Windows with profiles, OS keyring, pinned TLS certificates, native dialogs, and notifications
+- **Packaging** — `.dmg`/`.app`, `.deb`/`.AppImage`, and `.msi`/setup `.exe` installers; GitHub desktop-installer workflow and a GitLab Linux packaging job
+- **Container** — `Dockerfile.nonroot` is now a multi-stage Dioxus + Rust build; scoped sudo helpers and the non-root runtime user are retained
+- **Database** — additive SQLite/PostgreSQL bootstrap preserves V2 rows; a golden test upgrades a captured V2 database in place
+- **API** — compatibility aliases and response envelopes are preserved for existing scripts and integrations
+- **Tests** — Rust unit/golden tests, live-server API/WebSocket suites, benchmarks, and desktop build smoke tests
+- **Breaking** — Python entrypoints, Vue sources, `make`, requirements files, and the Nuitka/PyInstaller/PyOxidizer Dockerfiles are removed; users sign in once after upgrading because session internals changed
+- **Known limitation** — the legacy Python `vanguards` helper is not shipped; Tor runs without vanguard path selection until a native replacement lands
+
 ## orangutan-v2.0.1
 - **Performance** — Async `toJson`, `getConfigurations` fast path, Redis/PostgreSQL cache layers, batch `wg show dump`, bulk peer insert, async `SecureCommand`, and `WorkerCoordination` for multi-worker Redis pub/sub
 - **Traffic Weir** — Batch `-batch` set/remove APIs via traffic-weir for many peers per interface call

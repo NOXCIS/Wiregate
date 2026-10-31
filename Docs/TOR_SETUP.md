@@ -25,7 +25,7 @@ WireGate's Tor integration provides:
 - **Exit Proxy**: Route VPN traffic through the Tor network
 - **Pluggable Transports**: Bypass censorship with Snowflake, WebTunnel, or Obfs4
 - **Bridge Support**: Connect through Tor bridges for additional obfuscation
-- **Vanguards**: Enhanced guard node protection
+- **Vanguards**: Guard-node protection is not bundled in 3.0 (see [Tor Vanguards](#tor-vanguards))
 - **Automatic Circuit Rotation**: Periodic new Tor circuits for privacy
 
 ### Architecture
@@ -224,23 +224,23 @@ For maximum privacy, consider exit nodes in countries with strong privacy laws:
 
 ## Tor Vanguards
 
-WireGate includes Tor Vanguards for enhanced guard node protection.
+> **WireGate 3.0 limitation:** the legacy Python `vanguards` helper is not
+> included in the zero-Python Rust image. Tor starts and rotates circuits
+> normally, but enhanced guard discovery protection is unavailable until a
+> native replacement ships. `Src/wiregate.sh` detects the missing helper and
+> logs a skip message instead of failing startup.
 
 ### What are Vanguards?
 
-Vanguards protect against guard discovery attacks by:
-- Adding additional layers of guard nodes
-- Rotating middle nodes strategically
-- Detecting and mitigating attacks on your guards
+Vanguards protect against guard discovery attacks by adding guard layers,
+rotating middle nodes, and detecting attacks on guards. The upstream project is
+[mikeperry-tor/vanguards](https://github.com/mikeperry-tor/vanguards).
 
-### Vanguards Configuration
+### Planned support
 
-Vanguards run automatically when Tor is enabled. The vanguards binary is included in the WireGate container.
-
-### Vanguards Modes
-
-- **Lite Mode**: Basic guard protection (default)
-- **Full Mode**: Maximum protection with path bias detection
+A Rust implementation (or an optional sidecar image) is tracked in the 3.0
+follow-up list. Deployments that require vanguards today should remain on the
+Orangutan V2 line, which still ships the Python helper.
 
 ---
 
@@ -382,7 +382,7 @@ While Tor provides anonymity, be aware of:
 2. **Rotate circuits**: Let automatic rotation protect your sessions
 3. **Limit exit countries carefully**: Too few exit nodes reduces anonymity set
 4. **Use bridges in censored networks**: Prevents direct Tor connection detection
-5. **Enable Vanguards**: Protects against guard discovery attacks
+5. **Guard protection**: vanguards are not bundled in 3.0; keep V2 if they are required
 
 ### What Tor Protects
 
