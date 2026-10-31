@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
@@ -36,6 +37,12 @@ pub struct AppState {
     pub dashboard: Arc<DashboardConfig>,
     pub auth: Arc<AuthService>,
     pub configs: RwLock<ConfigRegistry>,
+    /// Incremented whenever the in-memory registry is mutated. `reload`
+    /// snapshots it before reading the config directory and refuses to swap in
+    /// a registry built from a stale view: a watcher reload racing an API
+    /// update used to clobber the fresh copy (lost PreUp/hook paths and the
+    /// like under concurrent load).
+    pub config_epoch: AtomicU64,
     /// Serializes configuration creation so the duplicate-name/port/address
     /// probe (read lock) and the insert (write lock) cannot interleave between
     /// concurrent requests (TOCTOU).
@@ -94,6 +101,7 @@ impl AppState {
             dashboard,
             auth,
             configs: RwLock::new(ConfigRegistry::new()),
+            config_epoch: AtomicU64::new(0),
             create_lock: tokio::sync::Mutex::new(()),
             wg,
             hooks,
@@ -139,6 +147,7 @@ impl AppState {
             dashboard,
             auth,
             configs: RwLock::new(ConfigRegistry::new()),
+            config_epoch: AtomicU64::new(0),
             create_lock: tokio::sync::Mutex::new(()),
             wg,
             hooks,
@@ -221,8 +230,6 @@ impl AppState {
     }
 
     pub async fn reload_configurations(&self) {
-        let directory = self.conf_dir();
-        let defaults = self.peer_defaults();
         // Keep the previous in-memory copies so a transient read failure (for
         // example a config file rewritten root-owned by `wg-quick save`) does
         // not silently drop a live configuration from the registry.
@@ -237,6 +244,35 @@ impl AppState {
                     .collect()
             })
             .unwrap_or_default();
+
+        // Reading + hydrating every configuration can take seconds on a busy
+        // host. If an API mutation stores a newer copy while we work, swapping
+        // our older snapshot in would silently lose it (this is what dropped
+        // freshly written PreUp/PostUp hook paths during the parallel hammer).
+        // Retry a few times; if mutations never stop, keep the live registry —
+        // the config watcher will reload again on the next file change.
+        for attempt in 0..3 {
+            let epoch = self.config_epoch.load(Ordering::SeqCst);
+            let registry = self.load_registry_from_disk(&previous).await;
+            if let Ok(mut guard) = self.configs.write() {
+                if self.config_epoch.load(Ordering::SeqCst) == epoch {
+                    *guard = registry;
+                    return;
+                }
+            }
+            tracing::debug!(attempt, "configuration registry changed during reload; retrying");
+        }
+        tracing::warn!(
+            "configuration registry not replaced: mutations kept landing during reload"
+        );
+    }
+
+    async fn load_registry_from_disk(
+        &self,
+        previous: &HashMap<String, Configuration>,
+    ) -> ConfigRegistry {
+        let directory = self.conf_dir();
+        let defaults = self.peer_defaults();
         let mut registry = ConfigRegistry::new();
         if let Ok(entries) = std::fs::read_dir(&directory) {
             for entry in entries.flatten() {
@@ -303,9 +339,7 @@ impl AppState {
                 }
             }
         }
-        if let Ok(mut guard) = self.configs.write() {
-            *guard = registry;
-        }
+        registry
     }
 
     async fn hydrate_peer_state(&self, config: &mut Configuration) {
@@ -396,14 +430,22 @@ impl AppState {
     pub fn store_configuration(&self, config: Configuration) {
         if let Ok(mut registry) = self.configs.write() {
             let _ = registry.upsert(config);
+            // Bump while still holding the write lock so a concurrent reload
+            // cannot pass its epoch check between the insert and the bump.
+            self.config_epoch.fetch_add(1, Ordering::SeqCst);
         }
     }
 
     pub fn remove_configuration(&self, name: &str) -> Option<Configuration> {
-        self.configs
-            .write()
-            .ok()
-            .and_then(|mut registry| registry.remove(name))
+        let Ok(mut registry) = self.configs.write() else {
+            return None;
+        };
+        let removed = registry.remove(name);
+        if removed.is_some() {
+            // Same rule as store_configuration: bump under the write lock.
+            self.config_epoch.fetch_add(1, Ordering::SeqCst);
+        }
+        removed
     }
 
     pub fn hook_path(&self, name: &str, kind: HookKind) -> PathBuf {

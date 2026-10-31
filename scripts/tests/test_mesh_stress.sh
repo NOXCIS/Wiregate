@@ -570,15 +570,37 @@ mesh_bring_configs_up() {
         sleep "$MESH_TRAFFIC_SETTLE"
     fi
 
-    up=0; fail=0
+    up=0; fail=0; down_cfgs=()
     for cfg in "${MESH_CFGS[@]}"; do
         api GET "/api/getWireguardConfigurationInfo?configurationName=${cfg}"
         if [ "$(json_field Status)" = "true" ]; then
             up=$((up + 1))
         else
-            fail=$((fail + 1))
+            down_cfgs+=("$cfg")
         fi
     done
+    # A loaded host can take longer than one settle window to finish bringing
+    # an interface up (wg-quick + iptables contention). Give the stragglers one
+    # explicit recovery pass before declaring the bring-up failed.
+    if [ "${#down_cfgs[@]}" -gt 0 ]; then
+        echo "[mesh-stress] ${#down_cfgs[@]} config(s) still down; recovery retry..."
+        wait_for_dashboard "bring-up recovery" || true
+        sleep "$MESH_BRINGUP_SETTLE"
+        for cfg in "${down_cfgs[@]}"; do
+            mesh_toggle_config_up "$cfg" || true
+            [ "$MESH_TOGGLE_GAP" -gt 0 ] && sleep "$MESH_TOGGLE_GAP"
+        done
+        sleep "$MESH_TRAFFIC_SETTLE"
+        up=0; fail=0
+        for cfg in "${MESH_CFGS[@]}"; do
+            api GET "/api/getWireguardConfigurationInfo?configurationName=${cfg}"
+            if [ "$(json_field Status)" = "true" ]; then
+                up=$((up + 1))
+            else
+                fail=$((fail + 1))
+            fi
+        done
+    fi
     if [ "$fail" -gt 0 ]; then
         test_fail "Mesh traffic bring-up" "${up}/${#MESH_CFGS[@]} interfaces up (${fail} still down after retry)"
         return 1

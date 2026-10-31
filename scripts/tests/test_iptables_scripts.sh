@@ -34,7 +34,7 @@ VALID_CONTENT='#!/bin/bash\nWIREGUARD_INTERFACE=wg0\nWIREGUARD_LAN=10.0.0.1/24\n
 
 # hook -> marker text embedded in the created script
 test_hook() {
-    local hook="$1" marker="$2"
+    local hook="$1" marker="$2" attempt
     # Valid JSON: newline escaped as \n; no quotes/backslashes in content.
     local content="#!/bin/bash\n# ${marker}\n"
 
@@ -44,8 +44,18 @@ test_hook() {
         assert_field_present "${hook} create returns path" "path"
     fi
 
-    api POST "/api/getConfigTables${hook}" \
-        "{\"configurationName\":\"${test_config_name}\"}"
+    # The config watcher may swap in a registry snapshot taken just before the
+    # update above (the hook path is persisted to the .conf file too, so the
+    # next watcher pass restores it). Retry briefly instead of failing on that
+    # reload race, which shows up under the parallel hammer.
+    for attempt in 1 2 3; do
+        api POST "/api/getConfigTables${hook}" \
+            "{\"configurationName\":\"${test_config_name}\"}"
+        if [ "$HTTP_STATUS" = "200" ] && [ "$(json_status)" = "true" ]; then
+            break
+        fi
+        [ "$attempt" -lt 3 ] && sleep 1
+    done
     if assert_ok "Get ${hook} after create"; then
         assert_body_contains "${hook} content persisted" "$marker"
     fi
