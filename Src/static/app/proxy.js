@@ -1,1 +1,0 @@
-export const proxy = "https://localhost:6060/"
