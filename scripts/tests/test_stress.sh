@@ -102,7 +102,7 @@ trap cleanup_stress EXIT
 
 # ── Rate-limit pacer ─────────────────────────────────────────────────────────
 # The dashboard enforces a per-session sliding-window cap (1000 requests / 60s,
-# see Src/wiregate/modules/Security/SecurityMiddleware.py).  When TESTING_MODE
+# see wiregate-api/src/rate_limit.rs).  When TESTING_MODE
 # is active the middleware skips rate-limiting entirely, so we also disable the
 # client-side pacer to avoid pointless sleeps.  Set STRESS_RATE_BUDGET=0 to
 # force-disable pacing regardless of test mode.

@@ -1,0 +1,12 @@
+{
+  "name": "wiregate-ui-verification",
+  "private": true,
+  "type": "module",
+  "description": "Docker-first responsive and console sweep for the WireGate Dioxus UI",
+  "scripts": {
+    "sweep": "node responsive-sweep.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.55.0"
+  }
+}

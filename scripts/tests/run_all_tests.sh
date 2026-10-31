@@ -2,6 +2,17 @@
 # =============================================================================
 # Canonical WireGate API test entrypoint — runs against the LIVE compose stack
 # =============================================================================
+
+# macOS ships bash 3.2, which lacks BASHPID (used by parallel-safe test
+# helpers).  Re-exec under a modern bash when one is available so suites and
+# helpers run consistently.
+if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then
+    for modern_bash in /opt/homebrew/bin/bash /usr/local/bin/bash; do
+        if [ -x "$modern_bash" ]; then
+            exec "$modern_bash" "$0" "$@"
+        fi
+    done
+fi
 #
 # Brings up the real docker-compose stack (production docker-compose.yml +
 # docker-compose.test.yml overlay with the Mailpit/OpenLDAP/client sidecars),
@@ -115,7 +126,7 @@ run_suite() {
     echo "=========================================="
     echo "Running $suite"
     echo "=========================================="
-    env NO_LIFECYCLE=1 bash "$test_script"
+    env NO_LIFECYCLE=1 "$BASH" "$test_script"
     local rc=$?
     _ran+=("$suite")
     if [ "$rc" -ne 0 ]; then

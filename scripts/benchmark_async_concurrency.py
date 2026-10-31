@@ -66,13 +66,25 @@ def load_cookies_from_file(path: Path) -> Dict[str, str]:
     cookies: Dict[str, str] = {}
     if not path.is_file():
         return cookies
-    jar = http.cookiejar.MozillaCookieJar(str(path))
+    # curl writes HttpOnly cookies with a `#HttpOnly_` prefix, which
+    # http.cookiejar.MozillaCookieJar treats as a comment (it loads zero
+    # cookies), leaving the benchmark unauthenticated. Parse the Netscape
+    # format directly so both plain and HttpOnly entries are honoured.
     try:
-        jar.load(ignore_discard=True, ignore_expires=True)
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return cookies
-    for cookie in jar:
-        cookies[cookie.name] = cookie.value
+    for raw in lines:
+        line = raw.strip()
+        if not line:
+            continue
+        if line.startswith("#HttpOnly_"):
+            line = line[len("#HttpOnly_") :]
+        elif line.startswith("#"):
+            continue
+        fields = line.split("\t")
+        if len(fields) >= 7:
+            cookies[fields[5]] = fields[6]
     return cookies
 
 
@@ -134,7 +146,7 @@ def file_payload() -> Dict[str, Any]:
     paths = [
         "/WireGate",
         "/WireGate/wiregate.sh",
-        "/WireGate/Src/wiregate/modules/App.py",
+        "/WireGate/wiregate-server",
         "/etc/os-release",
         "/proc/version",
     ]

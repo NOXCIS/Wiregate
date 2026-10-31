@@ -24,7 +24,7 @@
 #      WgTcpTunnel* / WgTcpTunnelCloudflare* keys emitted by WireGate's Peer.py.
 #   2. Environment variables (see defaults below).
 #
-# Canonical peer-config keys parsed (emitted by Src/wiregate/modules/CORE/Peer.py):
+# Canonical peer-config keys emitted by the WireGate API:
 #   WgTcpTunnelCloudflareHostname         -> CF_ACCESS_HOSTNAME
 #   WgTcpTunnelCloudflarePort             -> CF_ACCESS_PORT (dial target, native mode)
 #   WgTcpTunnelCloudflareServiceTokenId   -> CF_SERVICE_TOKEN_ID

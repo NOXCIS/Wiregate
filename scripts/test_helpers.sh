@@ -1013,8 +1013,8 @@ test_random_subnet_octet() {
         echo "$octet"
         return
     fi
-    # BASHPID differs per parallel subshell; avoids $(date +%s) collisions in sequential runs.
-    echo $(( 1 + ( (RANDOM + BASHPID) % max ) ))
+    # ${BASHPID:-$$} differs per parallel subshell; avoids $(date +%s) collisions in sequential runs.
+    echo $(( 1 + ( (RANDOM + ${BASHPID:-$$}) % max ) ))
 }
 
 # Ports claimed by this test process. Must be a file (not a shell variable):
@@ -1044,7 +1044,7 @@ test_pick_free_listen_port() {
             return 0
         fi
     done
-    candidate=$(( min + (BASHPID % (max - min + 1)) ))
+    candidate=$(( min + (${BASHPID:-$$} % (max - min + 1)) ))
     printf '%s\n' "$candidate" >> "$WG_TEST_PORT_CLAIM_FILE"
     printf '%s' "$candidate"
 }
@@ -1062,14 +1062,14 @@ test_pick_free_ipv4_subnet() {
         | grep -oE '"(Address|address)"[[:space:]]*:[[:space:]]*"[^"]+"' \
         | sed -E 's/.*"([^"]+)"/\1/' | cut -d, -f1 | tr -d ' ' || true)"
     for attempt in $(seq 1 80); do
-        octet=$(( min + ( (RANDOM + BASHPID + attempt) % (max - min + 1) ) ))
+        octet=$(( min + ( (RANDOM + ${BASHPID:-$$} + attempt) % (max - min + 1) ) ))
         addr="10.${octet}.0.1/24"
         if ! printf '%s\n' "$used" | grep -qxF "$addr"; then
             printf '%s' "$addr"
             return 0
         fi
     done
-    addr="10.$((200 + BASHPID % 54)).$((1 + RANDOM % 253)).1/24"
+    addr="10.$((200 + ${BASHPID:-$$} % 54)).$((1 + RANDOM % 253)).1/24"
     printf '%s' "$addr"
 }
 

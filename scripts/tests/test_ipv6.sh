@@ -45,7 +45,7 @@ fi
 # ── Unique dual-stack addressing (avoid collisions across simple/scale) ──────
 octet=$(test_random_subnet_octet)
 # ULA v6 prefix with a per-run hex segment so parallel/repeat runs don't clash.
-v6seg=$(printf '%x' $(( (RANDOM * RANDOM + BASHPID) % 65536 )))
+v6seg=$(printf '%x' $(( (RANDOM * RANDOM + ${BASHPID:-$$}) % 65536 )))
 V4_SRV="10.${octet}.0.1/24"
 V6_PREFIX="fd6c:${v6seg}::"
 V6_SRV="${V6_PREFIX}1/64"

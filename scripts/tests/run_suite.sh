@@ -1,4 +1,13 @@
 #!/bin/bash
+# macOS ships bash 3.2, which lacks BASHPID (used by parallel-safe test
+# helpers). Re-exec under a modern bash when one is available.
+if [ "${BASH_VERSINFO[0]:-0}" -lt 4 ]; then
+    for modern_bash in /opt/homebrew/bin/bash /usr/local/bin/bash; do
+        if [ -x "$modern_bash" ]; then
+            exec "$modern_bash" "$0" "$@"
+        fi
+    done
+fi
 # =============================================================================
 # Targeted test runner — one suite (or group) against the live compose stack
 # =============================================================================
@@ -190,7 +199,7 @@ for script in "${SELECTED[@]}"; do
     echo "=========================================="
     echo "Running ${suite} (${script})"
     echo "=========================================="
-    env NO_LIFECYCLE=1 bash "$script"
+    env NO_LIFECYCLE=1 "$BASH" "$script"
     rc=$?
     if [ "$rc" -ne 0 ]; then
         FAILED=1

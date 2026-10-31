@@ -19,7 +19,7 @@ source "$SCRIPT_DIR/test_helpers.sh"
 
 init_suite "awg"
 
-# Valid AmneziaWG obfuscation params (ranges per newConfiguration.vue):
+# Valid AmneziaWG obfuscation params (ranges enforced by wiregate-domain):
 #   Jc 3-10, Jmin 50-500, Jmax Jmin+1..1000, S1/S2 15-150 (S1+56 != S2),
 #   H1-H4 distinct in 5..2147483647.
 AWG_JC=4

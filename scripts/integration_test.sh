@@ -64,11 +64,11 @@ echo ""
 echo "=== Frontend tests ==="
 api GET "/"
 assert_http "Frontend SPA serves index.html" "200"
-if body_contains '<div id="app"' && body_contains "assets"; then
-    test_pass "Frontend SPA has Vue mount point and asset references"
+if body_contains '<div id="main"' && body_contains "/assets/"; then
+    test_pass "Frontend SPA has Dioxus mount point and asset references"
 else
-    test_fail "Frontend SPA has Vue mount point and asset references" \
-        "missing app div or script assets ($(_ctx))"
+    test_fail "Frontend SPA has Dioxus mount point and asset references" \
+        "missing main div or WASM/JS assets ($(_ctx))"
 fi
 
 # ── Core read endpoints ──────────────────────────────────────────────────────

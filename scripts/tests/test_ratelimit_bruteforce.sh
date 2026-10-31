@@ -4,7 +4,7 @@
 # =============================================================================
 #
 # Every other suite runs against a stack with TESTING_MODE=true, which makes
-# RateLimitMiddleware short-circuit (Src/wiregate/.../SecurityMiddleware.py).
+# rate_limit_middleware short-circuit (wiregate-api/src/rate_limit.rs).
 # This suite instead runs against a DEDICATED stack brought up with
 # docker-compose.ratelimit.yml (TESTING_MODE=false), and drives requests at the
 # wiregate container's INTERNAL private_network address (10.2.0.0/24) from the
