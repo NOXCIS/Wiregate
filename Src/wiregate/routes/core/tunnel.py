@@ -36,6 +36,11 @@ async def enable_wgtcptunnel(
     Supports optional TLS encryption when certificate paths are provided.
     """
     from ...modules.Utilities.WgTcpTunnelManager import enable_wgtcptunnel as enable_tunnel
+    from ...modules.Security.Validation import validate_filename
+
+    ok, err = validate_filename(f"{configName}.conf")
+    if not ok:
+        return StandardResponse(status=False, message=f"Invalid configuration name: {err}")
     
     if configName not in Configurations.keys():
         return StandardResponse(

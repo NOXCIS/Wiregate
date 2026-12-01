@@ -263,7 +263,6 @@ async def authenticate_login(
                 username=username,
                 client_ip=client_ip,
                 url=str(request.url),
-                error=error
             )
             await security_mgr.record_failed_attempt(client_ip)
             return StandardResponse(

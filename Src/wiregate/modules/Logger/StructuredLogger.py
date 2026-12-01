@@ -155,9 +155,17 @@ def log_with_context(logger: logging.Logger, level: int, message: str, **context
     
     Args:
         logger: Logger instance
-        level: Log level (logging.DEBUG, logging.INFO, etc.)
+        level: Log level (logging.DEBUG, INFO, etc.)
         message: Log message
         **context: Additional context fields to include in log
     """
-    logger.log(level, message, extra=_redact_log_context(context))
+    # Never forward values that may carry credentials (e.g. LDAP error strings).
+    safe_context = _redact_log_context(context)
+    for key, value in list(safe_context.items()):
+        if isinstance(value, str) and _SENSITIVE_LOG_KEY_RE.search(value):
+            safe_context[key] = _REDACTED
+    # Drop keys commonly used for raw auth diagnostics.
+    safe_context.pop('error', None)
+    safe_context.pop('password', None)
+    logger.log(level, message, extra=safe_context)
 

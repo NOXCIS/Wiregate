@@ -111,12 +111,17 @@ def handle_errors(log_message=None):
             except tuple(_EXCEPTION_MAP.keys()) as e:
                 status_code, error_type, log_level = _EXCEPTION_MAP[type(e)]
                 log_fn = getattr(logger, log_level)
-                log_fn(f"{label}: {e}")
+                log_fn("%s: %s", label, type(e).__name__)
+                # Prefer a plain string argument over str(exception) so stack
+                # frames never flow into the JSON response body.
+                detail = e.args[0] if e.args and isinstance(e.args[0], str) else error_type
+                if not isinstance(detail, str) or "\n" in detail:
+                    detail = error_type
                 return error_response(
-                    str(e), status_code=status_code, error_type=error_type
+                    detail, status_code=status_code, error_type=error_type
                 )
-            except Exception as e:
-                logger.error(f"{label}: {e}", exc_info=True)
+            except Exception:
+                logger.error("%s: unhandled exception", label, exc_info=True)
                 return error_response(
                     "An internal error occurred",
                     status_code=500,

@@ -19,6 +19,7 @@
 
 FROM alpine:3.21
 
+# hadolint ignore=DL3018 -- Alpine package versions float by design
 RUN apk add --no-cache \
     wireguard-tools \
     openresolv \

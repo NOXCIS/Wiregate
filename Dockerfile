@@ -6,7 +6,7 @@ WORKDIR /static/app
 
 # Install pnpm (retry: build-time DNS can transiently fail with EAI_AGAIN)
 RUN i=1; \
-    until npm install -g pnpm; do \
+    until npm install -g pnpm@9.15.4; do \
       if [ "$i" -ge 5 ]; then echo "npm install -g pnpm failed after 5 attempts"; exit 1; fi; \
       echo "pnpm global install attempt $i failed, retrying in 15s..."; \
       i=$((i + 1)); \
@@ -19,7 +19,7 @@ RUN pnpm install --frozen-lockfile && pnpm run build
 
 # minimal-base: Minimal base image built from scratch (BusyBox-free)
 ##########################################################
-FROM alpine:latest AS utils_extractor
+FROM alpine:3.21 AS utils_extractor
 
 # Copy and run mirror selection script
 COPY scripts/select-mirror.sh scripts/apk-with-retry.sh /tmp/
@@ -39,12 +39,12 @@ COPY --from=utils_extractor \
 COPY --from=utils_extractor /bin/mknod /sbin/mknod
 
 # Copy shell first (required before any RUN commands)
-COPY --from=alpine:latest /bin/sh /bin/sh
+COPY --from=alpine:3.21 /bin/sh /bin/sh
 
 # Copy libraries
-COPY --from=alpine:latest /lib/ld-musl-*.so.1 /lib/
-COPY --from=alpine:latest /lib/libc.musl-*.so.1 /lib/
-COPY --from=alpine:latest /usr/lib/libz.so.1 /usr/lib/libssl.so.3 /usr/lib/libcrypto.so.3 /usr/lib/
+COPY --from=alpine:3.21 /lib/ld-musl-*.so.1 /lib/
+COPY --from=alpine:3.21 /lib/libc.musl-*.so.1 /lib/
+COPY --from=alpine:3.21 /usr/lib/libz.so.1 /usr/lib/libssl.so.3 /usr/lib/libcrypto.so.3 /usr/lib/
 
 COPY --from=utils_extractor \
     /usr/lib/libpcre2-8.so.0 /usr/lib/libacl.so.1 /usr/lib/libattr.so.1 /usr/lib/libutmps.so.0.1 /usr/lib/libskarnet.so.2.14 \
@@ -141,7 +141,7 @@ RUN venv/bin/pyinstaller \
 
 # runtime-deps: Prepare runtime dependencies
 ##########################################################
-FROM alpine:latest AS runtime-deps
+FROM alpine:3.21 AS runtime-deps
 
 # Copy and run mirror selection script, then install packages and create directories
 COPY scripts/select-mirror.sh scripts/apk-with-retry.sh /tmp/

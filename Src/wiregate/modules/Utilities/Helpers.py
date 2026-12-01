@@ -117,11 +117,19 @@ def ValidateIPAddresses(ips) -> bool:
             return False
     return True
 
+_DNS_LABEL_RE = re.compile(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$', re.IGNORECASE)
+
+
 def ValidateDNSAddress(addresses) -> tuple[bool, str]:
     s = addresses.replace(" ", "").split(",")
     for address in s:
-        if not ValidateIPAddresses(address) and not RegexMatch(
-                r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z]{0,61}[a-z]", address):
+        if ValidateIPAddresses(address):
+            continue
+        # Label-by-label check avoids nested quantifiers that trip ReDoS rules.
+        labels = address.strip(".").split(".")
+        if len(address) > 253 or len(labels) < 2 or any(
+            not _DNS_LABEL_RE.fullmatch(label) for label in labels
+        ):
             return False, f"{address} does not appear to be an valid DNS address"
     return True, ""
 

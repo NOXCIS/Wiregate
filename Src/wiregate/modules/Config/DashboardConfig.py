@@ -525,11 +525,30 @@ class DashboardConfig:
                 except Exception as e:
                     return False, str(e)
         if key == "wg_conf_path":
-            if '..' in os.path.normpath(str(value)):
-                return False, "Invalid path"
-            resolved = os.path.realpath(str(value))
-            if not os.path.exists(resolved):
-                return False, f"{resolved} is not a valid path"
+            try:
+                from ..Security.Validation import resolve_under
+                # Accept only paths under a small set of admin roots.
+                raw = str(value)
+                if os.path.isabs(raw):
+                    resolved = None
+                    for root in ("/WireGate", "/etc", "/var", "/configs", "/opt"):
+                        try:
+                            # If value is exactly the root or under it via realpath check
+                            root_real = os.path.realpath(root)
+                            cand = os.path.realpath(raw)
+                            if cand == root_real or cand.startswith(root_real + os.sep):
+                                resolved = cand
+                                break
+                        except OSError:
+                            continue
+                    if resolved is None:
+                        return False, "Path outside allowed directories"
+                else:
+                    resolved = resolve_under("/WireGate", raw)
+                if not os.path.exists(resolved):
+                    return False, f"{resolved} is not a valid path"
+            except ValueError as e:
+                return False, str(e)
         if key == "password":
             if self.GetConfig("Account", "password")[0]:
                 stored_hash = self.GetConfig("Account", "password", masked=False)[1]
@@ -586,11 +605,12 @@ class DashboardConfig:
                 value = self._password_manager.hash_password(value).decode("utf-8")
         
         if section == "Server" and key == "wg_conf_path":
-            if '..' in os.path.normpath(str(value)):
-                return False, "Invalid path"
-            resolved = os.path.realpath(str(value))
-            if not os.path.exists(resolved):
-                return False, "Path does not exist"
+            valid, msg = self._validate_config(key, value)
+            if not valid and not init:
+                return False, msg
+            # Persist the resolved absolute path when valid.
+            if os.path.isabs(str(value)):
+                value = os.path.realpath(str(value))
         
         return self._config_manager.set_config(section, key, value, init)
     

@@ -50,33 +50,36 @@ _CPU_AFFINITY_RE = re.compile(r'^\d+(?:,\d+)*$')
 
 
 def _resolve_tls_path(path: str) -> str:
-    """Resolve an admin-supplied TLS path for safe filesystem access."""
-    if not path or '..' in path:
+    """Resolve an admin-supplied TLS path under known certificate roots only."""
+    if not path or '..' in path.replace('\\', '/').split('/'):
         raise ValueError("Invalid TLS path")
 
-    resolved = os.path.realpath(path)
-    allowed_bases: List[str] = []
-    for base in [CERTS_DIR, *SSL_LOCATIONS]:
-        try:
-            allowed_bases.append(os.path.realpath(str(base)))
-        except OSError:
-            continue
-
-    for base in allowed_bases:
-        if resolved == base or resolved.startswith(base + os.sep):
-            return resolved
-
+    # Absolute paths must already live under an allowlisted certs root.
     if os.path.isabs(path):
-        if os.path.normpath(path) != path and '..' in path.split(os.sep):
-            raise ValueError("Path traversal detected")
-        return resolved
+        resolved = os.path.realpath(path)
+        for base in [CERTS_DIR, *SSL_LOCATIONS]:
+            try:
+                base_real = os.path.realpath(str(base))
+            except OSError:
+                continue
+            if resolved == base_real or resolved.startswith(base_real + os.sep):
+                return resolved
+        raise ValueError("TLS path outside allowed directories")
 
+    # Relative paths: basename only, resolved under each known root.
+    name = os.path.basename(path)
+    ok, err = validate_filename(name)
+    if not ok:
+        raise ValueError(f"Invalid TLS filename: {err}")
     for base in [CERTS_DIR, *SSL_LOCATIONS]:
         try:
-            return resolve_under(str(base), os.path.basename(path))
+            candidate = resolve_under(str(base), name)
         except ValueError:
             continue
-    raise ValueError("TLS path outside allowed directories")
+        if os.path.isfile(candidate):
+            return candidate
+    # Default to CERTS_DIR even if the file does not exist yet (caller checks).
+    return resolve_under(str(CERTS_DIR), name)
 
 
 def _validated_listen_port(port: int, label: str) -> int:

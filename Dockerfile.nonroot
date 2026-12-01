@@ -165,6 +165,8 @@ ARG TARGETARCH
 ARG CLOUDFLARED_VERSION=2026.7.3
 ARG CLOUDFLARED_AMD64_SHA256=9d71c677db00134c1bd4144b7783486b654ad281b1ea62b4972098d19f770f17
 ARG CLOUDFLARED_ARM64_SHA256=65259e652a7bea08bf5df603233ab22b8bf3116af8df9f9206209af6a1b955c0
+# hadolint: ensure pipefail for wget | sha256sum
+SHELL ["/bin/ash", "-o", "pipefail", "-c"]
 RUN if [ "${TARGETARCH}" = "arm64" ]; then \
         URL="https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-arm64"; \
         SHA="${CLOUDFLARED_ARM64_SHA256}"; \
