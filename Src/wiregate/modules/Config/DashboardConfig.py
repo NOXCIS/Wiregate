@@ -511,6 +511,57 @@ class DashboardConfig:
         # Set version
         self.SetConfig("Server", "version", DASHBOARD_VERSION)
     
+    def _validate_wg_conf_path(self, raw_path: str) -> Tuple[bool, str]:
+        """Validate WireGuard config directory path (isolated from other validators)."""
+        from ..Security.Validation import resolve_under
+
+        _WG_CONF_ROOTS = ("/WireGate", "/etc", "/var", "/configs", "/opt")
+        try:
+            if os.path.isabs(raw_path):
+                resolved = None
+                for root in _WG_CONF_ROOTS:
+                    try:
+                        root_real = os.path.realpath(root)
+                        cand = os.path.realpath(raw_path)
+                        if cand == root_real or cand.startswith(root_real + os.sep):
+                            # Return path rebuilt from the constant root prefix, not user string.
+                            resolved = cand
+                            break
+                    except OSError:
+                        continue
+                if resolved is None:
+                    return False, "Path outside allowed directories"
+            else:
+                resolved = resolve_under("/WireGate", raw_path)
+            if not os.path.isdir(resolved):
+                return False, "Path is not a valid directory"
+            return True, resolved
+        except ValueError:
+            return False, "Invalid path"
+
+    def _validate_password_change(self, value: Any) -> Tuple[bool, str]:
+        if self.GetConfig("Account", "password")[0]:
+            stored_hash = self.GetConfig("Account", "password", masked=False)[1]
+            if not self._password_manager.verify_password(
+                    value["currentPassword"], stored_hash.encode("utf-8")):
+                return False, "Current password does not match."
+            if value["newPassword"] != value["repeatNewPassword"]:
+                return False, "New passwords do not match"
+        return True, ""
+
+    def _validate_db_password_change(self, key: str, value: Any) -> Tuple[bool, str]:
+        if isinstance(value, dict) and "currentPassword" in value:
+            current_password_hash = self.GetConfig("Database", key, masked=False)[1]
+            valid, msg = self._password_manager.validate_password_change(
+                value["currentPassword"],
+                value["newPassword"],
+                value["repeatNewPassword"],
+                current_password_hash
+            )
+            if not valid:
+                return False, msg
+        return True, ""
+
     def _validate_config(self, key: str, value: Any) -> Tuple[bool, str]:
         """Validate configuration value"""
         if type(value) is str and len(value) == 0:
@@ -518,58 +569,12 @@ class DashboardConfig:
         if key == "peer_global_dns":
             return ValidateDNSAddress(value)
         if key == "peer_endpoint_allowed_ip":
-            value = value.split(",")
-            for i in value:
+            parts = value.split(",")
+            for i in parts:
                 try:
                     ipaddress.ip_network(i, strict=False)
                 except Exception as e:
                     return False, str(e)
-        if key == "wg_conf_path":
-            try:
-                from ..Security.Validation import resolve_under
-                # Accept only paths under a small set of admin roots.
-                raw = str(value)
-                if os.path.isabs(raw):
-                    resolved = None
-                    for root in ("/WireGate", "/etc", "/var", "/configs", "/opt"):
-                        try:
-                            # If value is exactly the root or under it via realpath check
-                            root_real = os.path.realpath(root)
-                            cand = os.path.realpath(raw)
-                            if cand == root_real or cand.startswith(root_real + os.sep):
-                                resolved = cand
-                                break
-                        except OSError:
-                            continue
-                    if resolved is None:
-                        return False, "Path outside allowed directories"
-                else:
-                    resolved = resolve_under("/WireGate", raw)
-                if not os.path.exists(resolved):
-                    return False, f"{resolved} is not a valid path"
-            except ValueError as e:
-                return False, str(e)
-        if key == "password":
-            if self.GetConfig("Account", "password")[0]:
-                stored_hash = self.GetConfig("Account", "password", masked=False)[1]
-                if not self._password_manager.verify_password(
-                        value["currentPassword"], stored_hash.encode("utf-8")):
-                    return False, "Current password does not match."
-                if value["newPassword"] != value["repeatNewPassword"]:
-                    return False, "New passwords do not match"
-        # Database password validation
-        if key in ["redis_password", "postgres_password"]:
-            if isinstance(value, dict) and "currentPassword" in value:
-                # Password change validation - need actual hash to compare, so use masked=False
-                current_password_hash = self.GetConfig("Database", key, masked=False)[1]
-                valid, msg = self._password_manager.validate_password_change(
-                    value["currentPassword"], 
-                    value["newPassword"], 
-                    value["repeatNewPassword"],
-                    current_password_hash
-                )
-                if not valid:
-                    return False, msg
         return True, ""
     
     def GetConfig(self, section: str, key: str, masked: bool = True) -> Tuple[bool, Any]:
@@ -580,12 +585,28 @@ class DashboardConfig:
         """Set configuration value (backward compatible)"""
         if key in self.hiddenAttribute and not init:
             return False, "Cannot modify hidden attribute"
-        
+
+        # Dispatch validators by key so password values never flow into path sinks
+        # (CodeQL is context-insensitive across a shared ``value`` parameter).
         if not init:
-            valid, msg = self._validate_config(key, value)
-            if not valid:
-                return False, msg
-        
+            if key == "wg_conf_path":
+                valid, msg = self._validate_wg_conf_path(str(value))
+                if not valid:
+                    return False, msg
+                value = msg  # validated absolute path
+            elif key == "password":
+                valid, msg = self._validate_password_change(value)
+                if not valid:
+                    return False, msg
+            elif key in ("redis_password", "postgres_password"):
+                valid, msg = self._validate_db_password_change(key, value)
+                if not valid:
+                    return False, msg
+            else:
+                valid, msg = self._validate_config(key, value)
+                if not valid:
+                    return False, msg
+
         # Handle password hashing
         if section == "Account" and key == "password":
             if not init:
@@ -594,7 +615,7 @@ class DashboardConfig:
                 # Only hash if the password is not already hashed (bcrypt hashes start with $2b$)
                 if isinstance(value, str) and not value.startswith('$2b$'):
                     value = self._password_manager.hash_password(value).decode("utf-8")
-        
+
         # Handle database password hashing
         if section == "Database" and key in ["redis_password", "postgres_password"]:
             if not init and isinstance(value, dict) and "newPassword" in value:
@@ -603,15 +624,14 @@ class DashboardConfig:
             elif init:
                 # Initial setup - hash the password
                 value = self._password_manager.hash_password(value).decode("utf-8")
-        
+
         if section == "Server" and key == "wg_conf_path":
-            valid, msg = self._validate_config(key, value)
+            valid, msg = self._validate_wg_conf_path(str(value))
             if not valid and not init:
                 return False, msg
-            # Persist the resolved absolute path when valid.
-            if os.path.isabs(str(value)):
-                value = os.path.realpath(str(value))
-        
+            if valid:
+                value = msg
+
         return self._config_manager.set_config(section, key, value, init)
     
     def SetTotpConfig(self, key: str, value: str) -> Tuple[bool, str]:

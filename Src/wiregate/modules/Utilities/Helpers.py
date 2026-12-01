@@ -98,7 +98,8 @@ def StringToBoolean(value: str):
             ("yes", "true", "t", "1", 1))
 
 def ValidateIPAddressesWithRange(ips: str) -> bool:
-    if RegexMatch(r'[;|&`$<>\n\r]', ips):
+    # Avoid regex on user input (CodeQL py/polynomial-redos); reject shell metacharacters.
+    if any(c in ips for c in ';|&`$<>\n\r'):
         return False
     s = ips.replace(" ", "").split(",")
     for ip in s:

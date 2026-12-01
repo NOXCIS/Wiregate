@@ -1,0 +1,3 @@
+# Alpine package versions float by design in this repo's Dockerfiles.
+ignored:
+  - DL3018

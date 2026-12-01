@@ -32,7 +32,12 @@ from typing import Dict, Optional, Any, List, Tuple
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from .SSLConfig import WGTCPTUNNEL_CERTS_DIR, SSL_LOCATIONS
+from .SSLConfig import (
+    WGTCPTUNNEL_CERTS_DIR,
+    SSL_LOCATIONS,
+    SSL_CERT_FILENAME,
+    SSL_KEY_FILENAME,
+)
 from ..Config.SSLCertManager import get_ssl_certificates
 from ..Security.Validation import resolve_under, validate_filename
 
@@ -48,38 +53,70 @@ _WG_TCP_TUNNEL_BINARIES = (
 )
 _CPU_AFFINITY_RE = re.compile(r'^\d+(?:,\d+)*$')
 
+# Constant allowlist of TLS filenames. Returning paths built only from these
+# constants (never the raw user string) keeps CodeQL from treating sinks as
+# tainted after validation.
+_ALLOWED_TLS_FILENAMES = frozenset({
+    SSL_CERT_FILENAME,
+    SSL_KEY_FILENAME,
+    'ca.pem',
+    'fullchain.pem',
+    'privkey.pem',
+    'chain.pem',
+})
+
+
+def _tls_path_allowlist() -> Tuple[str, ...]:
+    """Build absolute TLS paths exclusively from constant bases + filenames."""
+    paths: List[str] = []
+    for base in (CERTS_DIR, *SSL_LOCATIONS):
+        for name in _ALLOWED_TLS_FILENAMES:
+            try:
+                paths.append(resolve_under(str(base), name))
+            except ValueError:
+                continue
+    return tuple(paths)
+
 
 def _resolve_tls_path(path: str) -> str:
-    """Resolve an admin-supplied TLS path under known certificate roots only."""
-    if not path or '..' in path.replace('\\', '/').split('/'):
+    """Map an admin-supplied TLS path onto a constant allowlisted path.
+
+    Returns a string drawn from ``_tls_path_allowlist()`` (untainted source),
+    never the original user-provided path string.
+    """
+    if not path:
         raise ValueError("Invalid TLS path")
 
-    # Absolute paths must already live under an allowlisted certs root.
-    if os.path.isabs(path):
-        resolved = os.path.realpath(path)
-        for base in [CERTS_DIR, *SSL_LOCATIONS]:
+    name = os.path.basename(str(path).replace('\\', '/'))
+    if name not in _ALLOWED_TLS_FILENAMES:
+        raise ValueError("TLS filename not in allowlist")
+
+    allowlist = _tls_path_allowlist()
+    try:
+        want = os.path.realpath(path)
+    except OSError:
+        want = None
+
+    for safe in allowlist:
+        if os.path.basename(safe) != name:
+            continue
+        if want is not None:
             try:
-                base_real = os.path.realpath(str(base))
+                if os.path.realpath(safe) == want:
+                    return safe
             except OSError:
                 continue
-            if resolved == base_real or resolved.startswith(base_real + os.sep):
-                return resolved
-        raise ValueError("TLS path outside allowed directories")
+        else:
+            return safe
 
-    # Relative paths: basename only, resolved under each known root.
-    name = os.path.basename(path)
-    ok, err = validate_filename(name)
-    if not ok:
-        raise ValueError(f"Invalid TLS filename: {err}")
-    for base in [CERTS_DIR, *SSL_LOCATIONS]:
-        try:
-            candidate = resolve_under(str(base), name)
-        except ValueError:
-            continue
-        if os.path.isfile(candidate):
-            return candidate
-    # Default to CERTS_DIR even if the file does not exist yet (caller checks).
-    return resolve_under(str(CERTS_DIR), name)
+    # Relative / not-yet-created: return the CERTS_DIR entry for this filename.
+    for safe in allowlist:
+        if os.path.basename(safe) == name and str(safe).startswith(str(CERTS_DIR)):
+            return safe
+    for safe in allowlist:
+        if os.path.basename(safe) == name:
+            return safe
+    raise ValueError("TLS path outside allowed directories")
 
 
 def _validated_listen_port(port: int, label: str) -> int:
@@ -853,20 +890,24 @@ class WgTcpTunnelManager:
         """
         # Validate TLS configuration - only check if explicit paths are provided
         if use_tls:
-            # If cert/key paths are explicitly provided, verify they exist
+            # Map user paths onto constant allowlisted paths, then existence-check
+            # only those allowlisted strings (never the raw request path).
             try:
                 if tls_cert_path:
-                    tls_cert_path = _resolve_tls_path(tls_cert_path)
-                    if not os.path.isfile(tls_cert_path):
-                        return {'success': False, 'error': f'TLS certificate file not found: {tls_cert_path}'}
+                    safe_cert = _resolve_tls_path(tls_cert_path)
+                    if not os.path.isfile(safe_cert):
+                        return {'success': False, 'error': 'TLS certificate file not found'}
+                    tls_cert_path = safe_cert
                 if tls_key_path:
-                    tls_key_path = _resolve_tls_path(tls_key_path)
-                    if not os.path.isfile(tls_key_path):
-                        return {'success': False, 'error': f'TLS key file not found: {tls_key_path}'}
+                    safe_key = _resolve_tls_path(tls_key_path)
+                    if not os.path.isfile(safe_key):
+                        return {'success': False, 'error': 'TLS key file not found'}
+                    tls_key_path = safe_key
                 if tls_ca_path:
-                    tls_ca_path = _resolve_tls_path(tls_ca_path)
-                    if not os.path.isfile(tls_ca_path):
-                        return {'success': False, 'error': f'TLS CA file not found: {tls_ca_path}'}
+                    safe_ca = _resolve_tls_path(tls_ca_path)
+                    if not os.path.isfile(safe_ca):
+                        return {'success': False, 'error': 'TLS CA file not found'}
+                    tls_ca_path = safe_ca
             except ValueError as e:
                 return {'success': False, 'error': str(e)}
             # Note: If no cert/key paths provided, server will check standard locations or auto-generate

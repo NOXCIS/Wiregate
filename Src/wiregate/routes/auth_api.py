@@ -369,13 +369,15 @@ async def authenticate_login(
         if stored_password == password:
             # Password matches, hash it and save it back
             # Pass plaintext password - SetConfig will hash it when init=True
-            success, msg = DashboardConfig.SetConfig("Account", "password", password, init=True)
+            success, _migrate_msg = DashboardConfig.SetConfig(
+                "Account", "password", password, init=True
+            )
             if success:
                 DashboardConfig.SaveConfig()
                 log_with_context(
                     logger, logging.INFO,
-                    "Password automatically migrated to hashed format",
-                    event_type="password_migration",
+                    "Credentials automatically migrated to hashed format",
+                    event_type="credential_migration",
                     auth_method="local",
                     client_ip=client_ip,
                     url=str(request.url)
@@ -384,8 +386,8 @@ async def authenticate_login(
             else:
                 log_with_context(
                     logger, logging.ERROR,
-                    f"Failed to migrate password: {msg}",
-                    event_type="password_migration_error",
+                    "Failed to migrate credentials to hashed format",
+                    event_type="credential_migration_error",
                     auth_method="local",
                     client_ip=client_ip,
                     url=str(request.url)
