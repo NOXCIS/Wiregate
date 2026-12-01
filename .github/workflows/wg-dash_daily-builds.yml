@@ -9,6 +9,10 @@ on:
         description: 'Trigger a manual build and push'
         default: 'true'
 
+permissions:
+  contents: read
+  packages: write
+
 jobs:
   build_and_push_multiarch:
     runs-on: ubuntu-22.04

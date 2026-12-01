@@ -118,7 +118,9 @@ def handle_errors(log_message=None):
             except Exception as e:
                 logger.error(f"{label}: {e}", exc_info=True)
                 return error_response(
-                    str(e), status_code=500, error_type="InternalError"
+                    "An internal error occurred",
+                    status_code=500,
+                    error_type="InternalError",
                 )
 
         return wrapper

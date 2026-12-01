@@ -26,6 +26,11 @@ on:
   schedule:
     - cron: '30 9 * * 4'
 
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+
 jobs:
   MSDO:
     # currently only windows latest is supported

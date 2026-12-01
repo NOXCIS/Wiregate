@@ -3,12 +3,29 @@ Structured Logging Configuration Module
 Provides JSON logging for production and human-readable logging for development
 """
 import logging
+import re
 import sys
 from datetime import datetime
 from typing import Any, Dict, Optional
 from pythonjsonlogger import jsonlogger
 
 from ..Config import DASHBOARD_MODE
+
+_SENSITIVE_LOG_KEY_RE = re.compile(
+    r'(password|token|secret|api[_-]?key)',
+    re.IGNORECASE,
+)
+_REDACTED = '***REDACTED***'
+
+
+def _redact_log_context(context: Dict[str, Any]) -> Dict[str, Any]:
+    redacted: Dict[str, Any] = {}
+    for key, value in context.items():
+        if _SENSITIVE_LOG_KEY_RE.search(key):
+            redacted[key] = _REDACTED
+        else:
+            redacted[key] = value
+    return redacted
 
 
 class StructuredFormatter(jsonlogger.JsonFormatter):
@@ -40,7 +57,10 @@ class StructuredFormatter(jsonlogger.JsonFormatter):
                           'levelname', 'levelno', 'lineno', 'module', 'msecs',
                           'message', 'pathname', 'process', 'processName', 'relativeCreated',
                           'thread', 'threadName', 'exc_info', 'exc_text', 'stack_info']:
-                log_record[key] = value
+                if _SENSITIVE_LOG_KEY_RE.search(key):
+                    log_record[key] = _REDACTED
+                else:
+                    log_record[key] = value
 
 
 class HumanReadableFormatter(logging.Formatter):
@@ -139,5 +159,5 @@ def log_with_context(logger: logging.Logger, level: int, message: str, **context
         message: Log message
         **context: Additional context fields to include in log
     """
-    logger.log(level, message, extra=context)
+    logger.log(level, message, extra=_redact_log_context(context))
 

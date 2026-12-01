@@ -3,17 +3,11 @@ FastAPI Email Router
 Migrated from email_api.py Flask blueprint
 """
 from fastapi import APIRouter, Depends
-from jinja2 import Environment, select_autoescape
-
-# Create Jinja2 environment with auto-escaping enabled for security
-jinja_env = Environment(
-    autoescape=select_autoescape(['html', 'xml'])
-)
 from typing import Dict, Any
 
 from ..models.responses import StandardResponse
 from ..models.requests import EmailSend
-from ..modules.Share.Email import EmailSender
+from ..modules.Share.Email import EmailSender, render_email_body_template
 from ..modules.Core import Configurations
 from ..modules.Config.DashboardConfig import DashboardConfig
 from ..modules.Security.RouteDependencies import require_authentication, get_async_db
@@ -55,9 +49,11 @@ async def email_send(
                 # Configure the attachment name and data
                 attachmentName = download['fileName']
                 attachmentData = download['file']
-                # Process template if needed (with auto-escaping for security)
-                template = jinja_env.from_string(body)
-                body = template.render(peer=await p.toJson(), configurationFile=download)
+                body = render_email_body_template(
+                    body,
+                    await p.toJson(),
+                    download,
+                )
     
     # Send email
     email_sender = EmailSender(DashboardConfig)
@@ -105,11 +101,12 @@ async def email_preview_body(
         )
     
     try:
-        # Use auto-escaping template environment for security
-        template = jinja_env.from_string(body)
         download = p.downloadPeer()
-        rendered_body = template.render(peer=await p.toJson(), configurationFile=download)
+        rendered_body = render_email_body_template(
+            body,
+            await p.toJson(),
+            download,
+        )
         return StandardResponse(status=True, data=rendered_body)
     except Exception as e:
         return StandardResponse(status=False, message=str(e))
-

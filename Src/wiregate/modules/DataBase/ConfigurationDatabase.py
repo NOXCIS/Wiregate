@@ -8,8 +8,11 @@ checks are needed.
 import asyncio
 import logging
 
+import os
+
 from .Validation import validate_table_name
 from .Accessors import get_db
+from ..Config.DashboardConfig import DashboardConfig
 
 logger = logging.getLogger('wiregate')
 
@@ -255,8 +258,14 @@ class ConfigurationDatabase:
         """Import database from SQL file"""
         await self._ensure_initialized()
         try:
-            import os
-            if not os.path.exists(sql_file_path):
+            wg_base = os.path.realpath(
+                DashboardConfig.GetConfig("Server", "wg_conf_path")[1]
+            )
+            safe_path = os.path.realpath(sql_file_path)
+            if safe_path != wg_base and not safe_path.startswith(wg_base + os.sep):
+                logger.error("SQL import path outside wg_conf_path: %s", sql_file_path)
+                return False
+            if not os.path.exists(safe_path):
                 return False
 
             await self.drop_database()
@@ -264,7 +273,7 @@ class ConfigurationDatabase:
             if not fresh:
                 await self.migrate_database()
 
-            with open(sql_file_path, 'r') as f:
+            with open(safe_path, 'r') as f:
                 sql_statements = []
                 for line in f.readlines():
                     line = line.rstrip("\n")

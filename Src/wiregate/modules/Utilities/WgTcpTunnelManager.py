@@ -26,17 +26,80 @@ import os
 import logging
 import threading
 import ipaddress
+import re
+import shutil
 from typing import Dict, Optional, Any, List, Tuple
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from .SSLConfig import WGTCPTUNNEL_CERTS_DIR
+from .SSLConfig import WGTCPTUNNEL_CERTS_DIR, SSL_LOCATIONS
 from ..Config.SSLCertManager import get_ssl_certificates
+from ..Security.Validation import resolve_under, validate_filename
 
 logger = logging.getLogger('wiregate')
 
 # Directory to store auto-generated certificates (from SSLConfig for consistency)
 CERTS_DIR = WGTCPTUNNEL_CERTS_DIR
+
+_WG_TCP_TUNNEL_BINARIES = (
+    '/WireGate/wg-tcp-tunnel',
+    '/usr/local/bin/wg-tcp-tunnel',
+    '/usr/bin/wg-tcp-tunnel',
+)
+_CPU_AFFINITY_RE = re.compile(r'^\d+(?:,\d+)*$')
+
+
+def _resolve_tls_path(path: str) -> str:
+    """Resolve an admin-supplied TLS path for safe filesystem access."""
+    if not path or '..' in path:
+        raise ValueError("Invalid TLS path")
+
+    resolved = os.path.realpath(path)
+    allowed_bases: List[str] = []
+    for base in [CERTS_DIR, *SSL_LOCATIONS]:
+        try:
+            allowed_bases.append(os.path.realpath(str(base)))
+        except OSError:
+            continue
+
+    for base in allowed_bases:
+        if resolved == base or resolved.startswith(base + os.sep):
+            return resolved
+
+    if os.path.isabs(path):
+        if os.path.normpath(path) != path and '..' in path.split(os.sep):
+            raise ValueError("Path traversal detected")
+        return resolved
+
+    for base in [CERTS_DIR, *SSL_LOCATIONS]:
+        try:
+            return resolve_under(str(base), os.path.basename(path))
+        except ValueError:
+            continue
+    raise ValueError("TLS path outside allowed directories")
+
+
+def _validated_listen_port(port: int, label: str) -> int:
+    if not isinstance(port, int) or not (1 <= port <= 65535):
+        raise ValueError(f"Invalid {label}: {port}")
+    return port
+
+
+def _validated_bind_address(bind_address: str) -> str:
+    try:
+        return str(ipaddress.ip_address(bind_address))
+    except ValueError as exc:
+        raise ValueError(f"Invalid bind address: {bind_address}") from exc
+
+
+def _resolve_wg_tcp_tunnel_binary() -> str:
+    for path in _WG_TCP_TUNNEL_BINARIES:
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    resolved = shutil.which('wg-tcp-tunnel')
+    if resolved and os.path.isfile(resolved) and os.access(resolved, os.X_OK):
+        return resolved
+    raise FileNotFoundError("wg-tcp-tunnel binary not found")
 
 
 def generate_self_signed_cert(config_name: str) -> Tuple[str, str]:
@@ -55,21 +118,27 @@ def generate_self_signed_cert(config_name: str) -> Tuple[str, str]:
         logger.error("cryptography library not installed. Run: pip install cryptography")
         raise ImportError("cryptography library required for self-signed certificate generation")
     
+    cert_key = f"{config_name}.crt"
+    key_key = f"{config_name}.key"
+    is_valid, err = validate_filename(cert_key)
+    if not is_valid:
+        raise ValueError(f"Invalid config name for certificate: {err}")
+
     # Ensure certs directory exists
     CERTS_DIR.mkdir(parents=True, exist_ok=True)
-    
-    cert_path = CERTS_DIR / f"{config_name}.crt"
-    key_path = CERTS_DIR / f"{config_name}.key"
-    
+
+    cert_path_s = resolve_under(str(CERTS_DIR), cert_key)
+    key_path_s = resolve_under(str(CERTS_DIR), key_key)
+
     # Check if certs already exist and are still valid
-    if cert_path.exists() and key_path.exists():
+    if os.path.isfile(cert_path_s) and os.path.isfile(key_path_s):
         try:
-            with open(cert_path, 'rb') as f:
+            with open(cert_path_s, 'rb') as f:
                 existing_cert = x509.load_pem_x509_certificate(f.read(), default_backend())
             # Check if cert expires in more than 30 days
             if existing_cert.not_valid_after_utc > datetime.utcnow() + timedelta(days=30):
                 logger.info(f"Using existing self-signed certificate for {config_name}")
-                return str(cert_path), str(key_path)
+                return cert_path_s, key_path_s
         except Exception as e:
             logger.warning(f"Existing certificate invalid, regenerating: {e}")
     
@@ -112,20 +181,20 @@ def generate_self_signed_cert(config_name: str) -> Tuple[str, str]:
     )
     
     # Write key to file
-    with open(key_path, 'wb') as f:
+    with open(key_path_s, 'wb') as f:
         f.write(key.private_bytes(
             encoding=serialization.Encoding.PEM,
             format=serialization.PrivateFormat.TraditionalOpenSSL,
             encryption_algorithm=serialization.NoEncryption()
         ))
-    os.chmod(key_path, 0o600)  # Secure the private key
-    
+    os.chmod(key_path_s, 0o600)  # Secure the private key
+
     # Write certificate to file
-    with open(cert_path, 'wb') as f:
+    with open(cert_path_s, 'wb') as f:
         f.write(cert.public_bytes(serialization.Encoding.PEM))
-    
-    logger.info(f"Generated self-signed certificate: {cert_path}")
-    return str(cert_path), str(key_path)
+
+    logger.info(f"Generated self-signed certificate: {cert_path_s}")
+    return cert_path_s, key_path_s
 
 
 @dataclass
@@ -297,19 +366,21 @@ class WgTcpTunnelServer:
             return {'success': False, 'error': 'Server is already running'}
         
         try:
-            # Find binary
-            binary_path = self._find_binary()
+            binary_path = _resolve_wg_tcp_tunnel_binary()
+            bind_address = _validated_bind_address(self.bind_address)
+            tcp_port = _validated_listen_port(self.tcp_port, 'TCP port')
             
             # Build command
             # wg-tcp-tunnel uses -T for src-tcp and -u for dst-udp
             cmd = [
                 binary_path,
-                '-T', f'{self.bind_address}:{self.tcp_port}'
+                '-T', f'{bind_address}:{tcp_port}'
             ]
             
             # Add UDP destinations
             # Multiple -u flags enable routing mode (clients send 2-byte port identifier)
             for udp_port in self.udp_ports:
+                udp_port = _validated_listen_port(udp_port, 'UDP port')
                 cmd.extend(['-u', f'127.0.0.1:{udp_port}'])
             
             # Add WebSocket transport mode flag if enabled
@@ -345,10 +416,13 @@ class WgTcpTunnelServer:
                             error_msg = f"Failed to generate self-signed certificate: {e}"
                             logger.error(error_msg)
                             return {'success': False, 'error': error_msg}
-                
+
+                self.tls_cert_path = _resolve_tls_path(self.tls_cert_path)
+                self.tls_key_path = _resolve_tls_path(self.tls_key_path)
                 cmd.extend(['--tls-cert', self.tls_cert_path])
                 cmd.extend(['--tls-key', self.tls_key_path])
                 if self.tls_ca_path:
+                    self.tls_ca_path = _resolve_tls_path(self.tls_ca_path)
                     cmd.extend(['--tls-ca', self.tls_ca_path])
             
             # Build environment with connection management and multithreading settings
@@ -370,7 +444,10 @@ class WgTcpTunnelServer:
                 env['WG_TCP_TUNNEL_THREADS'] = str(self.thread_count)
             
             if self.cpu_affinity is not None:
-                env['WG_TCP_TUNNEL_CPU_AFFINITY'] = self.cpu_affinity
+                affinity = str(self.cpu_affinity).strip()
+                if not _CPU_AFFINITY_RE.fullmatch(affinity):
+                    raise ValueError(f"Invalid CPU affinity: {self.cpu_affinity}")
+                env['WG_TCP_TUNNEL_CPU_AFFINITY'] = affinity
             
             if self.routing_enabled:
                 logger.info(f"Starting wg-tcp-tunnel server: TCP port {self.tcp_port} -> UDP ports {self.udp_ports} (routing mode, websocket: {self.use_websocket}, tls: {self.use_tls})")
@@ -442,18 +519,7 @@ class WgTcpTunnelServer:
     
     def _find_binary(self) -> str:
         """Find the wg-tcp-tunnel binary"""
-        binary_paths = [
-            '/WireGate/wg-tcp-tunnel',
-            '/usr/local/bin/wg-tcp-tunnel',
-            '/usr/bin/wg-tcp-tunnel',
-            'wg-tcp-tunnel'
-        ]
-        
-        for path in binary_paths:
-            if os.path.isfile(path) and os.access(path, os.X_OK):
-                return path
-        
-        return 'wg-tcp-tunnel'
+        return _resolve_wg_tcp_tunnel_binary()
 
 
 class WgTcpTunnelManager:
@@ -785,12 +851,21 @@ class WgTcpTunnelManager:
         # Validate TLS configuration - only check if explicit paths are provided
         if use_tls:
             # If cert/key paths are explicitly provided, verify they exist
-            if tls_cert_path and not os.path.isfile(tls_cert_path):
-                return {'success': False, 'error': f'TLS certificate file not found: {tls_cert_path}'}
-            if tls_key_path and not os.path.isfile(tls_key_path):
-                return {'success': False, 'error': f'TLS key file not found: {tls_key_path}'}
-            if tls_ca_path and not os.path.isfile(tls_ca_path):
-                return {'success': False, 'error': f'TLS CA file not found: {tls_ca_path}'}
+            try:
+                if tls_cert_path:
+                    tls_cert_path = _resolve_tls_path(tls_cert_path)
+                    if not os.path.isfile(tls_cert_path):
+                        return {'success': False, 'error': f'TLS certificate file not found: {tls_cert_path}'}
+                if tls_key_path:
+                    tls_key_path = _resolve_tls_path(tls_key_path)
+                    if not os.path.isfile(tls_key_path):
+                        return {'success': False, 'error': f'TLS key file not found: {tls_key_path}'}
+                if tls_ca_path:
+                    tls_ca_path = _resolve_tls_path(tls_ca_path)
+                    if not os.path.isfile(tls_ca_path):
+                        return {'success': False, 'error': f'TLS CA file not found: {tls_ca_path}'}
+            except ValueError as e:
+                return {'success': False, 'error': str(e)}
             # Note: If no cert/key paths provided, server will check standard locations or auto-generate
         
         # In-memory route/server bookkeeping and the wg-tcp-tunnel process

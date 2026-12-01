@@ -32,6 +32,7 @@ from ...modules.Utilities import (
     ValidateIPAddressesWithRange,
 )
 from ...modules.Security.RouteDependencies import require_authentication
+from ...modules.Security.Validation import resolve_under, validate_filename
 
 from ._helpers import _is_safe_sql_statement, _get_cached_system_status, _get_cached_config_status
 from ._error_handler import handle_errors
@@ -203,14 +204,13 @@ async def add_configuration(
                 message=f"Failed to create iptables directory: {str(e)}"
             )
     
+    wg_conf_base = DashboardConfig.GetConfig("Server", "wg_conf_path")[1]
     backup_mode = "Backup" in config_data
     
     if backup_mode:
         # Existing backup mode handling
         backup_filename = config_data["Backup"]
         
-        # Validate backup filename to prevent path traversal
-        from ...modules.Security.Validation import validate_filename
         is_valid, error_msg = validate_filename(backup_filename)
         if not is_valid:
             return StandardResponse(
@@ -218,7 +218,6 @@ async def add_configuration(
                 message=f"Invalid backup filename: {error_msg}"
             )
         
-        # Additional path traversal check
         if '..' in backup_filename or os.path.isabs(backup_filename):
             return StandardResponse(
                 status=False,
@@ -226,20 +225,19 @@ async def add_configuration(
             )
         
         config_name = backup_filename.split("_")[0]
-        backup_paths = get_backup_paths(config_name)
-        backup_file = os.path.join(backup_paths['config_dir'], backup_filename)
-        
-        # Ensure resolved path is within allowed directory
-        resolved_backup = os.path.abspath(backup_file)
-        resolved_base = os.path.abspath(backup_paths['config_dir'])
-        if not resolved_backup.startswith(resolved_base):
-            return StandardResponse(
-                status=False,
-                message="Invalid backup filename: path outside allowed directory"
+        try:
+            backup_paths = get_backup_paths(config_name)
+            backup_file = resolve_under(backup_paths['config_dir'], backup_filename)
+            backup_redis = resolve_under(
+                backup_paths['config_dir'],
+                backup_filename.replace('.conf', '.redis'),
             )
-        
-        backup_redis = os.path.join(backup_paths['config_dir'], backup_filename.replace('.conf', '.redis'))
-        backup_iptables = os.path.join(backup_paths['config_dir'], backup_filename.replace('.conf', '_iptables.json'))
+            backup_iptables = resolve_under(
+                backup_paths['config_dir'],
+                backup_filename.replace('.conf', '_iptables.json'),
+            )
+        except ValueError as e:
+            return StandardResponse(status=False, message=str(e))
         
         if not os.path.exists(backup_file):
             return StandardResponse(
@@ -249,9 +247,17 @@ async def add_configuration(
         
         # Copy configuration file
         try:
-            wg_conf_path = os.path.join(
-                DashboardConfig.GetConfig("Server", "wg_conf_path")[1],
+            conf_ok, conf_err = validate_filename(
                 f'{config_data["ConfigurationName"]}.conf'
+            )
+            if not conf_ok:
+                return StandardResponse(
+                    status=False,
+                    message=f"Invalid configuration name: {conf_err}",
+                )
+            wg_conf_path = resolve_under(
+                wg_conf_base,
+                f'{config_data["ConfigurationName"]}.conf',
             )
             # Use async file copy
             async with aiofiles.open(backup_file, 'rb') as src:
@@ -282,6 +288,8 @@ async def add_configuration(
                     message=register_message,
                     data=register_field,
                 )
+        except ValueError as e:
+            return StandardResponse(status=False, message=str(e))
         except Exception as e:
             if os.path.exists(wg_conf_path):
                 os.remove(wg_conf_path)
@@ -332,7 +340,10 @@ async def add_configuration(
                 
                 for script_key, (config_attr, suffix) in script_mapping.items():
                     if script_key in scripts:
-                        script_path = os.path.join(iptables_dir, f"{config_data['ConfigurationName']}{suffix}")
+                        script_path = resolve_under(
+                            iptables_dir,
+                            f"{config_data['ConfigurationName']}{suffix}",
+                        )
                         async with aiofiles.open(script_path, 'w') as f:
                             await f.write(scripts[script_key])
                         os.chmod(script_path, 0o755)
@@ -363,12 +374,15 @@ async def add_configuration(
                 'PostDown': 'postdown'
             }
             
-            config_script_dir = os.path.join(iptables_dir, config_name)
+            try:
+                config_script_dir = resolve_under(iptables_dir, config_name)
+            except ValueError as e:
+                return StandardResponse(status=False, message=str(e))
             await asyncio.to_thread(os.makedirs, config_script_dir, exist_ok=True)
             
             for script_type, script_name in script_types.items():
                 if script_type in config_data and config_data.get(script_type):
-                    script_path = os.path.join(config_script_dir, f"{script_name}.sh")
+                    script_path = resolve_under(config_script_dir, f"{script_name}.sh")
                     script_content = "#!/bin/bash\n\n"
                     script_content += f"# IPTables {script_type} Rules for {config_name}\n"
                     script_content += config_data.get(script_type, '')
@@ -444,8 +458,14 @@ async def add_configuration(
     if config_data.get("Protocol") == "awg":
         logger.debug(f"[API] Creating AmneziaWG symlink for configuration: {config_data['ConfigurationName']}")
         try:
-            conf_file_path = os.path.join(wgd_config_path, f'{config_data["ConfigurationName"]}.conf')
-            symlink_path = os.path.join("/etc/amnezia/amneziawg", f'{config_data["ConfigurationName"]}.conf')
+            conf_file_path = resolve_under(
+                wgd_config_path,
+                f'{config_data["ConfigurationName"]}.conf',
+            )
+            symlink_path = resolve_under(
+                "/etc/amnezia/amneziawg",
+                f'{config_data["ConfigurationName"]}.conf',
+            )
             
             if not os.path.islink(symlink_path):
                 os.symlink(conf_file_path, symlink_path)
@@ -595,10 +615,13 @@ async def delete_configuration(
     script_types = ['preup', 'postup', 'predown', 'postdown']
     iptables_dir = DashboardConfig.GetConfig("Server", "iptable_rules_path")[1]
     
-    config_script_dir = os.path.join(iptables_dir, config_name)
+    try:
+        config_script_dir = resolve_under(iptables_dir, config_name)
+    except ValueError as e:
+        return StandardResponse(status=False, message=str(e))
     if os.path.exists(config_script_dir):
         for script_type in script_types:
-            script_path = os.path.join(config_script_dir, f"{script_type}.sh")
+            script_path = resolve_under(config_script_dir, f"{script_type}.sh")
             try:
                 if os.path.exists(script_path):
                     os.remove(script_path)
@@ -615,7 +638,10 @@ async def delete_configuration(
     else:
         # Fallback to old format
         for script_type in script_types:
-            script_path = os.path.join(iptables_dir, f"{config_name}-{script_type}.sh")
+            try:
+                script_path = resolve_under(iptables_dir, f"{config_name}-{script_type}.sh")
+            except ValueError as e:
+                return StandardResponse(status=False, message=str(e))
             try:
                 if os.path.exists(script_path):
                     os.remove(script_path)

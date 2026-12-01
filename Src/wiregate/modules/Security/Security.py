@@ -28,6 +28,7 @@ from .Validation import (  # noqa: F401 — re-used by instance methods below
     PATH_TRAVERSAL_PATTERNS,
     DANGEROUS_EXTENSIONS,
     validate_path,
+    resolve_under,
     validate_filename,
     validate_ip_address,
     validate_port,

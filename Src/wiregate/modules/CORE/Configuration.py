@@ -31,6 +31,7 @@ from ..Security import (
     async_execute_wg_command, async_execute_awg_command,
     async_execute_wg_quick_command, async_execute_awg_quick_command,
 )
+from ..Security.Validation import resolve_under, validate_filename
 from ..Security.SecureCommand import secure_executor
 from ..Share.ShareLink import AllPeerShareLinks
 from ..Jobs import AllPeerJobs
@@ -2428,9 +2429,14 @@ class Configuration:
         
         logger.debug(f"[Core] Final Protocol value set to: {instance.Protocol}")
 
-        instance.configPath = os.path.join(DashboardConfig.GetConfig("Server", "wg_conf_path")[1], f'{instance.Name}.conf')
+        wg_conf_base = DashboardConfig.GetConfig("Server", "wg_conf_path")[1]
+        conf_fname = f'{instance.Name}.conf'
+        ok, err = validate_filename(conf_fname)
+        if not ok:
+            raise ValueError(f"Invalid configuration name: {err}")
+        instance.configPath = resolve_under(wg_conf_base, conf_fname)
 
-        backupPath = os.path.join(DashboardConfig.GetConfig("Server", "wg_conf_path")[1], 'WGDashboard_Backup')
+        backupPath = resolve_under(wg_conf_base, 'WGDashboard_Backup')
         if not os.path.exists(backupPath):
             os.mkdir(backupPath)
 
@@ -2439,11 +2445,15 @@ class Configuration:
 
         if name is not None:
             if data is not None and "Backup" in data.keys():
-                await instance.db.import_database(
-                    os.path.join(
-                        DashboardConfig.GetConfig("Server", "wg_conf_path")[1],
-                        'WGDashboard_Backup',
-                        data["Backup"].replace(".conf", ".redis")))
+                backup_redis_name = data["Backup"].replace(".conf", ".redis")
+                ok, err = validate_filename(backup_redis_name)
+                if not ok:
+                    raise ValueError(f"Invalid backup file name: {err}")
+                redis_import_path = resolve_under(
+                    backupPath,
+                    backup_redis_name,
+                )
+                await instance.db.import_database(redis_import_path)
             else:
                 fresh_schema = await instance.db.create_database()
                 if not fresh_schema:
@@ -2505,7 +2515,11 @@ class Configuration:
         # Handle new configuration creation (when name is None or when it's a new config)
         if name is None or (name is not None and data is not None and "Backup" not in data.keys() and not os.path.exists(instance.configPath)):
             instance.Name = data["ConfigurationName"]
-            instance.configPath = os.path.join(DashboardConfig.GetConfig("Server", "wg_conf_path")[1], f'{instance.Name}.conf')
+            conf_fname = f'{instance.Name}.conf'
+            ok, err = validate_filename(conf_fname)
+            if not ok:
+                raise ValueError(f"Invalid configuration name: {err}")
+            instance.configPath = resolve_under(wg_conf_base, conf_fname)
             
             logger.debug(f"[Core] Creating new configuration (not from file): {instance.Name}")
             logger.debug(f"[Core] Protocol before setting attributes: {instance.Protocol}")

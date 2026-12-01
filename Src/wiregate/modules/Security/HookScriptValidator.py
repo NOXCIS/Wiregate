@@ -133,8 +133,11 @@ _IPT_CMD_RE = re.compile(
 # Allowed `ip` forms — only `ip -4 addr show …` (no mutations).
 # ---------------------------------------------------------------------------
 _IP_SAFE_RE = re.compile(
-    r'^ip\s+-4\s+addr\s+show\s+(?:scope\s+global\s*)?(?:\|\s*[a-zA-Z0-9_./\s\'"$-]+)*$'
+    r'^ip\s+-4\s+addr\s+show(?:\s+scope\s+global)?$'
 )
+
+_MAX_HOOK_SCRIPT_BYTES = 256_000
+_MAX_HOOK_LOGICAL_LINE_LEN = 4096
 
 # Variable assignment: known_key=value (quoted or plain).
 # Quoted values (double or single) may contain any character — shell
@@ -154,7 +157,7 @@ _FOR_NET_RE = re.compile(
 #   source "${_SCRIPT%/*}/../_postup_base.sh"
 #   . "$SCRIPT_DIR/../_postdown_base.sh"
 _SOURCE_RE = re.compile(
-    r'^(?:source|\.)\s+["\']?([^;&|`<>]*\.sh)["\']?\s*$'
+    r'^(?:source|\.)\s+["\']?([^;&|`<>]{0,512}\.sh)["\']?\s*$'
 )
 
 # `done` keyword (ends for loop)
@@ -170,6 +173,8 @@ def validate_hook_script(script_content: str, iptables_rules_root: str = '/WireG
     """
     if not script_content or not script_content.strip():
         return False, "Script content is empty", 0
+    if len(script_content.encode('utf-8', errors='replace')) > _MAX_HOOK_SCRIPT_BYTES:
+        return False, "Script content exceeds maximum size", 0
 
     lines = script_content.splitlines()
     iptables_rules_root = os.path.realpath(iptables_rules_root)
@@ -197,6 +202,8 @@ def validate_hook_script(script_content: str, iptables_rules_root: str = '/WireG
             continue
 
         stripped = line.lstrip()
+        if len(stripped) > _MAX_HOOK_LOGICAL_LINE_LEN:
+            return False, f"Line {i}: exceeds maximum line length", i
 
         # ---- variable assignment ----
         m = _VAR_ASSIGN_RE.match(stripped)

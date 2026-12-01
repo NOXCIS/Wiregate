@@ -1,3 +1,5 @@
+import html
+import re
 import smtplib
 import logging
 from email import encoders
@@ -9,6 +11,31 @@ from email.utils import formataddr
 
 # Set up logger
 logger = logging.getLogger(__name__)
+
+_EMAIL_TEMPLATE_PLACEHOLDER = re.compile(
+    r'\{\{\s*(peer|configurationFile)\.([a-zA-Z0-9_]+)\s*\}\}'
+)
+
+
+def render_email_body_template(
+    body: str,
+    peer: dict,
+    configuration_file: dict,
+) -> str:
+    """Replace allow-listed ``{{ peer.* }}`` / ``{{ configurationFile.* }}`` placeholders."""
+    roots = {'peer': peer or {}, 'configurationFile': configuration_file or {}}
+
+    def _replace(match: re.Match) -> str:
+        root = roots.get(match.group(1), {})
+        key = match.group(2)
+        if not isinstance(root, dict) or key not in root:
+            return ''
+        value = root.get(key)
+        if value is None:
+            return ''
+        return html.escape(str(value), quote=True)
+
+    return _EMAIL_TEMPLATE_PLACEHOLDER.sub(_replace, body or '')
 
 
 

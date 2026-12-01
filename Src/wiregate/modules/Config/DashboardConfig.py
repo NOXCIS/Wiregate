@@ -525,8 +525,11 @@ class DashboardConfig:
                 except Exception as e:
                     return False, str(e)
         if key == "wg_conf_path":
-            if not os.path.exists(value):
-                return False, f"{value} is not a valid path"
+            if '..' in os.path.normpath(str(value)):
+                return False, "Invalid path"
+            resolved = os.path.realpath(str(value))
+            if not os.path.exists(resolved):
+                return False, f"{resolved} is not a valid path"
         if key == "password":
             if self.GetConfig("Account", "password")[0]:
                 stored_hash = self.GetConfig("Account", "password", masked=False)[1]
@@ -583,7 +586,10 @@ class DashboardConfig:
                 value = self._password_manager.hash_password(value).decode("utf-8")
         
         if section == "Server" and key == "wg_conf_path":
-            if not os.path.exists(value):
+            if '..' in os.path.normpath(str(value)):
+                return False, "Invalid path"
+            resolved = os.path.realpath(str(value))
+            if not os.path.exists(resolved):
                 return False, "Path does not exist"
         
         return self._config_manager.set_config(section, key, value, init)

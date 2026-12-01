@@ -76,6 +76,23 @@ def validate_path(file_path: str, base_path: str | None = None) -> Tuple[bool, s
     return True, normalized_path
 
 
+def resolve_under(base_dir: str, *parts: str) -> str:
+    """Join ``parts`` under ``base_dir`` and return a real absolute path.
+
+    Raises ``ValueError`` if the resolved path would escape ``base_dir``.
+    Callers must use the returned path for all subsequent filesystem ops so
+    CodeQL treats the sink as sanitised.
+    """
+    if not base_dir:
+        raise ValueError("Empty base directory")
+    base = os.path.realpath(base_dir)
+    # Ensure base exists so realpath is stable; create is caller's concern.
+    candidate = os.path.realpath(os.path.join(base, *parts))
+    if candidate != base and not candidate.startswith(base + os.sep):
+        raise ValueError("Path outside allowed directory")
+    return candidate
+
+
 def validate_filename(filename: str) -> Tuple[bool, str]:
     """Validate filename for security.
 

@@ -549,7 +549,7 @@ async def catch_all(request: Request, full_path: str):
             
             # Match all script tags (including type="module", inline scripts, etc.)
             # This pattern matches <script followed by any attributes and >
-            html_content = re.sub(r'<script[^>]*>', add_nonce, html_content)
+            html_content = re.sub(r'<script[^>]*>', add_nonce, html_content, flags=re.IGNORECASE)
             
             # Add meta tag with nonce for JavaScript access (useful for dynamic imports)
             # Insert it in the <head> section if it doesn't already exist

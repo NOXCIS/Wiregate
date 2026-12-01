@@ -10,6 +10,8 @@ import hashlib
 from typing import Dict, List, Optional, Any, Tuple
 from datetime import datetime
 
+from ...Security.Validation import resolve_under, validate_filename
+
 logger = logging.getLogger('wiregate')
 
 # Import DashboardConfig only when needed
@@ -65,8 +67,8 @@ class CPSPatternLibrary:
                 library_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(__file__)))), "configs", "cps_patterns")
                 logger.debug(f"Using relative path fallback: {library_path}")
         
-        self.library_path = library_path
-        self.patterns_file = os.path.join(library_path, "patterns.json")
+        self.library_path = os.path.realpath(library_path)
+        self.patterns_file = resolve_under(self.library_path, "patterns.json")
         self._ensure_library_exists()
     
     def _ensure_library_exists(self):
@@ -229,8 +231,11 @@ class CPSPatternLibrary:
             self._save_patterns_file(data)
             
             # Also save individual pattern file
-            protocol_dir = os.path.join(self.library_path, protocol)
-            pattern_file = os.path.join(protocol_dir, f"{pattern['id']}.json")
+            pattern_fname = f"{pattern['id']}.json"
+            ok, err = validate_filename(pattern_fname)
+            if not ok:
+                raise ValueError(f"Invalid pattern file name: {err}")
+            pattern_file = resolve_under(self.library_path, protocol, pattern_fname)
             with open(pattern_file, 'w') as f:
                 json.dump(pattern, f, indent=2)
             
@@ -326,7 +331,11 @@ class CPSPatternLibrary:
             # Delete individual pattern file
             if deleted_pattern:
                 protocol = deleted_pattern.get('protocol')
-                pattern_file = os.path.join(self.library_path, protocol, f"{pattern_id}.json")
+                pattern_fname = f"{pattern_id}.json"
+                ok, err = validate_filename(pattern_fname)
+                if not ok:
+                    raise ValueError(f"Invalid pattern file name: {err}")
+                pattern_file = resolve_under(self.library_path, protocol, pattern_fname)
                 if os.path.exists(pattern_file):
                     os.remove(pattern_file)
             
