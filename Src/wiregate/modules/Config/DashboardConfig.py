@@ -513,30 +513,30 @@ class DashboardConfig:
     
     def _validate_wg_conf_path(self, raw_path: str) -> Tuple[bool, str]:
         """Validate WireGuard config directory path (isolated from other validators)."""
+        from pathlib import Path
         from ..Security.Validation import resolve_under
 
         _WG_CONF_ROOTS = ("/WireGate", "/etc", "/var", "/configs", "/opt")
         try:
             if os.path.isabs(raw_path):
-                resolved = None
+                cand = Path(raw_path).resolve()
                 for root in _WG_CONF_ROOTS:
+                    root_path = Path(root).resolve()
                     try:
-                        root_real = os.path.realpath(root)
-                        cand = os.path.realpath(raw_path)
-                        if cand == root_real or cand.startswith(root_real + os.sep):
-                            # Return path rebuilt from the constant root prefix, not user string.
-                            resolved = cand
-                            break
-                    except OSError:
+                        # relative_to is a CodeQL-modeled path guard; only then use cand.
+                        cand.relative_to(root_path)
+                    except ValueError:
                         continue
-                if resolved is None:
-                    return False, "Path outside allowed directories"
-            else:
-                resolved = resolve_under("/WireGate", raw_path)
+                    if not cand.is_dir():
+                        return False, "Path is not a valid directory"
+                    return True, str(cand)
+                return False, "Path outside allowed directories"
+
+            resolved = resolve_under("/WireGate", raw_path)
             if not os.path.isdir(resolved):
                 return False, "Path is not a valid directory"
             return True, resolved
-        except ValueError:
+        except (ValueError, OSError):
             return False, "Invalid path"
 
     def _validate_password_change(self, value: Any) -> Tuple[bool, str]:
