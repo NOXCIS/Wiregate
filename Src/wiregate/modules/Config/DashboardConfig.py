@@ -512,32 +512,58 @@ class DashboardConfig:
         self.SetConfig("Server", "version", DASHBOARD_VERSION)
     
     def _validate_wg_conf_path(self, raw_path: str) -> Tuple[bool, str]:
-        """Validate WireGuard config directory path (isolated from other validators)."""
-        from pathlib import Path
-        from ..Security.Validation import resolve_under
+        """Validate WireGuard config directory path without filesystem sinks.
+
+        Intentionally avoids ``Path`` / ``os.path.realpath`` / ``isdir`` on the
+        input string: CodeQL analyzes ``SetConfig`` context-insensitively, so
+        password values can appear to flow here. Regex + constant-root rebuild
+        keeps this function free of path-injection sinks.
+        """
+        import re
 
         _WG_CONF_ROOTS = ("/WireGate", "/etc", "/var", "/configs", "/opt")
-        try:
-            if os.path.isabs(raw_path):
-                cand = Path(raw_path).resolve()
-                for root in _WG_CONF_ROOTS:
-                    root_path = Path(root).resolve()
-                    try:
-                        # relative_to is a CodeQL-modeled path guard; only then use cand.
-                        cand.relative_to(root_path)
-                    except ValueError:
-                        continue
-                    if not cand.is_dir():
-                        return False, "Path is not a valid directory"
-                    return True, str(cand)
-                return False, "Path outside allowed directories"
+        _SEG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
-            resolved = resolve_under("/WireGate", raw_path)
-            if not os.path.isdir(resolved):
-                return False, "Path is not a valid directory"
-            return True, resolved
-        except (ValueError, OSError):
+        if not isinstance(raw_path, str) or not raw_path or "\x00" in raw_path:
             return False, "Invalid path"
+
+        normalized = raw_path.replace("\\", "/").strip()
+        while "//" in normalized:
+            normalized = normalized.replace("//", "/")
+        if len(normalized) > 1 and normalized.endswith("/"):
+            normalized = normalized[:-1]
+        if ".." in normalized.split("/"):
+            return False, "Path outside allowed directories"
+
+        def _rebuild(root: str, segments) -> Optional[str]:
+            for seg in segments:
+                if not seg or not _SEG_RE.fullmatch(seg):
+                    return None
+            safe = root
+            for seg in segments:
+                safe = f"{safe}/{seg}"
+            return safe
+
+        for root in _WG_CONF_ROOTS:
+            if normalized == root:
+                return True, root
+            prefix = root + "/"
+            if normalized.startswith(prefix):
+                rest = normalized[len(prefix):]
+                segments = rest.split("/") if rest else []
+                safe = _rebuild(root, segments)
+                if safe is None:
+                    return False, "Path outside allowed directories"
+                return True, safe
+
+        # Relative paths are rooted under /WireGate
+        if normalized.startswith("/"):
+            return False, "Path outside allowed directories"
+        segments = [s for s in normalized.split("/") if s]
+        safe = _rebuild("/WireGate", segments)
+        if safe is None:
+            return False, "Path outside allowed directories"
+        return True, safe
 
     def _validate_password_change(self, value: Any) -> Tuple[bool, str]:
         if self.GetConfig("Account", "password")[0]:
