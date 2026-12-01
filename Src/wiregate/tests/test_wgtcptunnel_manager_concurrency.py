@@ -48,6 +48,9 @@ _BOOTSTRAP = textwrap.dedent(
     _placeholder("wiregate.modules", _MODULES)
     _placeholder("wiregate.modules.DataBase", _MODULES / "DataBase")
     _placeholder("wiregate.modules.Utilities", _MODULES / "Utilities")
+    # Avoid Security/__init__.py (bcrypt/FastAPI) when importing Validation helpers.
+    _placeholder("wiregate.modules.Security", _MODULES / "Security")
+    _placeholder("wiregate.modules.Config", _MODULES / "Config")
 
     sys.path.insert(0, str(_WIREGATE.parent))
 

@@ -2,7 +2,10 @@
 FastAPI LDAP Auth Router
 Migrated from ldap_auth_api.py Flask blueprint
 """
+import re
+
 from ldap3 import Server, Connection, SIMPLE, ALL
+from ldap3.utils.dn import safe_dn
 from fastapi import APIRouter, Depends
 from typing import Dict, Any
 
@@ -48,14 +51,28 @@ async def test_ldap_connection(
 ):
     """Test LDAP connection using provided settings"""
     try:
+        server_host = str(test_data.get('server', '')).strip()
+        if not re.fullmatch(r'[A-Za-z0-9._-]{1,253}', server_host):
+            return StandardResponse(status=False, message="Invalid LDAP server hostname")
+
+        try:
+            port = int(test_data['port'])
+        except (TypeError, ValueError):
+            return StandardResponse(status=False, message="Invalid LDAP port")
+        if not (1 <= port <= 65535):
+            return StandardResponse(status=False, message="Invalid LDAP port")
+
+        use_ssl = bool(test_data.get('use_ssl'))
+        bind_dn = safe_dn(str(test_data.get('bind_dn', '')))
+        search_base = safe_dn(str(test_data.get('search_base', '')))
         # Build the LDAP URI from the settings
-        uri = f"{'ldaps' if test_data['use_ssl'] else 'ldap'}://{test_data['server']}:{test_data['port']}"
+        uri = f"{'ldaps' if use_ssl else 'ldap'}://{server_host}:{port}"
         server = Server(uri, get_info=ALL)
         
         # Create a connection using ldap3
         conn = Connection(
             server,
-            user=test_data['bind_dn'],
+            user=bind_dn,
             password=test_data['bind_password'],
             authentication=SIMPLE
         )
@@ -67,7 +84,7 @@ async def test_ldap_connection(
         
         # Test search on the provided base DN
         search_successful = conn.search(
-            test_data['search_base'],
+            search_base,
             '(objectClass=*)',
             attributes=['*'],
             size_limit=1

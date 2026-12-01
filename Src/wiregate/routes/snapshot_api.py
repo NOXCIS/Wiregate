@@ -21,7 +21,7 @@ from ..modules.Config.DashboardConfig import DashboardConfig
 from ..modules.Utilities.Archive.SnapShot import ArchiveUtils
 from ..modules.Utilities import RegexMatch, get_backup_paths
 from ..modules.Security.RouteDependencies import require_authentication, get_async_db
-from ..modules.Security.Validation import validate_filename
+from ..modules.Security.Validation import validate_filename, resolve_under
 
 logger = logging.getLogger('wiregate')
 
@@ -163,26 +163,37 @@ async def delete_configuration_backup(
         
         config_name = delete_data['configurationName']
         backup_file = delete_data['backupFileName']
-        
+
+        is_valid, error_msg = validate_filename(backup_file)
+        if not is_valid:
+            return StandardResponse(
+                status=False,
+                message=f"Invalid backup filename: {error_msg}",
+            )
+
         # Get backup paths
         backup_timestamp = backup_file.replace(f'{config_name}_', '').replace('.conf', '')
-        backup_paths = get_backup_paths(config_name, backup_timestamp)
-        
+        try:
+            backup_paths = get_backup_paths(config_name, backup_timestamp)
+        except ValueError as e:
+            return StandardResponse(status=False, message=str(e))
+
         # Delete backup files if they exist
         files_to_delete = [
             backup_paths['conf_file'],
             backup_paths['redis_file'],
             backup_paths['iptables_file']
         ]
-        
+
         for file_path in files_to_delete:
             if os.path.exists(file_path):
                 os.remove(file_path)
-        
+
+        config_dir = backup_paths['config_dir']
         # Check if config backup directory is empty and remove it if so
-        if os.path.exists(backup_paths['config_dir']):
-            if len(os.listdir(backup_paths['config_dir'])) == 0:
-                os.rmdir(backup_paths['config_dir'])
+        if os.path.exists(config_dir):
+            if len(os.listdir(config_dir)) == 0:
+                os.rmdir(config_dir)
         
         return StandardResponse(
             status=True,
@@ -264,7 +275,14 @@ async def download_configuration_backup(
                 status=False,
                 message="Configuration name and backup filename are required"
             )
-        
+
+        is_valid, error_msg = validate_filename(backupFileName)
+        if not is_valid:
+            return StandardResponse(
+                status=False,
+                message=f"Invalid backup filename: {error_msg}",
+            )
+
         # Get timestamp from backup filename
         # Filename format: {config_name}_{timestamp}.conf
         # Extract timestamp (last part before .conf, after the last underscore in the config name)
@@ -278,9 +296,16 @@ async def download_configuration_backup(
                 message="Invalid backup filename format"
             )
         timestamp = timestamp_match.group(1)
-        backup_paths = get_backup_paths(configurationName, timestamp)
-        
-        if not os.path.exists(backup_paths['conf_file']):
+        try:
+            backup_paths = get_backup_paths(configurationName, timestamp)
+        except ValueError as e:
+            return StandardResponse(status=False, message=str(e))
+
+        conf_file = backup_paths['conf_file']
+        redis_file = backup_paths['redis_file']
+        iptables_file = backup_paths['iptables_file']
+
+        if not os.path.exists(conf_file):
             return StandardResponse(
                 status=False,
                 message="Backup file not found"
@@ -290,21 +315,21 @@ async def download_configuration_backup(
         files_dict = {}
         
         # Add main configuration file
-        async with aiofiles.open(backup_paths['conf_file'], 'rb') as f:
-            files_dict[os.path.basename(backup_paths['conf_file'])] = await f.read()
+        async with aiofiles.open(conf_file, 'rb') as f:
+            files_dict[os.path.basename(conf_file)] = await f.read()
         
         # Add Redis backup if it exists
-        if os.path.exists(backup_paths['redis_file']):
-            async with aiofiles.open(backup_paths['redis_file'], 'rb') as f:
-                files_dict[os.path.basename(backup_paths['redis_file'])] = await f.read()
+        if os.path.exists(redis_file):
+            async with aiofiles.open(redis_file, 'rb') as f:
+                files_dict[os.path.basename(redis_file)] = await f.read()
         
         # Add iptables backup if it exists
-        if os.path.exists(backup_paths['iptables_file']):
-            async with aiofiles.open(backup_paths['iptables_file'], 'rb') as f:
-                files_dict[os.path.basename(backup_paths['iptables_file'])] = await f.read()
+        if os.path.exists(iptables_file):
+            async with aiofiles.open(iptables_file, 'rb') as f:
+                files_dict[os.path.basename(iptables_file)] = await f.read()
             
             # Process the scripts stored in iptables.json
-            async with aiofiles.open(backup_paths['iptables_file'], 'r') as f:
+            async with aiofiles.open(iptables_file, 'r') as f:
                 content = await f.read()
                 scripts = json.loads(content)
             
@@ -418,19 +443,14 @@ async def upload_configuration_backup(
                 logger.warning(f"Path traversal attempt detected in backup: {filename}")
                 continue
             
-            # Handle regular backup files - ensure path is within allowed directory
-            base_path = os.path.normpath(backup_paths['config_dir'])
-            file_path = os.path.join(base_path, normalized_filename)
-            
-            # Additional security check: ensure resolved path is within base_path
-            resolved_path = os.path.abspath(file_path)
-            resolved_base = os.path.abspath(base_path)
-            if not resolved_path.startswith(resolved_base):
+            try:
+                file_path = resolve_under(backup_paths['config_dir'], normalized_filename)
+            except ValueError:
                 logger.warning(f"Path outside allowed directory: {filename}")
                 continue
-            
+
             os.makedirs(os.path.dirname(file_path), exist_ok=True)
-            
+
             async with aiofiles.open(file_path, 'wb') as f:
                 await f.write(content)
             saved_files.append(filename)

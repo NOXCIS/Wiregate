@@ -7,8 +7,12 @@ and header/input sanitisation.  No live stack, DB or network required.
 
 from __future__ import annotations
 
+import os
+import pytest
+
 from wiregate.modules.Security.Validation import (
     validate_path,
+    resolve_under,
     validate_filename,
     validate_ip_address,
     validate_port,
@@ -49,6 +53,31 @@ class TestValidatePath:
         ok, value = validate_path("sub/file.conf", base_path="/srv/app")
         assert ok is True
         assert value
+
+
+class TestResolveUnder:
+    def test_happy_path(self, tmp_path):
+        base = tmp_path / "configs"
+        base.mkdir()
+        resolved = resolve_under(str(base), "wg0.conf")
+        assert resolved == os.path.realpath(base / "wg0.conf")
+
+    def test_nested_ok(self, tmp_path):
+        base = tmp_path / "configs"
+        (base / "sub").mkdir(parents=True)
+        resolved = resolve_under(str(base), "sub", "a.conf")
+        assert resolved.endswith(os.path.join("sub", "a.conf"))
+        assert resolved.startswith(os.path.realpath(base) + os.sep)
+
+    def test_escape_rejected(self, tmp_path):
+        base = tmp_path / "configs"
+        base.mkdir()
+        with pytest.raises(ValueError, match="outside"):
+            resolve_under(str(base), "..", "etc", "passwd")
+
+    def test_empty_base_rejected(self):
+        with pytest.raises(ValueError, match="Empty"):
+            resolve_under("", "x")
 
 
 class TestValidateFilename:

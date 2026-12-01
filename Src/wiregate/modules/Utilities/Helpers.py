@@ -1,5 +1,6 @@
 import re, ipaddress
 from ..Security import execute_wg_command, execute_secure_command
+from ..Security.Validation import resolve_under, validate_filename
 
 
 def strToBool(value: str) -> bool:
@@ -24,8 +25,13 @@ def get_backup_paths(config_name: str, backup_timestamp: str = None) -> dict:
     from ..Config.DashboardConfig import (
         DashboardConfig
     )
-    # Get base backup directory
-    backup_dir = os.path.join(DashboardConfig.GetConfig("Server", "wg_conf_path")[1], 'WGDashboard_Backup')
+
+    is_valid, error_msg = validate_filename(config_name)
+    if not is_valid:
+        raise ValueError(f"Invalid configuration name: {error_msg}")
+
+    wg_conf_base = DashboardConfig.GetConfig("Server", "wg_conf_path")[1]
+    backup_dir = resolve_under(wg_conf_base, 'WGDashboard_Backup')
 
     # Create base backup directory if it doesn't exist
     try:
@@ -34,8 +40,7 @@ def get_backup_paths(config_name: str, backup_timestamp: str = None) -> dict:
         logger.error(f"Failed to create base backup directory {backup_dir}: {e}")
         raise
 
-    # Create config-specific directory
-    config_backup_dir = os.path.join(backup_dir, config_name)
+    config_backup_dir = resolve_under(backup_dir, config_name)
     try:
         os.makedirs(config_backup_dir, exist_ok=True)
     except OSError as e:
@@ -43,17 +48,27 @@ def get_backup_paths(config_name: str, backup_timestamp: str = None) -> dict:
         raise
 
     if backup_timestamp:
+        conf_name = f'{config_name}_{backup_timestamp}.conf'
+        redis_name = f'{config_name}_{backup_timestamp}.redis'
+        iptables_name = f'{config_name}_{backup_timestamp}_iptables.json'
+        for fn in (conf_name, redis_name, iptables_name):
+            ok, msg = validate_filename(fn)
+            if not ok:
+                raise ValueError(f"Invalid backup path component: {msg}")
         return {
             'base_dir': backup_dir,
             'config_dir': config_backup_dir,
-            'conf_file': os.path.join(config_backup_dir, f'{config_name}_{backup_timestamp}.conf'),
-            'redis_file': os.path.join(config_backup_dir, f'{config_name}_{backup_timestamp}.redis'),
-            'iptables_file': os.path.join(config_backup_dir, f'{config_name}_{backup_timestamp}_iptables.json')
+            'conf_file': resolve_under(config_backup_dir, conf_name),
+            'redis_file': resolve_under(config_backup_dir, redis_name),
+            'iptables_file': resolve_under(config_backup_dir, iptables_name),
         }
     return {
         'base_dir': backup_dir,
         'config_dir': config_backup_dir
     }
+
+_MAX_REGEX_TEXT_LEN = 8192
+
 
 def RegexMatch(regex, text) -> bool:
     """
@@ -62,7 +77,15 @@ def RegexMatch(regex, text) -> bool:
     @param text: Text to match
     @return: Boolean indicate if the text match the regex pattern
     """
-    pattern = re.compile(regex)
+    if text is None:
+        return False
+    text = str(text)
+    if len(text) > _MAX_REGEX_TEXT_LEN:
+        return False
+    try:
+        pattern = re.compile(regex)
+    except re.error:
+        return False
     return pattern.search(text) is not None
 
 def StringToBoolean(value: str):

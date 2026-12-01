@@ -271,7 +271,7 @@ class SecureWebSocketManager {
       try {
         handler(message.data, message)
       } catch (error) {
-        console.error(`Error in handler for ${type}:`, error)
+        console.error('Error in handler for message type', String(type), error)
       }
     }
   }
