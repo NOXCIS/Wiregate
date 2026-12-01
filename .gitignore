@@ -56,6 +56,7 @@ dist/
 
 /Src/static/app/dist/
 /Src/static/app/node_modules/
+/Src/static/app/package-lock.json
 
 /Src/db/*
 !/Src/db/wsgi.ini

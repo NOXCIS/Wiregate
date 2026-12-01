@@ -284,7 +284,7 @@ secret_detection:
 # ── Dependency / CVE Scanning ─────────────────────────────────────────────────
 # Python: pip-audit checks requirements.txt against the PyPA advisory DB.
 # Rust:   cargo-audit checks Cargo.lock against the RustSec advisory DB.
-# JS:     npm audit checks package-lock against the GitHub advisory DB.
+# JS:     pnpm audit checks pnpm-lock.yaml against the GitHub advisory DB.
 dependency_scanning:
   stage: security
   extends: .security_scan
@@ -322,16 +322,19 @@ dependency_scanning:
             fi
           " || echo "WARNING: cargo-audit failed (non-blocking)"
       fi
-    # JavaScript (npm audit)
+    # JavaScript (pnpm audit) — pnpm-lock.yaml is the canonical frontend lockfile
     - |
-      if [ -f Src/static/app/package.json ]; then
-        echo "=== JavaScript dependency scan (npm audit) ==="
+      if [ -f Src/static/app/package.json ] && [ -f Src/static/app/pnpm-lock.yaml ]; then
+        echo "=== JavaScript dependency scan (pnpm audit) ==="
         docker run --rm \
           -v "${CI_PROJECT_DIR}:/src" -w /src/Src/static/app \
           node:20-slim sh -c "
-            npm install --quiet --package-lock-only 2>/dev/null || true
-            npm audit --json > /src/npm-audit.json 2>/dev/null
-          " || echo "WARNING: npm audit failed (non-blocking)"
+            corepack enable
+            corepack prepare pnpm@9.15.4 --activate
+            pnpm audit --json > /src/pnpm-audit.json 2>/dev/null || true
+          " || echo "WARNING: pnpm audit failed (non-blocking)"
+      else
+        echo "=== JavaScript dependency scan skipped (no pnpm-lock.yaml) ==="
       fi
   artifacts:
     when: always
@@ -339,7 +342,7 @@ dependency_scanning:
     paths:
       - pip-audit.json
       - cargo-audit.json
-      - npm-audit.json
+      - pnpm-audit.json
 
 # ── Container Scanning (Trivy) ────────────────────────────────────────────────
 # Scans the built wiregate:prod Docker image for OS and application CVEs.
