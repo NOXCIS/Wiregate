@@ -97,7 +97,7 @@ importers:
     devDependencies:
       '@vitejs/plugin-vue':
         specifier: ^5.0.0
-        version: 5.2.4(vite@6.4.6(@types/node@24.5.2)(jiti@2.7.0)(terser@5.44.0))(vue@3.5.46(typescript@5.9.2))
+        version: 5.2.4(vite@6.4.6(@types/node@24.5.2)(jiti@2.7.0)(terser@5.51.3))(vue@3.5.46(typescript@5.9.2))
       '@vitest/coverage-v8':
         specifier: 4.1.12
         version: 4.1.12(vitest@4.1.12)
@@ -117,14 +117,14 @@ importers:
         specifier: 2.14.6
         version: 2.14.6(@types/node@24.5.2)(typescript@5.9.2)
       terser:
-        specifier: ^5.37.0
-        version: 5.44.0
+        specifier: ^5.51.3
+        version: 5.51.3
       vite:
         specifier: ^6.4.4
-        version: 6.4.6(@types/node@24.5.2)(jiti@2.7.0)(terser@5.44.0)
+        version: 6.4.6(@types/node@24.5.2)(jiti@2.7.0)(terser@5.51.3)
       vitest:
         specifier: 4.1.12
-        version: 4.1.12(@types/node@24.5.2)(@vitest/coverage-v8@4.1.12)(happy-dom@21.0.4)(msw@2.14.6(@types/node@24.5.2)(typescript@5.9.2))(vite@6.4.6(@types/node@24.5.2)(jiti@2.7.0)(terser@5.44.0))
+        version: 4.1.12(@types/node@24.5.2)(@vitest/coverage-v8@4.1.12)(happy-dom@21.0.4)(msw@2.14.6(@types/node@24.5.2)(typescript@5.9.2))(vite@6.4.6(@types/node@24.5.2)(jiti@2.7.0)(terser@5.51.3))
 
 packages:
 
@@ -403,8 +403,8 @@ packages:
   '@jridgewell/gen-mapping@0.3.13':
     resolution: {integrity: sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==}
 
-  '@jridgewell/resolve-uri@3.1.2':
-    resolution: {integrity: sha512-bRISgCIjP20/tbWSPWMEi54QVPRZExkuD9lJL+UIxUKtwVJA8wW1Trb1jMs1RFXo1CBTNZ/5hpC9QvmKWdopKw==}
+  '@jridgewell/resolve-uri@3.1.3':
+    resolution: {integrity: sha512-lhTtjtoEArWBjismtfS761S9Hlyn+nIZqOZVYoZ1Xn82PMNMVnk+jj/NhC4fAXGTs7ydONcJiR5vyQBTMDu27g==}
     engines: {node: '>=6.0.0'}
 
   '@jridgewell/source-map@0.3.11':
@@ -412,6 +412,9 @@ packages:
 
   '@jridgewell/sourcemap-codec@1.5.5':
     resolution: {integrity: sha512-cYQ9310grqxueWbl+WuIUIaiUaDcj7WOq5fVhEljNVgRfOUhY9fy2zTvfoqWsnebh8Sl70VScFbICvJnLKB0Og==}
+
+  '@jridgewell/sourcemap-codec@1.6.0':
+    resolution: {integrity: sha512-T7jf+5zgsZHwNJ4lvQ7/aezbyk0nNX+zJVWpmHA7VYsEx7a7qr5Rg5IbtJFqkgze5Y2sruq1RUY8Q837Od7iFw==}
 
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
@@ -773,8 +776,8 @@ packages:
     resolution: {integrity: sha512-a1wflyaL0tHtJSmLSOVybYhy22vRih4eduhhrkcjgrWGnRfrZtovJ2FRjxuTtkkj47O/baf0R86QU5OuYpz8fA==}
     engines: {node: ^20.17.0 || >=22.9.0}
 
-  acorn@8.15.0:
-    resolution: {integrity: sha512-NZyJarBfL7nWwIq+FDL6Zp/yHEhePMNnnJ0y3qfieCrmNvYct8uvtiV41UvlSe6apAfk0fY1FbWx+NwfmpvtTg==}
+  acorn@8.19.0:
+    resolution: {integrity: sha512-oJlA3XiRm7Cyk6qFD2Jn8ak9B7jSy0qy00ADO3+8dpT0LSjFihQYv4C02LFCSYJV3Q37xYwwRy5m+IpIiUzqWw==}
     engines: {node: '>=0.4.0'}
     hasBin: true
 
@@ -1950,8 +1953,8 @@ packages:
     resolution: {integrity: sha512-yYrrsWnrXMcdsnu/7YMYAofM1ktpL5By7vZhf15CrXijWWrEYZks5AXBudalfSWJLlnen/QUJUB5aoB0kqZUGA==}
     engines: {node: '>=6.0.0'}
 
-  terser@5.44.0:
-    resolution: {integrity: sha512-nIVck8DK+GM/0Frwd+nIhZ84pR/BX7rmXMfYwyg+Sri5oGVE99/E3KvXqpC2xHFxyqXyGHTKBSioxxplrO4I4w==}
+  terser@5.51.3:
+    resolution: {integrity: sha512-j5jPZZ6Sz0Eg2unusKhdRzUhUlHXJ3Bw2AkIXyJ6AqajWwihUlZOdJS+KSnZzmtVk6mFGdm3hHg0+M2sgyEz5Q==}
     engines: {node: '>=10'}
     hasBin: true
 
@@ -2502,10 +2505,10 @@ snapshots:
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:
-      '@jridgewell/sourcemap-codec': 1.5.5
+      '@jridgewell/sourcemap-codec': 1.6.0
       '@jridgewell/trace-mapping': 0.3.31
 
-  '@jridgewell/resolve-uri@3.1.2': {}
+  '@jridgewell/resolve-uri@3.1.3': {}
 
   '@jridgewell/source-map@0.3.11':
     dependencies:
@@ -2514,10 +2517,12 @@ snapshots:
 
   '@jridgewell/sourcemap-codec@1.5.5': {}
 
+  '@jridgewell/sourcemap-codec@1.6.0': {}
+
   '@jridgewell/trace-mapping@0.3.31':
     dependencies:
-      '@jridgewell/resolve-uri': 3.1.2
-      '@jridgewell/sourcemap-codec': 1.5.5
+      '@jridgewell/resolve-uri': 3.1.3
+      '@jridgewell/sourcemap-codec': 1.6.0
 
   '@kurkle/color@0.3.4': {}
 
@@ -2725,9 +2730,9 @@ snapshots:
     dependencies:
       '@types/node': 24.5.2
 
-  '@vitejs/plugin-vue@5.2.4(vite@6.4.6(@types/node@24.5.2)(jiti@2.7.0)(terser@5.44.0))(vue@3.5.46(typescript@5.9.2))':
+  '@vitejs/plugin-vue@5.2.4(vite@6.4.6(@types/node@24.5.2)(jiti@2.7.0)(terser@5.51.3))(vue@3.5.46(typescript@5.9.2))':
     dependencies:
-      vite: 6.4.6(@types/node@24.5.2)(jiti@2.7.0)(terser@5.44.0)
+      vite: 6.4.6(@types/node@24.5.2)(jiti@2.7.0)(terser@5.51.3)
       vue: 3.5.46(typescript@5.9.2)
 
   '@vitest/coverage-v8@4.1.12(vitest@4.1.12)':
@@ -2742,7 +2747,7 @@ snapshots:
       obug: 2.1.3
       std-env: 4.1.0
       tinyrainbow: 3.1.0
-      vitest: 4.1.12(@types/node@24.5.2)(@vitest/coverage-v8@4.1.12)(happy-dom@21.0.4)(msw@2.14.6(@types/node@24.5.2)(typescript@5.9.2))(vite@6.4.6(@types/node@24.5.2)(jiti@2.7.0)(terser@5.44.0))
+      vitest: 4.1.12(@types/node@24.5.2)(@vitest/coverage-v8@4.1.12)(happy-dom@21.0.4)(msw@2.14.6(@types/node@24.5.2)(typescript@5.9.2))(vite@6.4.6(@types/node@24.5.2)(jiti@2.7.0)(terser@5.51.3))
 
   '@vitest/expect@4.1.12':
     dependencies:
@@ -2753,14 +2758,14 @@ snapshots:
       chai: 6.2.2
       tinyrainbow: 3.1.0
 
-  '@vitest/mocker@4.1.12(msw@2.14.6(@types/node@24.5.2)(typescript@5.9.2))(vite@6.4.6(@types/node@24.5.2)(jiti@2.7.0)(terser@5.44.0))':
+  '@vitest/mocker@4.1.12(msw@2.14.6(@types/node@24.5.2)(typescript@5.9.2))(vite@6.4.6(@types/node@24.5.2)(jiti@2.7.0)(terser@5.51.3))':
     dependencies:
       '@vitest/spy': 4.1.12
       estree-walker: 3.0.3
       magic-string: 0.30.21
     optionalDependencies:
       msw: 2.14.6(@types/node@24.5.2)(typescript@5.9.2)
-      vite: 6.4.6(@types/node@24.5.2)(jiti@2.7.0)(terser@5.44.0)
+      vite: 6.4.6(@types/node@24.5.2)(jiti@2.7.0)(terser@5.51.3)
 
   '@vitest/pretty-format@4.1.12':
     dependencies:
@@ -2881,7 +2886,7 @@ snapshots:
 
   abbrev@4.0.0: {}
 
-  acorn@8.15.0: {}
+  acorn@8.19.0: {}
 
   agent-base@7.1.4: {}
 
@@ -4173,10 +4178,10 @@ snapshots:
       mkdirp: 0.5.6
       rimraf: 2.6.3
 
-  terser@5.44.0:
+  terser@5.51.3:
     dependencies:
       '@jridgewell/source-map': 0.3.11
-      acorn: 8.15.0
+      acorn: 8.19.0
       commander: 2.20.3
       source-map-support: 0.5.21
 
@@ -4270,7 +4275,7 @@ snapshots:
       '@egjs/hammerjs': 2.0.17
       component-emitter: 2.0.0
 
-  vite@6.4.6(@types/node@24.5.2)(jiti@2.7.0)(terser@5.44.0):
+  vite@6.4.6(@types/node@24.5.2)(jiti@2.7.0)(terser@5.51.3):
     dependencies:
       esbuild: 0.25.10
       fdir: 6.5.0(picomatch@4.0.4)
@@ -4282,12 +4287,12 @@ snapshots:
       '@types/node': 24.5.2
       fsevents: 2.3.3
       jiti: 2.7.0
-      terser: 5.44.0
+      terser: 5.51.3
 
-  vitest@4.1.12(@types/node@24.5.2)(@vitest/coverage-v8@4.1.12)(happy-dom@21.0.4)(msw@2.14.6(@types/node@24.5.2)(typescript@5.9.2))(vite@6.4.6(@types/node@24.5.2)(jiti@2.7.0)(terser@5.44.0)):
+  vitest@4.1.12(@types/node@24.5.2)(@vitest/coverage-v8@4.1.12)(happy-dom@21.0.4)(msw@2.14.6(@types/node@24.5.2)(typescript@5.9.2))(vite@6.4.6(@types/node@24.5.2)(jiti@2.7.0)(terser@5.51.3)):
     dependencies:
       '@vitest/expect': 4.1.12
-      '@vitest/mocker': 4.1.12(msw@2.14.6(@types/node@24.5.2)(typescript@5.9.2))(vite@6.4.6(@types/node@24.5.2)(jiti@2.7.0)(terser@5.44.0))
+      '@vitest/mocker': 4.1.12(msw@2.14.6(@types/node@24.5.2)(typescript@5.9.2))(vite@6.4.6(@types/node@24.5.2)(jiti@2.7.0)(terser@5.51.3))
       '@vitest/pretty-format': 4.1.12
       '@vitest/runner': 4.1.12
       '@vitest/snapshot': 4.1.12
@@ -4304,7 +4309,7 @@ snapshots:
       tinyexec: 1.2.4
       tinyglobby: 0.2.15
       tinyrainbow: 3.1.0
-      vite: 6.4.6(@types/node@24.5.2)(jiti@2.7.0)(terser@5.44.0)
+      vite: 6.4.6(@types/node@24.5.2)(jiti@2.7.0)(terser@5.51.3)
       why-is-node-running: 2.3.0
     optionalDependencies:
       '@types/node': 24.5.2

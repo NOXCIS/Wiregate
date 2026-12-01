@@ -47,7 +47,7 @@
     "electron-builder-squirrel-windows": "26.18.0",
     "happy-dom": "21.0.4",
     "msw": "2.14.6",
-    "terser": "^5.37.0",
+    "terser": "^5.51.3",
     "vite": "^6.4.4",
     "vitest": "4.1.12"
   },
